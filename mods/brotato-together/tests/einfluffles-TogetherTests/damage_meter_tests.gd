@@ -102,6 +102,7 @@ func _test_measure(meter: Node):
 static func _clear_hits(meter: Node) -> void:
 	meter._frozen = false
 	meter._hits = []
+	meter._pending = {}
 	meter._dealt = []
 	meter._kills = []
 	meter._taken = []
@@ -959,6 +960,7 @@ class FakeUnit:
 	var enemy_id = "fake"
 	var player_index = null
 	var dead := false
+	var _burning = null
 
 	func _init(health: int, enemy := true) -> void:
 		current_stats = {"health": health}

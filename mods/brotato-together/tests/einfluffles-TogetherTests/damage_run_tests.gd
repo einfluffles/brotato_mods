@@ -1,12 +1,16 @@
 extends Reference
 # Damage meter in real waves (sync/damage_meter.gd, sync/damage_ledger.gd): the total against the
 # health the enemies lost with items whose counters overlap the weapons', a hit on an enemy the
-# game removed, a crowded wave, the wave's last measurement before the end of wave panels, and the
-# run stats over waves, retries and new runs.
+# game removed, a crowded wave, the wave's last measurement before the end of wave panels, the
+# run stats over waves, retries, new runs, the hourglass, a resumed run, a wave left for the menus,
+# a reloaded save and a host leaving the lobby, and the biggest hit's source for items that hit
+# without a hitbox (Baby Elephant).
 
 const DamageLedger := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/damage_ledger.gd"
 )
+const MeterTests := preload("res://mods-unpacked/einfluffles-TogetherTests/damage_meter_tests.gd")
+const DamageMeter := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/damage_meter.gd")
 const DamageViews := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/damage_views.gd")
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
@@ -33,6 +37,8 @@ func _init(test_mod: Node) -> void:
 func run(together: Node):
 	var meter: Node = together.damage_meter
 	_test_ledger()
+	_test_hit_sources(meter)
+	yield(_test_elephant(meter), "completed")
 	yield(_test_battle(meter, "giant belt, all crits", ["item_giant_belt"], 100, 120, 0), "completed")
 	var burn := ["item_scared_sausage", "item_scared_sausage", "item_scared_sausage"]
 	burn.append("item_greek_fire")
@@ -43,6 +49,11 @@ func run(together: Node):
 	yield(_test_waves(meter), "completed")
 	yield(_test_retry(meter), "completed")
 	yield(_test_new_run(meter), "completed")
+	yield(_test_hourglass(meter), "completed")
+	yield(_test_resumed_run(meter), "completed")
+	yield(_test_wave_left(meter), "completed")
+	_test_save_loads(meter)
+	yield(_test_host_leaves_lobby(meter), "completed")
 	meter.clear_state(StateStream.DAMAGE)
 
 
@@ -56,7 +67,7 @@ static func _wave(sources: Dictionary, total: int, hit: Array, kills: int, taken
 
 func _test_ledger() -> void:
 	var ledger := DamageLedger.new()
-	ledger.start_wave(1)
+	ledger.start_wave("a")
 	var first := {"weapon_pistol": [PISTOL, 2, 100]}
 	ledger.hold(1, 20.0, _wave(first, 100, [60, PISTOL], 3, 10))
 	var sent: Dictionary = ledger.wire(10)
@@ -65,7 +76,7 @@ func _test_ledger() -> void:
 		"a held wave is on the board's run before it counts %s" % [sent]
 	)
 	ledger.commit()
-	ledger.start_wave(2)
+	ledger.start_wave("a")
 	var second := {"weapon_pistol": ["weapon_pistol_2", 1, 50], "item_x": ["item_x", 0, 30]}
 	ledger.hold(2, 30.0, _wave(second, 80, [70, "weapon_pistol_2"], 4, 5))
 	ledger.commit()
@@ -75,13 +86,26 @@ func _test_ledger() -> void:
 		sent.waves == 2 and sent.time == 50.0 and sent.players == [expected + [7, 15]],
 		"two waves sum up, a weapon's tiers in one row under the latest %s" % [sent]
 	)
-	ledger.start_wave(3)
+	ledger.start_wave("a")
 	ledger.hold(3, 10.0, _wave({}, 999, [999, ""], 9, 9))
-	ledger.start_wave(3)  # the retry
+	ledger.start_wave("a")  # the retry
 	sent = ledger.wire(10)
 	_t._check(sent.waves == 2 and sent.players[0][0] == 180, "a retried wave's held part is gone")
-	ledger.start_wave(1)
-	_t._check(ledger.is_empty() and ledger.wire(10).waves == 0, "a battle at wave 1: a new run")
+	ledger.start_wave("b")
+	_t._check(ledger.is_empty() and ledger.wire(10).waves == 0, "another run starts anew")
+	# Endless to wave 42, an hourglass bought in the shop after wave 36 (wave 36 again).
+	ledger.start_wave("c")
+	var number := 0
+	for i in 43:
+		number = i + 1 if i < 36 else i
+		ledger.start_wave("c")
+		ledger.hold(number, 60.0, _wave({}, 10, [10, ""], 1, 0))
+		ledger.commit()
+	sent = ledger.wire(10)
+	_t._check(
+		number == 42 and sent.waves == 43 and sent.players[0][0] == 430,
+		"to wave 42 with an hourglass: all 43 waves count %s" % [sent]
+	)
 
 
 # A kill took all of the unit's health; one the game removed (its cap on enemies) or a tree's last
@@ -243,6 +267,151 @@ func _test_battle(meter: Node, title: String, items: Array, crit: int, health: i
 		)
 	for player in players:
 		player.disconnect("took_damage", self, "_on_player_hurt")
+
+
+# The biggest hit's source when the hit has no hitbox that names it: the item whose counter
+# gained the hit right after it (Baby Elephant's damage on a gold pickup, main.handle_stat_damages),
+# a burn tick's burn.
+func _test_hit_sources(meter: Node) -> void:
+	_t.coop_run(3)
+	var tracked: Dictionary = RunData.tracked_item_effects[0]
+	var elephant := Keys.generate_hash("item_baby_elephant")
+	var lucky := Keys.generate_hash("character_lucky")
+	var sausage := Keys.generate_hash("item_scared_sausage")
+	# [what, a later hit of the player before the counters gain, gains, source]
+	var cases := [
+		["one counter gains the hit", 0, [[elephant, 40]], "item_baby_elephant"],
+		["two split it: the larger part", 0, [[elephant, 15], [lucky, 25]], "character_lucky"],
+		["one counts less (a damage taken bonus)", 0, [[elephant, 30]], "item_baby_elephant"],
+		["two count less", 0, [[elephant, 10], [lucky, 20]], ""],
+		["two count all of it", 0, [[elephant, 40], [lucky, 40]], ""],
+		["only an overlapping counter", 0, [[sausage, 40]], ""],
+		["nothing counts it", 0, [], ""],
+		["a later hit counted first", 10, [[lucky, 10], [elephant, 40]], "item_baby_elephant"],
+		["only a later hit's counter", 10, [[elephant, 10]], ""],
+	]
+	for case in cases:
+		MeterTests._clear_hits(meter)
+		var unit := MeterTests.FakeUnit.new(500)
+		unit.current_stats.health = 460
+		MeterTests._hit(meter, unit, 40, TakeDamageArgs.new(0))
+		if case[1] > 0:
+			unit.current_stats.health -= case[1]
+			MeterTests._hit(meter, unit, case[1], TakeDamageArgs.new(0))
+		for gain in case[2]:
+			tracked[gain[0]] += gain[1]
+		meter.measure()
+		_t._check(
+			meter.board.hits[0] == [40, case[3]],
+			"a hit without a hitbox, %s %s" % [case[0], meter.board.hits[0]]
+		)
+	MeterTests._clear_hits(meter)
+	var hurt := MeterTests.FakeUnit.new(500)
+	hurt.current_stats.health = 460
+	MeterTests._hit(meter, hurt, 40, TakeDamageArgs.new(0))
+	meter._settle_hits(true)  # a frame without a gain
+	tracked[elephant] += 40
+	meter.measure()
+	_t._check(
+		meter.board.hits[0] == [40, ""],
+		"a hit nothing counted within its frame: no source from a gain after it %s" % [meter.board.hits]
+	)
+	# The brachiosaurus' foot hands its hit on to the boss, hidden (BrachiosaurusFoot.take_damage).
+	MeterTests._clear_hits(meter)
+	var foot := MeterTests.FakeUnit.new(500)
+	foot.current_stats.health = 460
+	MeterTests._hit(meter, foot, 40, TakeDamageArgs.new(0))
+	var mom := MeterTests.FakeUnit.new(500)
+	mom.current_stats.health = 460
+	var handed := TakeDamageArgs.new(0)
+	handed.hide_feedback = true
+	MeterTests._hit(meter, mom, 40, handed)
+	tracked[elephant] += 40
+	meter.measure()
+	_t._check(
+		meter.board.hits[0] == [40, "item_baby_elephant"],
+		"a hit on the brachiosaurus' foot: the boss's hidden copy is no later hit %s" % [meter.board.hits]
+	)
+	var burn := TakeDamageArgs.new(0)
+	burn.is_burning = true
+	MeterTests._clear_hits(meter)
+	MeterTests._hit(meter, hurt, 40, TakeDamageArgs.new(0))
+	hurt._burning = BurningData.new()
+	hurt._burning.is_global_burn = true
+	MeterTests._hit(meter, hurt, 60, burn)
+	var cleared: bool = meter._pending.empty()
+	tracked[elephant] += 40
+	meter.measure()
+	_t._check(
+		cleared and meter.board.hits[0] == [60, "item_scared_sausage"],
+		"a bigger hit with a source ends the wait for the one before %s" % [meter.board.hits]
+	)
+	var weapon := FakeWeapon.new()
+	var keyed := Keys.generate_hash("item_bleeding_turret")
+	var engineering := [[Keys.stat_engineering_hash, 1.0]]
+	# [from, global, tracking key, scaling stats, source, what]
+	var burns := [
+		[null, false, Keys.empty_hash, null, "", "none known"],
+		[null, true, Keys.empty_hash, null, "item_scared_sausage", "a global burn's Scared Sausage"],
+		[weapon, true, keyed, null, PISTOL, "its weapon"],
+		[null, true, keyed, engineering, "item_bleeding_turret", "its key"],
+		[null, true, Keys.empty_hash, engineering, "item_turret_flame", "engineering: Flame Turret"],
+	]
+	for case in burns:
+		MeterTests._clear_hits(meter)
+		var unit := MeterTests.FakeUnit.new(500)
+		unit.current_stats.health = 480
+		unit._burning = BurningData.new()
+		unit._burning.from = case[0]
+		unit._burning.is_global_burn = case[1]
+		unit._burning.tracking_key_hash = case[2]
+		if case[3] != null:
+			unit._burning.scaling_stats = case[3]
+		MeterTests._hit(meter, unit, 20, burn)
+		meter.measure()
+		_t._check(
+			meter.board.hits[0] == [20, case[4]],
+			"a burn tick's source, %s %s" % [case[5], meter.board.hits]
+		)
+	weapon.free()
+	MeterTests._clear_hits(meter)
+
+
+# Baby Elephant hits a random enemy when its player picks up gold (main.handle_stat_damages),
+# without a hitbox: the biggest hit names the elephant, with its icon on the HUD, and the client
+# gets that board.
+func _test_elephant(meter: Node):
+	_t.coop_run(3)
+	var elephant = _t._find_by_id(ItemService.items, "item_baby_elephant")
+	RunData.add_item(elephant, 1)  # player 1 has no weapon
+	RunData.add_stat(Keys.stat_luck_hash, 400, 1)
+	var main: Node = yield(_enter_battle(3), "completed")
+	var players: Array = main.get("_players")
+	var spawner = main.get("_entity_spawner")
+	for k in 3:  # out of the pistol's reach
+		var at: Vector2 = players[1].global_position + Vector2(900, 100 * k)
+		var unit = _t._spawn_on_host(spawner, ENEMY, EntityType.ENEMY, at)
+		unit.max_stats.health = 100000
+		unit.current_stats.health = 100000
+	for i in 180:
+		yield(_t.get_tree(), "idle_frame")
+		players[1].current_stats.health = players[1].max_stats.health
+		if i % 3 == 0:
+			main.spawn_gold(1, players[1].global_position, 0)
+	meter.measure()
+	var hit: Array = meter.board.hits[1]
+	_t._check(
+		hit[0] > 0 and hit[1] == "item_baby_elephant",
+		"Baby Elephant's biggest hit names the elephant %s" % [hit]
+	)
+	var path := "UI/HUD/LifeContainerP2/%s/Lines/Hit/Icon/Source" % DamageViews.ROW_NAME
+	var source = main.get_node_or_null(path)
+	_t._check(
+		source != null and source.visible and source.texture == elephant.icon,
+		"with the elephant's icon on the HUD"
+	)
+	var sent = bytes2var(var2bytes(meter.state_body(StateStream.DAMAGE)), false)
+	_t._check(DamageMeter.clean(sent).get("hits", [])[1] == hit, "and in the client's board")
 
 
 # The game's cap on enemies removes some in its _physics_process (EntitySpawner
@@ -471,13 +640,19 @@ func _test_waves(meter: Node):
 		and head.get_node("Stats/Total").text == "1,500",
 		"the end of run's page shows the run (%s)" % head.get_node("Wave").text
 	)
+	end_run._on_RestartButton_pressed()  # the game's own restart: RunData.reset, run_started
+	yield(_wait_for_scene("res://main.tscn"), "completed")
+	_t._check(
+		meter.ledger.is_empty() and RunData.current_wave == 1,
+		"restarted from the end of run: a new run (wave %d)" % RunData.current_wave
+	)
 
 
 # A failed wave that is tried again counts once, with the try that ended the run.
 func _test_retry(meter: Node):
-	_t.coop_run(2)
+	_new_run(2)
 	var main: Node = yield(_enter_battle(2), "completed")
-	_t._check(meter.ledger.is_empty(), "a battle before the last counted wave: a new run")
+	_t._check(meter.ledger.is_empty(), "a new run starts anew")
 	_deal(meter, {PISTOL: [600]})
 	main.set("_is_wave_failed", true)
 	_end_wave(main)
@@ -502,13 +677,131 @@ func _test_retry(meter: Node):
 
 # A new run starts the ledger anew; a menu outside a run clears the board.
 func _test_new_run(meter: Node):
-	_t.coop_run(0)
+	_new_run(0)
 	yield(_enter_battle(1), "completed")
 	_t._check(meter.ledger.is_empty(), "a battle at wave 1 after the end of a run: a new run")
+	yield(_leave_run(), "completed")
+	_t._check(meter.board.empty(), "outside a run: no board")
+
+
+# The game's run_started counts every new run (difficulty selection, restart).
+func _new_run(wave: int) -> void:
+	_t.coop_run(wave)
+	ProgressData.increment_stat("run_started")
+
+
+func _leave_run():
 	_t.get_tree().change_scene(MenuData.character_selection_scene)
 	for _i in 3:
 		yield(_t.get_tree(), "idle_frame")
+
+
+# A wave that ends in the shop, with `amount` dealt by the pistol.
+func _shop_wave(meter: Node, wave: int, amount: int):
+	var main: Node = yield(_enter_battle(wave), "completed")
+	_deal(meter, {PISTOL: [amount]})
+	_end_wave(main)
+	yield(_wait_for_scene(RunData.get_shop_scene_path()), "completed")
+
+
+# The hourglass sets the wave back by one in the shop (BaseShop: RunData.get_next_wave): the
+# wave's number comes again, in the same run.
+func _test_hourglass(meter: Node):
+	_new_run(35)
+	yield(_shop_wave(meter, 35, 100), "completed")
+	var hourglass = _t._find_by_id(ItemService.items, "item_hourglass")
+	if hourglass == null:
+		hourglass = load("res://items/all/02_new_dawn/hourglass/hourglass_data.tres")
+	RunData.add_item(hourglass, 0)
+	var next: int = RunData.get_next_wave()
+	yield(_shop_wave(meter, next, 200), "completed")
 	_t._check(
-		meter.board.empty() and meter.ledger.is_empty(),
-		"outside a run: no board (a run resumed later starts without the last one's)"
+		next == 35 and meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
+		"an hourglass: wave %d again counts for the run %s" % [next, meter.board.run]
 	)
+
+
+# A run left for the menus and resumed (the game's own run state, restored) goes on with its stats.
+func _test_resumed_run(meter: Node):
+	_new_run(1)
+	yield(_shop_wave(meter, 1, 100), "completed")
+	yield(_shop_wave(meter, 2, 200), "completed")
+	yield(_leave_run(), "completed")
+	_t._check(meter.board.empty(), "the run left: no board")
+	_t.coop_run(2)
+	yield(_shop_wave(meter, 3, 400), "completed")
+	_t._check(
+		meter.board.run.waves == 3 and meter.board.run.players[0][0] == 700,
+		"resumed: the run's waves before count too %s" % [meter.board.run]
+	)
+
+
+# A wave left for the menus never ended: Continue enters the shop (coop_resume, coop_shop), which
+# must not count it, and the wave is played again.
+func _test_wave_left(meter: Node):
+	_new_run(1)
+	yield(_shop_wave(meter, 1, 100), "completed")
+	yield(_enter_battle(2), "completed")
+	_deal(meter, {PISTOL: [50]})
+	yield(_leave_run(), "completed")
+	_t.coop_run(1)
+	_t.get_tree().change_scene(RunData.get_shop_scene_path())
+	yield(_wait_for_scene(RunData.get_shop_scene_path()), "completed")
+	_t._check(
+		meter.ledger.waves == 1 and meter.ledger.wire(10).waves == 1,
+		"continued in the shop: the wave left is not counted %s" % [meter.ledger.wire(10)]
+	)
+	yield(_shop_wave(meter, 2, 200), "completed")
+	_t._check(
+		meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
+		"and played again, it counts once %s" % [meter.board.run]
+	)
+
+
+class MissingSave:
+	var load_status: int = LoadStatus.SAVE_MISSING
+
+	func load_game_file(_path := "") -> void:
+		pass
+
+
+# A save loaded or reset again (profile switch, reset, copy) can count run_started up to a value
+# the ledger holds: another run.
+func _test_save_loads(meter: Node) -> void:
+	var before: String = meter.run_id()
+	var status = ProgressData.load_status
+	ProgressData.load_with_generic_loader(MissingSave.new())
+	ProgressData.load_status = status
+	var after: String = meter.run_id()
+	_t._check(before != after, "a loaded save: another run (%s, %s)" % [before, after])
+
+
+# A host that leaves the lobby keeps the run (docs: Leaving), and its stats, also mid-wave; a
+# client's board is the host's and goes.
+func _test_host_leaves_lobby(meter: Node):
+	_new_run(1)
+	yield(_shop_wave(meter, 1, 100), "completed")
+	var transport: Node = meter.session.transport
+	var was_host: bool = transport.was_host
+	var main: Node = yield(_enter_battle(2), "completed")
+	_deal(meter, {PISTOL: [200]})
+	transport.was_host = true
+	meter._on_lobby_left()
+	yield(_t.get_tree(), "idle_frame")
+	_end_wave(main)
+	yield(_wait_for_scene(RunData.get_shop_scene_path()), "completed")
+	_t._check(
+		meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
+		"a host that left the lobby mid-wave keeps the wave and the run %s" % [meter.board.run]
+	)
+	transport.was_host = false
+	meter._on_lobby_left()
+	_t._check(meter.board.empty() and meter.ledger.is_empty(), "a client that left: no board")
+	transport.was_host = was_host
+
+
+# What a burn's `from` is to the meter: a weapon in a slot.
+class FakeWeapon:
+	extends Node
+	var weapon_pos := 0
+	var player_index := 0

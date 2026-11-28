@@ -2305,6 +2305,21 @@ of run's (`CoopEndRun.player_containers`). A client's own shop or level-up panel
 `LocalPanel`. On the host the game
 hides the pointer in co-op, so the wheel scrolls where the hidden pointer is.
 
+- The pause menu has no player panels: its emulator lets nothing through in co-op (online and
+  local), so the wheel does there what it does in a solo run. An open `Popup` in the menu (the
+  codex, a dropdown) is the only part considered. In it, a shown item description with a scroll
+  box (`allow_scroll_when_crowded`) takes the wheel from anywhere outside the box
+  (`ItemDescription._input`); else the GUI's pick decides (`WheelScroll.control_at`, after
+  `Viewport._gui_find_control_at_pos`: children last to first, `mouse_filter`, ScrollContainers
+  clip), and the first parent of that control that can scroll scrolls. So a details box that
+  cannot scroll does not pass the wheel to the list behind its popup. Host and client, live or
+  paused.
+- A screen whose panels are all hidden leaves the wheel alone: the host's co-op shop hides its
+  content behind the pause menu, and its emulators come after the menu in the tree. Without a
+  mouse player (all players on controllers) the first player's panels tell whether the screen is
+  hidden (`_screen_shown`), so the menu over the shop scrolls then too. On a shown screen the
+  wheel is then still swallowed, as before.
+
 **Right stick.** The game scrolls each panel's description with that player's right stick
 (`CharacterPanelUI._process`, `ItemDescription._process`). A remote player's stick is its `INPUT`
 aim on its virtual device. On a client's copy `InputSync._menu_copy_device` gives the own slot
@@ -2707,12 +2722,12 @@ number; the builder's levels are one source, named by the level the player holds
   crit build: 23,080 shown against 13,412 health lost). So the total comes from the hits, the rows
   stay the counters, and an overlapping row shows "included" in place of its share, with a paler
   bar. The views add an "Other" row: the total minus the shown rows that overlap nothing. It holds
-  sources past the 10 rows, damage no counter holds (dart traps) and Scared Sausage's own burns,
-  so the shares of the plain rows and Other add up to 100%. The total is never less than what the
-  plain rows sum to (a hit on a unit the meter did not watch). Hits on a removed enemy once were
-  not counted while its weapon's counter counted them: the counters then sat above the hits and
-  the total jumped to them (the crowded wave in `damage_run`, 320 against 318 health lost). The
-  overlap is a property of the id, so it does not travel.
+  sources past the 10 rows, damage no counter holds (Magma Boots' trail) and Scared Sausage's own
+  burns, so the shares of the plain rows and Other add up to 100%. The total is never less than what
+  the plain rows sum to (a hit on a unit the meter did not watch). Hits on a removed enemy once were
+  not counted while its weapon's counter counted them: the counters then sat above the hits and the
+  total jumped to them (the crowded wave in `damage_run`, 320 against 318 health lost). The overlap
+  is a property of the id, so it does not travel.
 - Per player the board holds `[total, sources as [my_id, count, damage]]`. During the wave it holds
   what the HUD shows: 4 sources, or 3 with 3 or 4 players (`DamageMeter.live_sources`). The wave's
   last measurement holds the 10 strongest, for the shop's board. The HUD has no Other line.
@@ -2724,9 +2739,24 @@ number; the builder's levels are one source, named by the level the player holds
   crit, armor and the bonuses), not capped, so a killing blow counts its overkill here while the
   total counts the health that was left. Hidden hits show no number and a one-shot that is no crit
   shows "ONE_SHOT" in its place, so neither counts; a crit one-shot shows its number. The source
-  is read off the hitbox: its `from` weapon's tracking key, else that weapon's `my_id`, else
-  the hitbox's tracking key, else none. `args.from` is never used: a burn tick reuses the unit's
-  args with the hitbox cleared and `from` left as whatever hit the unit last.
+  is read off the hitbox: its `from`'s tracking key, else that weapon's `my_id`, else the
+  hitbox's tracking key. A burn tick's comes from the unit's `_burning` the same way (its `from`,
+  its tracking key), else Flame Turret for an engineering burn, else Scared Sausage for a global
+  one, as `Unit._on_BurningTimer_timeout` credits it. `args.from` is never used: a burn tick
+  reuses the unit's args with the hitbox cleared and `from` left as whatever hit the unit last.
+  A hit still without a source is settled by the damage counter that gained it: the game counts
+  these right after the hit (`main.handle_stat_damages`: Baby Elephant, Cyberball, Lucky, Lich;
+  Riposte; the pets' own hitboxes in `hit_something`: Ratzilla, Bonk Dog's bite, Hungry Hungry
+  Dinosaur; Blazemander's burns). The meter keeps the player's counters (the overlapping ones left
+  out: a sourceless burn tick adds to Scared Sausage) and looks again before the next hit, at a
+  measurement and every frame. The source is the one counter that gained the hit's
+  health; else, with no such counter, the largest of several whose gains sum to it, or a single
+  counter that gained less (`handle_stat_damages` counts the damage before an enemy's damage taken
+  bonus). Hits of the player that came before any gain (Lich's damage from a bite's lifesteal,
+  ahead of the bite's counter) must be in the gains too, and then only the one exact match counts.
+  The boss's hidden copy of a hit on the brachiosaurus' foot is in no counter and is not one of
+  those hits. Otherwise, or with nothing gained in a frame, the hit stays without a source: a missing icon,
+  never a wrong one.
 - **Wave time** (for damage per second) is the meter's own count of frame time while `main`'s
   `WaveTimer` runs and the tree is not paused.
 - **Kills and damage taken** (for the run stats): a killing hit on a unit with `enemy_id` counts a
@@ -2764,10 +2794,22 @@ a weapon's tiers (`weapon_id`, Pistol I to IV one row) and the builder's levels;
 are the latest wave's. The wave's last measurement hands the wave over (`hold`, every source, not
 only 10). It counts (`commit`) when the next scene is the shop or an end of run scene, so the last
 wave of a run counts too. A battle that starts drops a held wave (a retry: the failed try never
-reached those scenes), and one at or before the last counted wave starts the ledger anew (a new
-run). Any scene outside a run (title screen, selection screens) clears the ledger and the board,
-so a run started or resumed later does not show the last run's board; a resumed run's stats start
-at the wave it resumes from. Leaving the lobby clears both too.
+reached those scenes), and so does any scene outside a run (`drop`): a wave left for the menus
+never ended, and Continue goes through the shop (`coop_resume`, then `coop_shop`), which would
+commit it before the wave is played again. A battle of another run starts the ledger anew: the run
+is `DamageMeter.run_id`, the profile, `ProgressData.bt_save_loads` (the extension counts every load
+or reset of the save data, after which `run_started` can come back to a value seen before) and
+`ProgressData.data.run_started`, which the game raises for every new run (difficulty selection,
+restart from the pause menu or the end of run) and not for a resumed run, a retry or the
+hourglass. Not the wave's number: the hourglass sets it back
+in the shop (`RunData.get_next_wave`), so the same number comes again within a run. Every
+committed wave counts, a repeated number too. Any scene outside a run (title screen, selection
+screens) clears the board, not the ledger: a run resumed in the same game goes on with its stats.
+A run resumed after the game was closed starts its stats at the wave it resumes from. A client
+that leaves the lobby clears both; a host keeps them, as it keeps the run, also mid-wave. The
+client's meter measures from `lobby_left` on (no longer a client), which can freeze a part of the
+host's wave when the battle scene goes; the title screen that follows drops it, so it never
+reaches the client's own run.
 
 **Section `damage`.** Sent when the board changed, which is every 0.5 s while a wave runs. The
 client checks the body strictly (`DamageMeter.clean`: at most 4 players, 10 sources, ids up to 96
@@ -2821,8 +2863,8 @@ panel of a player on another machine keeps the damage page, so a host with the m
 clamps a client's page nor passes a clamped one on. The views re-apply this every frame, because
 slots and a client's own slot can change after a page was added.
 
-Dart traps have no row: the game ships them without a tracking key. Their damage is in the
-total and so in Other.
+Magma Boots' fire trail has no row: the game ships its burn without a tracking key. Its damage is
+in the total and so in Other.
 
 ### Localization
 
