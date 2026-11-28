@@ -305,8 +305,31 @@ func _test_hit_sources(meter: Node) -> void:
 			meter.board.hits[0] == [40, case[3]],
 			"a hit without a hitbox, %s %s" % [case[0], meter.board.hits[0]]
 		)
+	MeterTests._clear_hits(meter)
+	var hurt := MeterTests.FakeUnit.new(500)
+	hurt.current_stats.health = 460
+	MeterTests._hit(meter, hurt, 40, TakeDamageArgs.new(0))
+	meter._settle_hits(true)  # a frame without a gain
+	tracked[elephant] += 40
+	meter.measure()
+	_t._check(
+		meter.board.hits[0] == [40, ""],
+		"a hit nothing counted within its frame: no source from a gain after it %s" % [meter.board.hits]
+	)
 	var burn := TakeDamageArgs.new(0)
 	burn.is_burning = true
+	MeterTests._clear_hits(meter)
+	MeterTests._hit(meter, hurt, 40, TakeDamageArgs.new(0))
+	hurt._burning = BurningData.new()
+	hurt._burning.is_global_burn = true
+	MeterTests._hit(meter, hurt, 60, burn)
+	var cleared: bool = meter._pending.empty()
+	tracked[elephant] += 40
+	meter.measure()
+	_t._check(
+		cleared and meter.board.hits[0] == [60, "item_scared_sausage"],
+		"a bigger hit with a source ends the wait for the one before %s" % [meter.board.hits]
+	)
 	var weapon := FakeWeapon.new()
 	var keyed := Keys.generate_hash("item_bleeding_turret")
 	var engineering := [[Keys.stat_engineering_hash, 1.0]]

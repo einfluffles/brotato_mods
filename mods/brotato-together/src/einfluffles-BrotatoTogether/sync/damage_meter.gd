@@ -446,6 +446,8 @@ func _counters(p: int) -> Dictionary:
 # The game counts a sourceless hit (Baby Elephant, Riposte, a pet's bite) right after it: the
 # counter that gained it is its source. `frame`: give up on a hit nothing counted.
 func _settle_hits(frame := false) -> void:
+	if _pending.empty():
+		return
 	for p in _pending.keys():
 		var id = _counter_source(p, _pending[p])
 		if id == null and not frame:
