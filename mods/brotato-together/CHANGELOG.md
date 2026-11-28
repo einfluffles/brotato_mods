@@ -15,9 +15,10 @@ upload; three of them are marked where the upload may have differed.
   scrolls the weapon and item lists and, while the codex is open, the codex under the pointer.
 - Damage meter: the end of run's run stats could cover only the last few waves (a run to wave 42
   showed 7). They started anew after an hourglass, after the host returned to the main menu and
-  resumed the run, and when the host left the lobby mid-run. They now cover the whole run, except
-  for the waves before the game was closed and the run continued later. A wave played again after
-  an Hourglass counts too, so the run can show more waves than the wave number (43 at wave 42).
+  resumed the run, and when the host left the lobby mid-run. They now cover the whole run. Waves
+  played before the game was closed, or before you joined another player's lobby and left it, are
+  still missing when the run is continued afterwards. A wave played again after an Hourglass
+  counts too, so the run can show more waves than the wave number (43 at wave 42).
 
 ## 2026-11-28 11:51 UTC
 
