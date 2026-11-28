@@ -1,7 +1,8 @@
 extends Reference
 # The mouse wheel on co-op screens. The game turns it off there (FocusEmulators mark the event
 # handled, BaseSelection._scroll_with_mouse_wheel returns in a co-op run). Here it scrolls what
-# is under the pointer in the mouse player's own panel, never another player's.
+# is under the pointer in the mouse player's own panel, never another player's, and in the pause
+# menu what it scrolls in a solo run.
 # Names no game classes: the FocusEmulator extension preloads it at mod init.
 
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
@@ -25,9 +26,17 @@ static func handle(menu: Node, event: InputEvent) -> bool:
 	var step := direction(event)
 	if step == 0 or not RunData.is_coop_run or menu == null:
 		return false
+	if is_pause_menu(menu):
+		if not menu.visible:
+			return false
+		if event.pressed:
+			scroll_pause_menu(menu, event.position, step)
+		return true
 	var roots = own_roots(menu, mouse_player())
 	if roots == null:
 		return false  # not a screen with player panels: the game's handling
+	if not _any_shown(roots):
+		return false  # hidden (the shop behind the pause menu)
 	if event.pressed:
 		for root in roots:
 			if scroll_at(root, event.position, step):
@@ -70,6 +79,42 @@ static func own_roots(menu: Node, player: int):
 	else:
 		return null
 	return roots
+
+
+static func is_pause_menu(menu: Node) -> bool:
+	return menu.has_signal("unpaused") and menu.has_method("manage_back")
+
+
+# As in a solo run: an item description shown with a scroll box takes the wheel from anywhere
+# outside it (ItemDescription._input), the rest goes to what is under the pointer (the GUI).
+static func scroll_pause_menu(menu: Control, pos: Vector2, step: int) -> void:
+	var descriptions := []
+	_collect_descriptions(menu, descriptions)
+	for description in descriptions:
+		var scroll: ScrollContainer = description.get_scroll_container()
+		if not rect_of(scroll).has_point(pos):
+			scroll.scroll_vertical += step * STEP
+			return
+	scroll_at(menu, pos, step)
+
+
+static func _collect_descriptions(node: Node, found: Array) -> void:
+	if node is CanvasItem and not node.visible:
+		return
+	if node.get("allow_scroll_when_crowded") and node.has_method("get_scroll_container"):
+		var scroll = node.get_scroll_container()
+		if scroll is ScrollContainer and scroll.visible:
+			found.append(node)
+			return
+	for child in node.get_children():
+		_collect_descriptions(child, found)
+
+
+static func _any_shown(roots: Array) -> bool:
+	for root in roots:
+		if root is Control and is_instance_valid(root) and root.is_visible_in_tree():
+			return true
+	return false
 
 
 static func _has_player(player: int) -> bool:

@@ -2305,6 +2305,14 @@ of run's (`CoopEndRun.player_containers`). A client's own shop or level-up panel
 `LocalPanel`. On the host the game
 hides the pointer in co-op, so the wheel scrolls where the hidden pointer is.
 
+- The pause menu has no player panels: its emulator lets nothing through in co-op, so the wheel
+  does there what it does in a solo run. A shown item description with a scroll box
+  (`allow_scroll_when_crowded`) takes it from anywhere outside the box (`ItemDescription._input`),
+  else the innermost `ScrollContainer` under the pointer scrolls (the GUI's part): the details,
+  the weapon and item lists, the codex. Host and client, live or paused.
+- A screen whose panels are all hidden leaves the wheel alone: the host's co-op shop hides its
+  content behind the pause menu, and its emulators come after the menu in the tree.
+
 **Right stick.** The game scrolls each panel's description with that player's right stick
 (`CharacterPanelUI._process`, `ItemDescription._process`). A remote player's stick is its `INPUT`
 aim on its virtual device. On a client's copy `InputSync._menu_copy_device` gives the own slot

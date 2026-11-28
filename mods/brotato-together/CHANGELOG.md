@@ -10,6 +10,10 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: in the menu (Esc), the mouse wheel now scrolls a weapon's or item's details, as
+  in the shop and in a solo run, also anywhere outside the details. It also scrolls the weapon and
+  item lists and the codex under the pointer.
+
 ## 2026-11-28 11:51 UTC
 
 - Online co-op (game 1.2.0.4): on a client, an enemy whose outline changed (charmed, cursed,

@@ -12,6 +12,9 @@ const PauseControl := preload(
 const Lifecycle := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/session_lifecycle_tests.gd"
 )
+const WheelScrollTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/wheel_scroll_tests.gd"
+)
 const FAKE_PEER := 4242
 const DEVICE := VirtualDevices.FIRST
 const KEYBOARD := 7
@@ -89,6 +92,7 @@ func _test_host(main: Node, session: Node):
 	pause_control.host_update(main)
 	t._check(behavior.device == VirtualDevices.IDLE, "the menu owner's character stands still")
 	t._check(main._players[1]._movement_behavior.device == DEVICE, "the others move on")
+	yield(WheelScrollTests.new(t).check_menu_details(menu, "host"), "completed")
 	var time_left: float = main._wave_timer.time_left
 	yield(_wait(GUARD_SEC), "completed")
 	t._check(main._wave_timer.time_left < time_left, "the wave runs on behind the menu")
@@ -184,6 +188,7 @@ func _test_client(main: Node):
 		"client's pause opens its own menu, nothing pauses"
 	)
 	t._check(input_sync.menu_device() == DEVICE, "its buttons drive its own slot")
+	yield(WheelScrollTests.new(t).check_menu_details(menu, "client"), "completed")
 
 	input_sync.sample_local()
 	var counts: int = input_sync._presses.counts

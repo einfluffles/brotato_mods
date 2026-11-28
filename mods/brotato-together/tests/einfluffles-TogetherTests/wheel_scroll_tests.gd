@@ -63,6 +63,33 @@ func check_wheel(label: String, own: Control, other: Control):
 	yield(_frames(1), "completed")
 
 
+# menu: an open pause menu. An item's details there take the wheel as in a solo run
+# (ItemDescription._input and its ScrollContainer): over them and from anywhere else.
+func check_menu_details(menu: Node, label: String):
+	var main_menu: Node = menu._main_menu
+	var popup: Node = main_menu._item_popup
+	var listening: bool = CoopService.listening_for_inputs
+	CoopService.listening_for_inputs = false  # as in a run: else the menu's cursor lets it through
+	menu._focus_emulator.focused_control = main_menu._resume_button
+	popup.display_item_data(ItemService.weapons[0], main_menu._resume_button)
+	var scroll: ScrollContainer = popup._panel.get_description_scroll()
+	make_tall(scroll)
+	yield(_frames(2), "completed")
+	scroll.scroll_vertical = 0
+	yield(wheel(scroll), "completed")
+	var over: int = scroll.scroll_vertical
+	scroll.scroll_vertical = 0
+	yield(wheel(main_menu._resume_button), "completed")
+	_t._check(
+		over > 0 and scroll.scroll_vertical > 0,
+		"%s menu: the wheel scrolls an item's details, over them (%s) and elsewhere (%s)"
+		% [label, over, scroll.scroll_vertical]
+	)
+	restore()
+	popup.hide()
+	CoopService.listening_for_inputs = listening
+
+
 # own: the panel of this machine's player p_own; other: the panel of player p_other (a remote
 # player on the host, another player on a client).
 func check_sync(

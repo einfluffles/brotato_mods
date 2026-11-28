@@ -4,6 +4,15 @@ extends Reference
 
 const LOBBY := 99
 
+# The host's pause in the shop is a real one; the shop's own cursors leave the wheel to the menu.
+func host(s, shop: Node):
+	var menu: Node = shop._pause_menu
+	menu.pause(0)
+	yield(s._wheel.check_menu_details(menu, "host shop"), "completed")
+	menu.unpause()
+	yield(s._t.get_tree(), "idle_frame")
+
+
 # Esc opens its own menu over its copy (sync/pause_control.gd): nothing pauses, and the own panel
 # takes no buttons while it is open.
 func client(s, together: Node, shop: Node, emulator: Node):
