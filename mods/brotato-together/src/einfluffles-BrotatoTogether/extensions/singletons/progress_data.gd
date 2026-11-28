@@ -5,7 +5,19 @@ extends "res://singletons/progress_data.gd"
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const BT_SHARE := "/root/ModLoader/einfluffles-BrotatoTogether/ProgressShare"
 
+var bt_save_loads := 0  # data loaded or reset (profile switch, reset, copy): see DamageMeter.run_id
+
 var _bt_share: Node = null  # the ProgressShare node, once the mod is up
+
+
+func init_data() -> void:
+	.init_data()
+	bt_save_loads += 1
+
+
+func load_with_generic_loader(loader, path := "") -> void:
+	bt_save_loads += 1
+	.load_with_generic_loader(loader, path)
 
 
 # A host's lifetime counters count for its clients too.

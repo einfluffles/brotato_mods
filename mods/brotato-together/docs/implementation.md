@@ -2779,15 +2779,22 @@ a weapon's tiers (`weapon_id`, Pistol I to IV one row) and the builder's levels;
 are the latest wave's. The wave's last measurement hands the wave over (`hold`, every source, not
 only 10). It counts (`commit`) when the next scene is the shop or an end of run scene, so the last
 wave of a run counts too. A battle that starts drops a held wave (a retry: the failed try never
-reached those scenes; a wave left for the menus). A battle of another run starts the ledger anew:
-the run is `DamageMeter.run_id`, the profile and `ProgressData.data.run_started`, which the game
-raises for every new run (difficulty selection, restart from the pause menu or the end of run) and
-not for a resumed run, a retry or the hourglass. Not the wave's number: the hourglass sets it back
+reached those scenes), and so does any scene outside a run (`drop`): a wave left for the menus
+never ended, and Continue goes through the shop (`coop_resume`, then `coop_shop`), which would
+commit it before the wave is played again. A battle of another run starts the ledger anew: the run
+is `DamageMeter.run_id`, the profile, `ProgressData.bt_save_loads` (the extension counts every load
+or reset of the save data, after which `run_started` can come back to a value seen before) and
+`ProgressData.data.run_started`, which the game raises for every new run (difficulty selection,
+restart from the pause menu or the end of run) and not for a resumed run, a retry or the
+hourglass. Not the wave's number: the hourglass sets it back
 in the shop (`RunData.get_next_wave`), so the same number comes again within a run. Every
 committed wave counts, a repeated number too. Any scene outside a run (title screen, selection
 screens) clears the board, not the ledger: a run resumed in the same game goes on with its stats.
 A run resumed after the game was closed starts its stats at the wave it resumes from. A client
-that leaves the lobby clears both; a host keeps them, as it keeps the run.
+that leaves the lobby clears both; a host keeps them, as it keeps the run, also mid-wave. The
+client's meter measures from `lobby_left` on (no longer a client), which can freeze a part of the
+host's wave when the battle scene goes; the title screen that follows drops it, so it never
+reaches the client's own run.
 
 **Section `damage`.** Sent when the board changed, which is every 0.5 s while a wave runs. The
 client checks the body strictly (`DamageMeter.clean`: at most 4 players, 10 sources, ids up to 96

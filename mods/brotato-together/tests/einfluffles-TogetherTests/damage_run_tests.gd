@@ -2,8 +2,8 @@ extends Reference
 # Damage meter in real waves (sync/damage_meter.gd, sync/damage_ledger.gd): the total against the
 # health the enemies lost with items whose counters overlap the weapons', a hit on an enemy the
 # game removed, a crowded wave, the wave's last measurement before the end of wave panels, and the
-# run stats over waves, retries, new runs, the hourglass, a resumed run and a host leaving the
-# lobby.
+# run stats over waves, retries, new runs, the hourglass, a resumed run, a wave left for the menus,
+# a reloaded save and a host leaving the lobby.
 
 const DamageLedger := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/damage_ledger.gd"
@@ -46,6 +46,8 @@ func run(together: Node):
 	yield(_test_new_run(meter), "completed")
 	yield(_test_hourglass(meter), "completed")
 	yield(_test_resumed_run(meter), "completed")
+	yield(_test_wave_left(meter), "completed")
+	_test_save_loads(meter)
 	yield(_test_host_leaves_lobby(meter), "completed")
 	meter.clear_state(StateStream.DAMAGE)
 
@@ -488,6 +490,12 @@ func _test_waves(meter: Node):
 		and head.get_node("Stats/Total").text == "1,500",
 		"the end of run's page shows the run (%s)" % head.get_node("Wave").text
 	)
+	end_run._on_RestartButton_pressed()  # the game's own restart: RunData.reset, run_started
+	yield(_wait_for_scene("res://main.tscn"), "completed")
+	_t._check(
+		meter.ledger.is_empty() and RunData.current_wave == 1,
+		"restarted from the end of run: a new run (wave %d)" % RunData.current_wave
+	)
 
 
 # A failed wave that is tried again counts once, with the try that ended the run.
@@ -578,19 +586,63 @@ func _test_resumed_run(meter: Node):
 	)
 
 
-# A host that leaves the lobby keeps the run (docs: Leaving), and its stats; a client's board is
-# the host's and goes.
+# A wave left for the menus never ended: Continue enters the shop (coop_resume, coop_shop), which
+# must not count it, and the wave is played again.
+func _test_wave_left(meter: Node):
+	_new_run(1)
+	yield(_shop_wave(meter, 1, 100), "completed")
+	yield(_enter_battle(2), "completed")
+	_deal(meter, {PISTOL: [50]})
+	yield(_leave_run(), "completed")
+	_t.coop_run(1)
+	_t.get_tree().change_scene(RunData.get_shop_scene_path())
+	yield(_wait_for_scene(RunData.get_shop_scene_path()), "completed")
+	_t._check(
+		meter.ledger.waves == 1 and meter.ledger.wire(10).waves == 1,
+		"continued in the shop: the wave left is not counted %s" % [meter.ledger.wire(10)]
+	)
+	yield(_shop_wave(meter, 2, 200), "completed")
+	_t._check(
+		meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
+		"and played again, it counts once %s" % [meter.board.run]
+	)
+
+
+class MissingSave:
+	var load_status: int = LoadStatus.SAVE_MISSING
+
+	func load_game_file(_path := "") -> void:
+		pass
+
+
+# A save loaded or reset again (profile switch, reset, copy) can count run_started up to a value
+# the ledger holds: another run.
+func _test_save_loads(meter: Node) -> void:
+	var before: String = meter.run_id()
+	var status = ProgressData.load_status
+	ProgressData.load_with_generic_loader(MissingSave.new())
+	ProgressData.load_status = status
+	var after: String = meter.run_id()
+	_t._check(before != after, "a loaded save: another run (%s, %s)" % [before, after])
+
+
+# A host that leaves the lobby keeps the run (docs: Leaving), and its stats, also mid-wave; a
+# client's board is the host's and goes.
 func _test_host_leaves_lobby(meter: Node):
 	_new_run(1)
 	yield(_shop_wave(meter, 1, 100), "completed")
 	var transport: Node = meter.session.transport
 	var was_host: bool = transport.was_host
+	var main: Node = yield(_enter_battle(2), "completed")
+	_deal(meter, {PISTOL: [200]})
 	transport.was_host = true
 	meter._on_lobby_left()
-	yield(_shop_wave(meter, 2, 200), "completed")
+	yield(_t.get_tree(), "idle_frame")
+	_end_wave(main)
+	yield(_wait_for_scene(RunData.get_shop_scene_path()), "completed")
 	_t._check(
 		meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
-		"a host that left the lobby keeps the run's stats %s" % [meter.board.run]
+		"a host that left the lobby mid-wave keeps the wave and the run %s" % [meter.board.run]
 	)
 	transport.was_host = false
 	meter._on_lobby_left()

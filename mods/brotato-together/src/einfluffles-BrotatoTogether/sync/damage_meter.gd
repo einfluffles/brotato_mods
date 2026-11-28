@@ -166,19 +166,23 @@ func _process(delta: float) -> void:
 			measure()
 
 
-# Outside a run the board goes; the ledger stays for the run resumed later (start_wave).
+# Outside a run the board and a wave left unfinished go (Continue enters the shop, which would
+# commit it); the ledger stays for the run resumed later.
 func _on_scene(scene: Node) -> void:
 	if scene.filename in RUN_SCENES:
 		ledger.commit()  # the run went on, or ended, with the frozen wave
 	elif scene.filename != BATTLE_SCENE:
+		ledger.drop()
 		_set_board({})
 
 
 # The game counts every new run (difficulty selection, restart) in run_started; a resumed run, a
-# retry and the hourglass are the same run.
+# retry and the hourglass are the same run. bt_save_loads: a reloaded or reset save can count
+# run_started up to a value seen before.
 static func run_id() -> String:
-	var started = ProgressData.data.get("run_started", 0)
-	return "%d:%d" % [ProgressData.current_profile_id, int(started)]
+	var started := int(ProgressData.data.get("run_started", 0))
+	var loads = ProgressData.get("bt_save_loads")
+	return "%d:%d:%d" % [ProgressData.current_profile_id, loads if loads is int else 0, started]
 
 
 func _start_battle(scene: Node) -> void:

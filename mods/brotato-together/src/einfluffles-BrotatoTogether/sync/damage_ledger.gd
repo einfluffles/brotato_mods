@@ -1,9 +1,9 @@
 extends Reference
 # The damage meter's run stats (sync/damage_meter.gd): the waves of the current run, summed per
 # player. The meter hands over each wave when it freezes the wave's last measurement; the wave
-# counts once the run goes on to the shop or ends (commit). A battle drops a held wave (a retry, a
-# wave left for the menus); a battle of another run (DamageMeter.run_id) starts the ledger anew. Not
-# the wave's number: the hourglass sets it back within a run.
+# counts once the run goes on to the shop or ends (commit). A battle (a retry) and the menus (a wave
+# left, drop) drop a held wave; a battle of another run (DamageMeter.run_id) starts the ledger anew.
+# Not the wave's number: the hourglass sets it back within a run.
 #
 # Per player: {sources: {key: [my_id, count, damage]}, total, hit: [damage, my_id], kills, taken}.
 # The key groups what is one thing for the run: a weapon's tiers (weapon_id), the builder's
@@ -37,6 +37,10 @@ func start_wave(run_id: String) -> void:
 	if run_id != run:
 		reset()
 		run = run_id
+
+
+func drop() -> void:
+	_held = null
 
 
 # The frozen wave; wave_players as `players` above, for that wave alone.
