@@ -355,10 +355,10 @@ func on_hit(unit, value: int, _kb, crit, _dodge, _protected, _armor, args, _type
 	_grow(p)
 	if enemy_killed:
 		_kills[p] += 1
+	if args.hide_feedback:
+		return  # the foot's hit again, in no counter: no later hit for a waiting one
 	if _pending.has(p):
 		_pending[p][2] += dealt  # came before the pending hit's counter gained
-	if args.hide_feedback:
-		return
 	_dealt[p] += dealt
 	# The number above the unit (FloatingTextManager._on_unit_took_damage): the whole value, but a
 	# one-shot that is no crit shows "ONE_SHOT" in its place.

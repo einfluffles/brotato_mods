@@ -316,6 +316,22 @@ func _test_hit_sources(meter: Node) -> void:
 		meter.board.hits[0] == [40, ""],
 		"a hit nothing counted within its frame: no source from a gain after it %s" % [meter.board.hits]
 	)
+	# The brachiosaurus' foot hands its hit on to the boss, hidden (BrachiosaurusFoot.take_damage).
+	MeterTests._clear_hits(meter)
+	var foot := MeterTests.FakeUnit.new(500)
+	foot.current_stats.health = 460
+	MeterTests._hit(meter, foot, 40, TakeDamageArgs.new(0))
+	var mom := MeterTests.FakeUnit.new(500)
+	mom.current_stats.health = 460
+	var handed := TakeDamageArgs.new(0)
+	handed.hide_feedback = true
+	MeterTests._hit(meter, mom, 40, handed)
+	tracked[elephant] += 40
+	meter.measure()
+	_t._check(
+		meter.board.hits[0] == [40, "item_baby_elephant"],
+		"a hit on the brachiosaurus' foot: the boss's hidden copy is no later hit %s" % [meter.board.hits]
+	)
 	var burn := TakeDamageArgs.new(0)
 	burn.is_burning = true
 	MeterTests._clear_hits(meter)
@@ -333,13 +349,13 @@ func _test_hit_sources(meter: Node) -> void:
 	var weapon := FakeWeapon.new()
 	var keyed := Keys.generate_hash("item_bleeding_turret")
 	var engineering := [[Keys.stat_engineering_hash, 1.0]]
-	# [from, global, tracking key, scaling stats, source]
+	# [from, global, tracking key, scaling stats, source, what]
 	var burns := [
-		[null, false, Keys.empty_hash, null, ""],
-		[null, true, Keys.empty_hash, null, "item_scared_sausage"],
-		[weapon, true, keyed, null, PISTOL],
-		[null, true, keyed, engineering, "item_bleeding_turret"],
-		[null, true, Keys.empty_hash, engineering, "item_turret_flame"],
+		[null, false, Keys.empty_hash, null, "", "none known"],
+		[null, true, Keys.empty_hash, null, "item_scared_sausage", "a global burn's Scared Sausage"],
+		[weapon, true, keyed, null, PISTOL, "its weapon"],
+		[null, true, keyed, engineering, "item_bleeding_turret", "its key"],
+		[null, true, Keys.empty_hash, engineering, "item_turret_flame", "engineering: Flame Turret"],
 	]
 	for case in burns:
 		MeterTests._clear_hits(meter)
@@ -355,8 +371,7 @@ func _test_hit_sources(meter: Node) -> void:
 		meter.measure()
 		_t._check(
 			meter.board.hits[0] == [20, case[4]],
-			"a burn tick: its weapon, its key, an engineering burn's Flame Turret, a global burn's"
-			+ " Scared Sausage %s" % [meter.board.hits]
+			"a burn tick's source, %s %s" % [case[5], meter.board.hits]
 		)
 	weapon.free()
 	MeterTests._clear_hits(meter)

@@ -2754,7 +2754,8 @@ number; the builder's levels are one source, named by the level the player holds
   counter that gained less (`handle_stat_damages` counts the damage before an enemy's damage taken
   bonus). Hits of the player that came before any gain (Lich's damage from a bite's lifesteal,
   ahead of the bite's counter) must be in the gains too, and then only the one exact match counts.
-  Otherwise, or with nothing gained in a frame, the hit stays without a source: a missing icon,
+  The boss's hidden copy of a hit on the brachiosaurus' foot is in no counter and is not one of
+  those hits. Otherwise, or with nothing gained in a frame, the hit stays without a source: a missing icon,
   never a wrong one.
 - **Wave time** (for damage per second) is the meter's own count of frame time while `main`'s
   `WaveTimer` runs and the tree is not paused.
