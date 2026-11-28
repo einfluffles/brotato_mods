@@ -1,13 +1,15 @@
 extends Reference
 # The damage meter's run stats (sync/damage_meter.gd): the waves of the current run, summed per
 # player. The meter hands over each wave when it freezes the wave's last measurement; the wave
-# counts once the run goes on to the shop or ends (commit). A wave that starts again (retry) drops
-# the held one, a battle at or before the last counted wave (a new run) starts the ledger anew.
+# counts once the run goes on to the shop or ends (commit). A battle drops a held wave (a retry, a
+# wave left for the menus); a battle of another run (DamageMeter.run_id) starts the ledger anew. Not
+# the wave's number: the hourglass sets it back within a run.
 #
 # Per player: {sources: {key: [my_id, count, damage]}, total, hit: [damage, my_id], kills, taken}.
 # The key groups what is one thing for the run: a weapon's tiers (weapon_id), the builder's
 # turrets; my_id and count are the latest wave's.
 
+var run := ""  # the run the waves are of
 var last_wave := 0  # the last counted wave, 0: none
 var waves := 0
 var time := 0.0  # seconds the counted waves' timers ran
@@ -17,6 +19,7 @@ var _held = null  # [wave, time, players] of the frozen wave, as the ledger read
 
 
 func reset() -> void:
+	run = ""
 	last_wave = 0
 	waves = 0
 	time = 0.0
@@ -28,11 +31,12 @@ func is_empty() -> bool:
 	return waves == 0 and _held == null
 
 
-# A battle starts: a wave held before never reached the shop or the end of the run.
-func start_wave(wave: int) -> void:
+# A battle of run_id starts: a wave held before never reached the shop or the end of the run.
+func start_wave(run_id: String) -> void:
 	_held = null
-	if wave <= last_wave:
+	if run_id != run:
 		reset()
+		run = run_id
 
 
 # The frozen wave; wave_players as `players` above, for that wave alone.
@@ -50,8 +54,7 @@ func hold(wave: int, wave_time: float, wave_players: Array) -> void:
 func commit() -> void:
 	if _held == null:
 		return
-	if _held[0] != last_wave:
-		waves += 1
+	waves += 1
 	last_wave = _held[0]
 	time = _held[1]
 	players = _held[2]
@@ -63,7 +66,7 @@ func commit() -> void:
 func wire(limit: int) -> Dictionary:
 	var held: bool = _held != null
 	var shown: Array = _held[2] if held else players
-	var count := waves + (1 if held and _held[0] != last_wave else 0)
+	var count := waves + (1 if held else 0)
 	var sent := []
 	for player in shown:
 		var sources := []

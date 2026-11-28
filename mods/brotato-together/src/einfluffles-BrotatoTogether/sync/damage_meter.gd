@@ -166,12 +166,19 @@ func _process(delta: float) -> void:
 			measure()
 
 
+# Outside a run the board goes; the ledger stays for the run resumed later (start_wave).
 func _on_scene(scene: Node) -> void:
 	if scene.filename in RUN_SCENES:
 		ledger.commit()  # the run went on, or ended, with the frozen wave
 	elif scene.filename != BATTLE_SCENE:
-		ledger.reset()  # outside a run: a run resumed later starts with an empty board
 		_set_board({})
+
+
+# The game counts every new run (difficulty selection, restart) in run_started; a resumed run, a
+# retry and the hourglass are the same run.
+static func run_id() -> String:
+	var started = ProgressData.data.get("run_started", 0)
+	return "%d:%d" % [ProgressData.current_profile_id, int(started)]
 
 
 func _start_battle(scene: Node) -> void:
@@ -193,7 +200,7 @@ func _start_battle(scene: Node) -> void:
 	_after_death = 0
 	_hidden = 0
 	_all_kills = 0
-	ledger.start_wave(RunData.current_wave)
+	ledger.start_wave(run_id())
 	_watch_hits(scene)
 	# Left without the end of the wave (the pause menu's end run, restart or quit).
 	scene.connect("tree_exiting", self, "freeze", [], CONNECT_ONESHOT)
@@ -638,7 +645,10 @@ func clear_state(_section: int) -> void:
 	_set_board({})
 
 
+# A host that leaves the lobby keeps its run, and the board and ledger with it.
 func _on_lobby_left() -> void:
+	if session.transport.was_host:
+		return
 	_scene_id = 0
 	ledger.reset()
 	_set_board({})

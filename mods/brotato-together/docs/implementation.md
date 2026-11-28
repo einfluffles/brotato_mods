@@ -2779,10 +2779,15 @@ a weapon's tiers (`weapon_id`, Pistol I to IV one row) and the builder's levels;
 are the latest wave's. The wave's last measurement hands the wave over (`hold`, every source, not
 only 10). It counts (`commit`) when the next scene is the shop or an end of run scene, so the last
 wave of a run counts too. A battle that starts drops a held wave (a retry: the failed try never
-reached those scenes), and one at or before the last counted wave starts the ledger anew (a new
-run). Any scene outside a run (title screen, selection screens) clears the ledger and the board,
-so a run started or resumed later does not show the last run's board; a resumed run's stats start
-at the wave it resumes from. Leaving the lobby clears both too.
+reached those scenes; a wave left for the menus). A battle of another run starts the ledger anew:
+the run is `DamageMeter.run_id`, the profile and `ProgressData.data.run_started`, which the game
+raises for every new run (difficulty selection, restart from the pause menu or the end of run) and
+not for a resumed run, a retry or the hourglass. Not the wave's number: the hourglass sets it back
+in the shop (`RunData.get_next_wave`), so the same number comes again within a run. Every
+committed wave counts, a repeated number too. Any scene outside a run (title screen, selection
+screens) clears the board, not the ledger: a run resumed in the same game goes on with its stats.
+A run resumed after the game was closed starts its stats at the wave it resumes from. A client
+that leaves the lobby clears both; a host keeps them, as it keeps the run.
 
 **Section `damage`.** Sent when the board changed, which is every 0.5 s while a wave runs. The
 client checks the body strictly (`DamageMeter.clean`: at most 4 players, 10 sources, ids up to 96

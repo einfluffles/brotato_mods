@@ -2,7 +2,8 @@ extends Reference
 # Damage meter in real waves (sync/damage_meter.gd, sync/damage_ledger.gd): the total against the
 # health the enemies lost with items whose counters overlap the weapons', a hit on an enemy the
 # game removed, a crowded wave, the wave's last measurement before the end of wave panels, and the
-# run stats over waves, retries and new runs.
+# run stats over waves, retries, new runs, the hourglass, a resumed run and a host leaving the
+# lobby.
 
 const DamageLedger := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/damage_ledger.gd"
@@ -43,6 +44,9 @@ func run(together: Node):
 	yield(_test_waves(meter), "completed")
 	yield(_test_retry(meter), "completed")
 	yield(_test_new_run(meter), "completed")
+	yield(_test_hourglass(meter), "completed")
+	yield(_test_resumed_run(meter), "completed")
+	yield(_test_host_leaves_lobby(meter), "completed")
 	meter.clear_state(StateStream.DAMAGE)
 
 
@@ -56,7 +60,7 @@ static func _wave(sources: Dictionary, total: int, hit: Array, kills: int, taken
 
 func _test_ledger() -> void:
 	var ledger := DamageLedger.new()
-	ledger.start_wave(1)
+	ledger.start_wave("a")
 	var first := {"weapon_pistol": [PISTOL, 2, 100]}
 	ledger.hold(1, 20.0, _wave(first, 100, [60, PISTOL], 3, 10))
 	var sent: Dictionary = ledger.wire(10)
@@ -65,7 +69,7 @@ func _test_ledger() -> void:
 		"a held wave is on the board's run before it counts %s" % [sent]
 	)
 	ledger.commit()
-	ledger.start_wave(2)
+	ledger.start_wave("a")
 	var second := {"weapon_pistol": ["weapon_pistol_2", 1, 50], "item_x": ["item_x", 0, 30]}
 	ledger.hold(2, 30.0, _wave(second, 80, [70, "weapon_pistol_2"], 4, 5))
 	ledger.commit()
@@ -75,13 +79,26 @@ func _test_ledger() -> void:
 		sent.waves == 2 and sent.time == 50.0 and sent.players == [expected + [7, 15]],
 		"two waves sum up, a weapon's tiers in one row under the latest %s" % [sent]
 	)
-	ledger.start_wave(3)
+	ledger.start_wave("a")
 	ledger.hold(3, 10.0, _wave({}, 999, [999, ""], 9, 9))
-	ledger.start_wave(3)  # the retry
+	ledger.start_wave("a")  # the retry
 	sent = ledger.wire(10)
 	_t._check(sent.waves == 2 and sent.players[0][0] == 180, "a retried wave's held part is gone")
-	ledger.start_wave(1)
-	_t._check(ledger.is_empty() and ledger.wire(10).waves == 0, "a battle at wave 1: a new run")
+	ledger.start_wave("b")
+	_t._check(ledger.is_empty() and ledger.wire(10).waves == 0, "another run starts anew")
+	# Endless to wave 42, an hourglass bought in the shop after wave 36 (wave 36 again).
+	ledger.start_wave("c")
+	var number := 0
+	for i in 43:
+		number = i + 1 if i < 36 else i
+		ledger.start_wave("c")
+		ledger.hold(number, 60.0, _wave({}, 10, [10, ""], 1, 0))
+		ledger.commit()
+	sent = ledger.wire(10)
+	_t._check(
+		number == 42 and sent.waves == 43 and sent.players[0][0] == 430,
+		"to wave 42 with an hourglass: all 43 waves count %s" % [sent]
+	)
 
 
 # A kill took all of the unit's health; one the game removed (its cap on enemies) or a tree's last
@@ -475,9 +492,9 @@ func _test_waves(meter: Node):
 
 # A failed wave that is tried again counts once, with the try that ended the run.
 func _test_retry(meter: Node):
-	_t.coop_run(2)
+	_new_run(2)
 	var main: Node = yield(_enter_battle(2), "completed")
-	_t._check(meter.ledger.is_empty(), "a battle before the last counted wave: a new run")
+	_t._check(meter.ledger.is_empty(), "a new run starts anew")
 	_deal(meter, {PISTOL: [600]})
 	main.set("_is_wave_failed", true)
 	_end_wave(main)
@@ -502,13 +519,80 @@ func _test_retry(meter: Node):
 
 # A new run starts the ledger anew; a menu outside a run clears the board.
 func _test_new_run(meter: Node):
-	_t.coop_run(0)
+	_new_run(0)
 	yield(_enter_battle(1), "completed")
 	_t._check(meter.ledger.is_empty(), "a battle at wave 1 after the end of a run: a new run")
+	yield(_leave_run(), "completed")
+	_t._check(meter.board.empty(), "outside a run: no board")
+
+
+# The game's run_started counts every new run (difficulty selection, restart).
+func _new_run(wave: int) -> void:
+	_t.coop_run(wave)
+	ProgressData.increment_stat("run_started")
+
+
+func _leave_run():
 	_t.get_tree().change_scene(MenuData.character_selection_scene)
 	for _i in 3:
 		yield(_t.get_tree(), "idle_frame")
+
+
+# A wave that ends in the shop, with `amount` dealt by the pistol.
+func _shop_wave(meter: Node, wave: int, amount: int):
+	var main: Node = yield(_enter_battle(wave), "completed")
+	_deal(meter, {PISTOL: [amount]})
+	_end_wave(main)
+	yield(_wait_for_scene(RunData.get_shop_scene_path()), "completed")
+
+
+# The hourglass sets the wave back by one in the shop (BaseShop: RunData.get_next_wave): the
+# wave's number comes again, in the same run.
+func _test_hourglass(meter: Node):
+	_new_run(35)
+	yield(_shop_wave(meter, 35, 100), "completed")
+	var hourglass = _t._find_by_id(ItemService.items, "item_hourglass")
+	if hourglass == null:
+		hourglass = load("res://items/all/02_new_dawn/hourglass/hourglass_data.tres")
+	RunData.add_item(hourglass, 0)
+	var next: int = RunData.get_next_wave()
+	yield(_shop_wave(meter, next, 200), "completed")
 	_t._check(
-		meter.board.empty() and meter.ledger.is_empty(),
-		"outside a run: no board (a run resumed later starts without the last one's)"
+		next == 35 and meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
+		"an hourglass: wave %d again counts for the run %s" % [next, meter.board.run]
 	)
+
+
+# A run left for the menus and resumed (the game's own run state, restored) goes on with its stats.
+func _test_resumed_run(meter: Node):
+	_new_run(1)
+	yield(_shop_wave(meter, 1, 100), "completed")
+	yield(_shop_wave(meter, 2, 200), "completed")
+	yield(_leave_run(), "completed")
+	_t._check(meter.board.empty(), "the run left: no board")
+	_t.coop_run(2)
+	yield(_shop_wave(meter, 3, 400), "completed")
+	_t._check(
+		meter.board.run.waves == 3 and meter.board.run.players[0][0] == 700,
+		"resumed: the run's waves before count too %s" % [meter.board.run]
+	)
+
+
+# A host that leaves the lobby keeps the run (docs: Leaving), and its stats; a client's board is
+# the host's and goes.
+func _test_host_leaves_lobby(meter: Node):
+	_new_run(1)
+	yield(_shop_wave(meter, 1, 100), "completed")
+	var transport: Node = meter.session.transport
+	var was_host: bool = transport.was_host
+	transport.was_host = true
+	meter._on_lobby_left()
+	yield(_shop_wave(meter, 2, 200), "completed")
+	_t._check(
+		meter.board.run.waves == 2 and meter.board.run.players[0][0] == 300,
+		"a host that left the lobby keeps the run's stats %s" % [meter.board.run]
+	)
+	transport.was_host = false
+	meter._on_lobby_left()
+	_t._check(meter.board.empty() and meter.ledger.is_empty(), "a client that left: no board")
+	transport.was_host = was_host

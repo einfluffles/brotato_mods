@@ -13,6 +13,10 @@ upload; three of them are marked where the upload may have differed.
 - Co-op (online and local): in the menu (Esc), the mouse wheel now scrolls a weapon's or item's
   details, as in the shop and in a solo run, also with the pointer outside the details. It also
   scrolls the weapon and item lists and, while the codex is open, the codex under the pointer.
+- Damage meter: the end of run's run stats could cover only the last few waves (a run to wave 42
+  showed 7). They started anew after an hourglass, after the host returned to the main menu and
+  resumed the run, and when the host left the lobby mid-run. They now cover the whole run, except
+  for the waves before the game was closed and the run continued later.
 
 ## 2026-11-28 11:51 UTC
 
