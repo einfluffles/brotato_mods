@@ -120,8 +120,9 @@ func _host_part(together: Node):
 		_wheel.check_sync("shop, host", scroller, _shop, panels[0], panels[1], [0, REMOTE]),
 		"completed"
 	)
-	yield(_menu.host(self, _shop), "completed")
+	yield(_menu.host(self, _shop, "host shop"), "completed")
 	CoopService.connected_players = players
+	yield(_menu.host(self, _shop, "host shop, controllers only"), "completed")
 	_host_rejections()
 	yield(_host_slot_intents(), "completed")
 	yield(_host_weapon_intents(), "completed")

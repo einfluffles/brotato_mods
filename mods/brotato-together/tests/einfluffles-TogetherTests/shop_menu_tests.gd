@@ -4,11 +4,12 @@ extends Reference
 
 const LOBBY := 99
 
-# The host's pause in the shop is a real one; the shop's own cursors leave the wheel to the menu.
-func host(s, shop: Node):
+# The host's pause in the shop is a real one; the shop's own cursors leave the wheel to the menu,
+# with a mouse player and without one (all on controllers).
+func host(s, shop: Node, label: String):
 	var menu: Node = shop._pause_menu
 	menu.pause(0)
-	yield(s._wheel.check_menu_details(menu, "host shop"), "completed")
+	yield(s._wheel.check_menu_details(menu, label), "completed")
 	menu.unpause()
 	yield(s._t.get_tree(), "idle_frame")
 
@@ -43,6 +44,7 @@ func client(s, together: Node, shop: Node, emulator: Node):
 	)
 	local.process()
 	s._t._check(local.local_panel.blocked, "nor the mouse")
+	yield(s._wheel.check_menu_details(menu, "client shop"), "completed")
 	local.set_paused(true)
 	pause_control.client_shop_update(shop, you)
 	s._t._check(not menu.live_open, "the host's pause closes the client's menu")

@@ -2316,7 +2316,9 @@ hides the pointer in co-op, so the wheel scrolls where the hidden pointer is.
   paused.
 - A screen whose panels are all hidden leaves the wheel alone: the host's co-op shop hides its
   content behind the pause menu, and its emulators come after the menu in the tree. Without a
-  panel for the mouse player (none in `own_roots`) the wheel is still swallowed, as before.
+  mouse player (all players on controllers) the first player's panels tell whether the screen is
+  hidden (`_screen_shown`), so the menu over the shop scrolls then too. On a shown screen the
+  wheel is then still swallowed, as before.
 
 **Right stick.** The game scrolls each panel's description with that player's right stick
 (`CharacterPanelUI._process`, `ItemDescription._process`). A remote player's stick is its `INPUT`

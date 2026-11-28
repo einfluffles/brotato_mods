@@ -35,7 +35,7 @@ static func handle(menu: Node, event: InputEvent) -> bool:
 	var roots = own_roots(menu, mouse_player())
 	if roots == null:
 		return false  # not a screen with player panels: the game's handling
-	if not roots.empty() and not _any_shown(roots):
+	if not _screen_shown(menu, roots):
 		return false  # hidden (the shop behind the pause menu)
 	if event.pressed:
 		for root in roots:
@@ -154,6 +154,14 @@ static func _collect_descriptions(node: Node, found: Array) -> void:
 			return
 	for child in node.get_children():
 		_collect_descriptions(child, found)
+
+
+# roots: the mouse player's (own_roots). Without a mouse player (all on controllers) the first
+# player's panels tell: the host's shop hides them all behind the pause menu just the same.
+static func _screen_shown(menu: Node, roots: Array) -> bool:
+	if roots.empty():
+		roots = own_roots(menu, 0)
+	return roots.empty() or _any_shown(roots)
 
 
 static func _any_shown(roots: Array) -> bool:
