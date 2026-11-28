@@ -966,4 +966,3 @@ class FakeUnit:
 		current_stats = {"health": health}
 		max_stats = {"health": health}
 		enemy_id = "fake" if enemy else null
-

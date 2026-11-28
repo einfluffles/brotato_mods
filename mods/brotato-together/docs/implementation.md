@@ -2722,12 +2722,12 @@ number; the builder's levels are one source, named by the level the player holds
   crit build: 23,080 shown against 13,412 health lost). So the total comes from the hits, the rows
   stay the counters, and an overlapping row shows "included" in place of its share, with a paler
   bar. The views add an "Other" row: the total minus the shown rows that overlap nothing. It holds
-  sources past the 10 rows, damage no counter holds (Magma Boots' trail) and Scared Sausage's own burns,
-  so the shares of the plain rows and Other add up to 100%. The total is never less than what the
-  plain rows sum to (a hit on a unit the meter did not watch). Hits on a removed enemy once were
-  not counted while its weapon's counter counted them: the counters then sat above the hits and
-  the total jumped to them (the crowded wave in `damage_run`, 320 against 318 health lost). The
-  overlap is a property of the id, so it does not travel.
+  sources past the 10 rows, damage no counter holds (Magma Boots' trail) and Scared Sausage's own
+  burns, so the shares of the plain rows and Other add up to 100%. The total is never less than what
+  the plain rows sum to (a hit on a unit the meter did not watch). Hits on a removed enemy once were
+  not counted while its weapon's counter counted them: the counters then sat above the hits and the
+  total jumped to them (the crowded wave in `damage_run`, 320 against 318 health lost). The overlap
+  is a property of the id, so it does not travel.
 - Per player the board holds `[total, sources as [my_id, count, damage]]`. During the wave it holds
   what the HUD shows: 4 sources, or 3 with 3 or 4 players (`DamageMeter.live_sources`). The wave's
   last measurement holds the 10 strongest, for the shop's board. The HUD has no Other line.
@@ -2744,12 +2744,18 @@ number; the builder's levels are one source, named by the level the player holds
   its tracking key), else Flame Turret for an engineering burn, else Scared Sausage for a global
   one, as `Unit._on_BurningTimer_timeout` credits it. `args.from` is never used: a burn tick
   reuses the unit's args with the hitbox cleared and `from` left as whatever hit the unit last.
-  A hit still without a source is settled before the next hit or frame by the damage counter that
-  gained it: the game counts these right after the hit (`main.handle_stat_damages`: Baby
-  Elephant, Cyberball, Lucky, Lich; Riposte; the pets' own hitboxes in `hit_something`: Ratzilla,
-  Bonk Dog's bite, Hungry Hungry Dinosaur; Blazemander's burns), so the counter that gained the
-  hit's health, else the one that gained most when several split it with gains that sum to it,
-  else none. Before, such a hit showed no icon.
+  A hit still without a source is settled by the damage counter that gained it: the game counts
+  these right after the hit (`main.handle_stat_damages`: Baby Elephant, Cyberball, Lucky, Lich;
+  Riposte; the pets' own hitboxes in `hit_something`: Ratzilla, Bonk Dog's bite, Hungry Hungry
+  Dinosaur; Blazemander's burns). The meter keeps the player's counters (the overlapping ones left
+  out: a sourceless burn tick adds to Scared Sausage) and looks again before the next hit, at a
+  measurement and every frame. The source is the one counter that gained the hit's
+  health; else, with no such counter, the largest of several whose gains sum to it, or a single
+  counter that gained less (`handle_stat_damages` counts the damage before an enemy's damage taken
+  bonus). Hits of the player that came before any gain (Lich's damage from a bite's lifesteal,
+  ahead of the bite's counter) must be in the gains too, and then only the one exact match counts.
+  Otherwise, or with nothing gained in a frame, the hit stays without a source: a missing icon,
+  never a wrong one.
 - **Wave time** (for damage per second) is the meter's own count of frame time while `main`'s
   `WaveTimer` runs and the tree is not paused.
 - **Kills and damage taken** (for the run stats): a killing hit on a unit with `enemy_id` counts a

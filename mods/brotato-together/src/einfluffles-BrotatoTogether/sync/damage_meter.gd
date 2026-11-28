@@ -86,9 +86,8 @@ var _key_counts := []  # per player: how many counters there were when _keys was
 var _wave_time := 0.0  # seconds the wave timer ran in the battle being measured
 var _frozen := false  # the wave's last measurement is taken
 var _hits := []  # per player: [value, my_id] of the wave's biggest number above a unit
-# p -> [health it took, {counter key: [my_id, damage]}]: a biggest hit without a source, settled by
-# the counter that gains it (see _settle_hits)
-var _pending := {}
+# p -> [health taken, {counter key: [my_id, damage]}, health the player's later hits took]
+var _pending := {}  # a biggest hit without a source, see _settle_hits
 var _dealt := []  # per player: the health the wave's hits took
 var _kills := []  # per player: enemies killed this wave
 var _taken := []  # per player: damage the player took this wave
@@ -153,7 +152,7 @@ func _process(delta: float) -> void:
 		_start_battle(scene)
 	if _frozen:
 		return
-	_settle_hits()
+	_settle_hits(true)
 	if scene.get("_end_wave_timer_timedout") == true:
 		freeze()  # the timer's own call came first (see _watch_hits)
 		return
@@ -227,7 +226,7 @@ func freeze() -> void:
 
 
 func measure(final := false) -> void:
-	_settle_hits()
+	_settle_hits(true)
 	var limit := MAX_SOURCES if final else live_sources(RunData.get_player_count())
 	var players := []
 	var wave_players := []
@@ -356,6 +355,8 @@ func on_hit(unit, value: int, _kb, crit, _dodge, _protected, _armor, args, _type
 	_grow(p)
 	if enemy_killed:
 		_kills[p] += 1
+	if _pending.has(p):
+		_pending[p][2] += dealt  # came before the pending hit's counter gained
 	if args.hide_feedback:
 		return
 	_dealt[p] += dealt
@@ -363,8 +364,9 @@ func on_hit(unit, value: int, _kb, crit, _dodge, _protected, _armor, args, _type
 	# one-shot that is no crit shows "ONE_SHOT" in its place.
 	if value > _hits[p][0] and (crit or not one):
 		_hits[p] = [value, source_of(args, p, unit)]
+		_pending.erase(p)
 		if _hits[p][1] == "":
-			_pending[p] = [dealt, _counters(p)]
+			_pending[p] = [dealt, _counters(p), 0]
 
 
 # A player's took_damage, same arguments.
@@ -431,45 +433,58 @@ static func _source(from, p: int, key: int) -> String:
 	return Keys.hash_to_string.get(key, "") if key != Keys.empty_hash else ""
 
 
-# The player's damage counters now: {key: [my_id, damage]}.
+# The player's damage counters now: {key: [my_id, damage]}, overlapping ones left out.
 func _counters(p: int) -> Dictionary:
 	var tracked: Dictionary = RunData.tracked_item_effects[p]
 	var counters := {}
 	for pair in _damage_keys(p, tracked):
-		counters[pair[0]] = [pair[1], _damage(tracked[pair[0]], pair[1])]
+		if not overlaps(pair[1]):
+			counters[pair[0]] = [pair[1], _damage(tracked[pair[0]], pair[1])]
 	return counters
 
 
-# A hit without a source above (Baby Elephant, Cyberball, Lucky, Lich: main.handle_stat_damages;
-# Riposte; a pet's own hitbox or burn) is counted by its item right after the hit: the counter
-# that gained the hit's health is its source, or the one that gained most when several split it.
-# Settled before the next hit and every frame.
-func _settle_hits() -> void:
-	if _pending.empty():
-		return
-	for p in _pending:
-		var dealt: int = _pending[p][0]
-		var before: Dictionary = _pending[p][1]
-		var tracked: Dictionary = RunData.tracked_item_effects[p]
-		var best := ""
-		var most := 0
-		var gains := 0
-		for key in before:
-			var id: String = before[key][0]
-			var gained := _damage(tracked.get(key), id) - int(before[key][1])
-			if gained <= 0:
-				continue
-			gains += gained
-			if gained == dealt:
-				best = id
-				gains = dealt
-				break
-			if gained > most:
-				most = gained
-				best = id
-		if best != "" and gains == dealt and p < _hits.size():
-			_hits[p][1] = _builder_id(p, best) if best.begins_with(BUILDER) else best
-	_pending = {}
+# The game counts a sourceless hit (Baby Elephant, Riposte, a pet's bite) right after it: the
+# counter that gained it is its source. `frame`: give up on a hit nothing counted.
+func _settle_hits(frame := false) -> void:
+	for p in _pending.keys():
+		var id = _counter_source(p, _pending[p])
+		if id == null and not frame:
+			continue
+		if id != null and id != "" and p < _hits.size():
+			_hits[p][1] = _builder_id(p, id) if id.begins_with(BUILDER) else id
+		_pending.erase(p)
+
+
+# my_id, "" when unclear, null when no counter gained yet. Only a match that cannot be another
+# hit's: later hits of the player (pending[2]) must be in the gains too.
+func _counter_source(p: int, pending: Array):
+	var dealt: int = pending[0]
+	var later: int = pending[2]
+	var tracked: Dictionary = RunData.tracked_item_effects[p]
+	var gains := {}  # my_id -> gain
+	var sum := 0
+	for key in pending[1]:
+		var id: String = pending[1][key][0]
+		var gained := _damage(tracked.get(key), id) - int(pending[1][key][1])
+		if gained > 0:
+			gains[id] = gains.get(id, 0) + gained
+			sum += gained
+	if gains.empty():
+		return null
+	var exact := []
+	var best := ""
+	for id in gains:
+		if gains[id] == dealt:
+			exact.append(id)
+		if best == "" or gains[id] > gains[best]:
+			best = id
+	if later > 0:
+		return exact[0] if exact.size() == 1 and sum == dealt + later else ""
+	if exact.size() == 1:
+		return exact[0]
+	if exact.empty() and (sum == dealt or (gains.size() == 1 and sum < dealt)):
+		return best  # split by several, or counted below the health taken (a damage taken bonus)
+	return ""
 
 
 # The host's check of the meter, logged when the wave is over: the totals on the board against

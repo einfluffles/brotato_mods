@@ -277,51 +277,63 @@ func _test_hit_sources(meter: Node) -> void:
 	var tracked: Dictionary = RunData.tracked_item_effects[0]
 	var elephant := Keys.generate_hash("item_baby_elephant")
 	var lucky := Keys.generate_hash("character_lucky")
+	var sausage := Keys.generate_hash("item_scared_sausage")
+	# [what, a later hit of the player before the counters gain, gains, source]
 	var cases := [
-		["one counter gains the hit", [[elephant, 40]], "item_baby_elephant"],
-		["two split it: the larger part", [[elephant, 15], [lucky, 25]], "character_lucky"],
-		["nothing counts it", [], ""],
+		["one counter gains the hit", 0, [[elephant, 40]], "item_baby_elephant"],
+		["two split it: the larger part", 0, [[elephant, 15], [lucky, 25]], "character_lucky"],
+		["one counts less (a damage taken bonus)", 0, [[elephant, 30]], "item_baby_elephant"],
+		["two count less", 0, [[elephant, 10], [lucky, 20]], ""],
+		["two count all of it", 0, [[elephant, 40], [lucky, 40]], ""],
+		["only an overlapping counter", 0, [[sausage, 40]], ""],
+		["nothing counts it", 0, [], ""],
+		["a later hit counted first", 10, [[lucky, 10], [elephant, 40]], "item_baby_elephant"],
+		["only a later hit's counter", 10, [[elephant, 10]], ""],
 	]
 	for case in cases:
 		MeterTests._clear_hits(meter)
 		var unit := MeterTests.FakeUnit.new(500)
 		unit.current_stats.health = 460
 		MeterTests._hit(meter, unit, 40, TakeDamageArgs.new(0))
-		for gain in case[1]:
+		if case[1] > 0:
+			unit.current_stats.health -= case[1]
+			MeterTests._hit(meter, unit, case[1], TakeDamageArgs.new(0))
+		for gain in case[2]:
 			tracked[gain[0]] += gain[1]
 		meter.measure()
 		_t._check(
-			meter.board.hits[0] == [40, case[2]],
+			meter.board.hits[0] == [40, case[3]],
 			"a hit without a hitbox, %s %s" % [case[0], meter.board.hits[0]]
 		)
-	MeterTests._clear_hits(meter)
-	var unit := MeterTests.FakeUnit.new(500)
-	unit.current_stats.health = 460
-	MeterTests._hit(meter, unit, 40, TakeDamageArgs.new(0))
-	unit.current_stats.health = 450
-	MeterTests._hit(meter, unit, 10, TakeDamageArgs.new(0))
-	tracked[elephant] += 10
-	meter.measure()
-	_t._check(
-		meter.board.hits[0] == [40, ""],
-		"a later hit's counter is not the source of one before it %s" % [meter.board.hits[0]]
-	)
 	var burn := TakeDamageArgs.new(0)
 	burn.is_burning = true
 	var weapon := FakeWeapon.new()
-	var burns := [[null, false, ""], [null, true, "item_scared_sausage"], [weapon, true, PISTOL]]
+	var keyed := Keys.generate_hash("item_bleeding_turret")
+	var engineering := [[Keys.stat_engineering_hash, 1.0]]
+	# [from, global, tracking key, scaling stats, source]
+	var burns := [
+		[null, false, Keys.empty_hash, null, ""],
+		[null, true, Keys.empty_hash, null, "item_scared_sausage"],
+		[weapon, true, keyed, null, PISTOL],
+		[null, true, keyed, engineering, "item_bleeding_turret"],
+		[null, true, Keys.empty_hash, engineering, "item_turret_flame"],
+	]
 	for case in burns:
 		MeterTests._clear_hits(meter)
-		unit = MeterTests.FakeUnit.new(500)
+		var unit := MeterTests.FakeUnit.new(500)
 		unit.current_stats.health = 480
 		unit._burning = BurningData.new()
 		unit._burning.from = case[0]
 		unit._burning.is_global_burn = case[1]
+		unit._burning.tracking_key_hash = case[2]
+		if case[3] != null:
+			unit._burning.scaling_stats = case[3]
 		MeterTests._hit(meter, unit, 20, burn)
 		meter.measure()
 		_t._check(
-			meter.board.hits[0] == [20, case[2]],
-			"a burn tick: the burn's weapon, else Scared Sausage's global burn %s" % [meter.board.hits]
+			meter.board.hits[0] == [20, case[4]],
+			"a burn tick: its weapon, its key, an engineering burn's Flame Turret, a global burn's"
+			+ " Scared Sausage %s" % [meter.board.hits]
 		)
 	weapon.free()
 	MeterTests._clear_hits(meter)
@@ -750,6 +762,7 @@ func _test_host_leaves_lobby(meter: Node):
 	transport.was_host = was_host
 
 
+# What a burn's `from` is to the meter: a weapon in a slot.
 class FakeWeapon:
 	extends Node
 	var weapon_pos := 0
