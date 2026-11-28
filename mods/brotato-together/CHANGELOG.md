@@ -10,9 +10,9 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
-- Online co-op: in the menu (Esc), the mouse wheel now scrolls a weapon's or item's details, as
-  in the shop and in a solo run, also anywhere outside the details. It also scrolls the weapon and
-  item lists and the codex under the pointer.
+- Co-op (online and local): in the menu (Esc), the mouse wheel now scrolls a weapon's or item's
+  details, as in the shop and in a solo run, also with the pointer outside the details. It also
+  scrolls the weapon and item lists and, while the codex is open, the codex under the pointer.
 
 ## 2026-11-28 11:51 UTC
 

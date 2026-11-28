@@ -2305,13 +2305,18 @@ of run's (`CoopEndRun.player_containers`). A client's own shop or level-up panel
 `LocalPanel`. On the host the game
 hides the pointer in co-op, so the wheel scrolls where the hidden pointer is.
 
-- The pause menu has no player panels: its emulator lets nothing through in co-op, so the wheel
-  does there what it does in a solo run. A shown item description with a scroll box
-  (`allow_scroll_when_crowded`) takes it from anywhere outside the box (`ItemDescription._input`),
-  else the innermost `ScrollContainer` under the pointer scrolls (the GUI's part): the details,
-  the weapon and item lists, the codex. Host and client, live or paused.
+- The pause menu has no player panels: its emulator lets nothing through in co-op (online and
+  local), so the wheel does there what it does in a solo run. An open `Popup` in the menu (the
+  codex, a dropdown) is the only part considered. In it, a shown item description with a scroll
+  box (`allow_scroll_when_crowded`) takes the wheel from anywhere outside the box
+  (`ItemDescription._input`); else the GUI's pick decides (`WheelScroll.control_at`, after
+  `Viewport._gui_find_control_at_pos`: children last to first, `mouse_filter`, ScrollContainers
+  clip), and the first parent of that control that can scroll scrolls. So a details box that
+  cannot scroll does not pass the wheel to the list behind its popup. Host and client, live or
+  paused.
 - A screen whose panels are all hidden leaves the wheel alone: the host's co-op shop hides its
-  content behind the pause menu, and its emulators come after the menu in the tree.
+  content behind the pause menu, and its emulators come after the menu in the tree. Without a
+  panel for the mouse player (none in `own_roots`) the wheel is still swallowed, as before.
 
 **Right stick.** The game scrolls each panel's description with that player's right stick
 (`CharacterPanelUI._process`, `ItemDescription._process`). A remote player's stick is its `INPUT`

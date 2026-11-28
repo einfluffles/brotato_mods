@@ -8,6 +8,7 @@ const VirtualDevices := preload(
 )
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const ScrollSync := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/scroll_sync.gd")
+const WheelScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/wheel_scroll.gd")
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
 )
@@ -81,13 +82,48 @@ func check_menu_details(menu: Node, label: String):
 	scroll.scroll_vertical = 0
 	yield(wheel(main_menu._resume_button), "completed")
 	_t._check(
-		over > 0 and scroll.scroll_vertical > 0,
-		"%s menu: the wheel scrolls an item's details, over them (%s) and elsewhere (%s)"
+		over == WheelScroll.STEP and scroll.scroll_vertical == WheelScroll.STEP,
+		"%s menu: one wheel step scrolls an item's details once, over them (%s) and elsewhere (%s)"
 		% [label, over, scroll.scroll_vertical]
 	)
 	restore()
 	popup.hide()
+	yield(_check_codex(menu, label), "completed")
 	CoopService.listening_for_inputs = listening
+
+
+# The codex covers the main page (a Popup, earlier in the tree): the wheel scrolls the codex, never
+# the item list behind it.
+func _check_codex(menu: Node, label: String):
+	var main_menu: Node = menu._main_menu
+	var codex: Node = menu._menus._codex
+	codex.popup()  # MenuCodex._pop without its contents and cursor moves
+	yield(_frames(2), "completed")
+	var list := largest_scroll(main_menu._items_container)
+	var codex_scroll := largest_scroll(codex)
+	if list == null or codex_scroll == null or not codex.visible:
+		_t._check(false, "%s menu: the codex is open over the item list" % label)
+		codex.hide()
+		return
+	make_tall(list)
+	make_tall(codex_scroll)
+	yield(_frames(2), "completed")
+	reset(codex)
+	list.scroll_vertical = 0
+	yield(wheel(list), "completed")
+	var behind := list.scroll_vertical
+	reset(codex)
+	yield(wheel(codex_scroll), "completed")
+	_t._check(
+		behind == 0 and list.scroll_vertical == 0 and codex_scroll.scroll_vertical == WheelScroll.STEP,
+		"%s menu: with the codex open the wheel scrolls the codex (%s), not the list behind (%s, %s)"
+		% [label, codex_scroll.scroll_vertical, behind, list.scroll_vertical]
+	)
+	restore()
+	reset(codex)
+	list.scroll_vertical = 0
+	codex.hide()
+	yield(_frames(1), "completed")
 
 
 # own: the panel of this machine's player p_own; other: the panel of player p_other (a remote

@@ -35,7 +35,7 @@ static func handle(menu: Node, event: InputEvent) -> bool:
 	var roots = own_roots(menu, mouse_player())
 	if roots == null:
 		return false  # not a screen with player panels: the game's handling
-	if not _any_shown(roots):
+	if not roots.empty() and not _any_shown(roots):
 		return false  # hidden (the shop behind the pause menu)
 	if event.pressed:
 		for root in roots:
@@ -86,16 +86,62 @@ static func is_pause_menu(menu: Node) -> bool:
 
 
 # As in a solo run: an item description shown with a scroll box takes the wheel from anywhere
-# outside it (ItemDescription._input), the rest goes to what is under the pointer (the GUI).
+# outside it (ItemDescription._input), else the GUI's pick: the control under the pointer, then its
+# parents up to the first that can scroll. An open popup (the codex, a dropdown) covers the rest.
 static func scroll_pause_menu(menu: Control, pos: Vector2, step: int) -> void:
+	var root: Control = _open_popup(menu)
+	if root == null:
+		root = menu
 	var descriptions := []
-	_collect_descriptions(menu, descriptions)
+	_collect_descriptions(root, descriptions)
 	for description in descriptions:
 		var scroll: ScrollContainer = description.get_scroll_container()
 		if not rect_of(scroll).has_point(pos):
 			scroll.scroll_vertical += step * STEP
 			return
-	scroll_at(menu, pos, step)
+	var control = control_at(root, pos)
+	while control != null:
+		if control is ScrollContainer and can_scroll(control):
+			control.scroll_vertical += step * STEP
+			return
+		if control == root:
+			return
+		control = control.get_parent()
+
+
+# The last open Popup in tree order (a nested one comes after its parent).
+static func _open_popup(node: Node) -> Control:
+	if node is CanvasItem and not node.visible:
+		return null
+	var found: Control = node if node is Popup else null
+	for child in node.get_children():
+		var inner := _open_popup(child)
+		if inner != null:
+			found = inner
+	return found
+
+
+# Viewport._gui_find_control_at_pos: children last to first, a ScrollContainer cuts off what is
+# outside it (clips_input), the deepest control under pos that takes the mouse. Top-level children
+# are skipped (open popups are found first). null: none.
+static func control_at(node: Node, pos: Vector2):
+	if node is CanvasItem and not node.visible:
+		return null
+	var inside := false
+	if node is Control:
+		inside = rect_of(node).has_point(pos)
+		if not inside and node is ScrollContainer:
+			return null
+	for i in range(node.get_child_count() - 1, -1, -1):
+		var child = node.get_child(i)
+		if not (child is CanvasItem) or child.is_set_as_toplevel():
+			continue
+		var found = control_at(child, pos)
+		if found != null:
+			return found
+	if inside and node.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+		return node
+	return null
 
 
 static func _collect_descriptions(node: Node, found: Array) -> void:
