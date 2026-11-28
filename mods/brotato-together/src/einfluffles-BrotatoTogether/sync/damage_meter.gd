@@ -86,6 +86,9 @@ var _key_counts := []  # per player: how many counters there were when _keys was
 var _wave_time := 0.0  # seconds the wave timer ran in the battle being measured
 var _frozen := false  # the wave's last measurement is taken
 var _hits := []  # per player: [value, my_id] of the wave's biggest number above a unit
+# p -> [health it took, {counter key: [my_id, damage]}]: a biggest hit without a source, settled by
+# the counter that gains it (see _settle_hits)
+var _pending := {}
 var _dealt := []  # per player: the health the wave's hits took
 var _kills := []  # per player: enemies killed this wave
 var _taken := []  # per player: damage the player took this wave
@@ -150,6 +153,7 @@ func _process(delta: float) -> void:
 		_start_battle(scene)
 	if _frozen:
 		return
+	_settle_hits()
 	if scene.get("_end_wave_timer_timedout") == true:
 		freeze()  # the timer's own call came first (see _watch_hits)
 		return
@@ -194,6 +198,7 @@ func _start_battle(scene: Node) -> void:
 	_wave_time = 0.0
 	_frozen = false
 	_hits = []
+	_pending = {}
 	_dealt = []
 	_kills = []
 	_taken = []
@@ -222,6 +227,7 @@ func freeze() -> void:
 
 
 func measure(final := false) -> void:
+	_settle_hits()
 	var limit := MAX_SOURCES if final else live_sources(RunData.get_player_count())
 	var players := []
 	var wave_players := []
@@ -309,6 +315,7 @@ func _watch_unit(unit: Node) -> void:
 func on_hit(unit, value: int, _kb, crit, _dodge, _protected, _armor, args, _type, one) -> void:
 	if args == null or value <= 0 or _frozen:
 		return
+	_settle_hits()
 	var dealt := value
 	var killed := false
 	var after_death := false
@@ -355,7 +362,9 @@ func on_hit(unit, value: int, _kb, crit, _dodge, _protected, _armor, args, _type
 	# The number above the unit (FloatingTextManager._on_unit_took_damage): the whole value, but a
 	# one-shot that is no crit shows "ONE_SHOT" in its place.
 	if value > _hits[p][0] and (crit or not one):
-		_hits[p] = [value, source_of(args, p)]
+		_hits[p] = [value, source_of(args, p, unit)]
+		if _hits[p][1] == "":
+			_pending[p] = [dealt, _counters(p)]
 
 
 # A player's took_damage, same arguments.
@@ -386,21 +395,81 @@ func _grow(p: int) -> void:
 		_taken.append(0)
 
 
-# From the hitbox only: a burn tick (Unit._on_BurningTimer_timeout) reuses the unit's
-# TakeDamageArgs with its hitbox cleared but `from` left as whatever hit that unit last.
-static func source_of(args, p: int) -> String:
+# From the hitbox, or for a burn tick from the unit's burn, as Unit._on_BurningTimer_timeout
+# credits it: the tick reuses the unit's TakeDamageArgs with its hitbox cleared but `from` left as
+# whatever hit that unit last, so args.from is never used.
+static func source_of(args, p: int, unit = null) -> String:
 	var hitbox = args.hitbox if is_instance_valid(args.hitbox) else null
-	var from = hitbox.from if hitbox != null and is_instance_valid(hitbox.from) else null
-	var key: int = Keys.empty_hash
+	if hitbox == null:
+		var burning = unit.get("_burning") if args.is_burning and is_instance_valid(unit) else null
+		return _burn_source(burning, p) if burning is BurningData else ""
+	var from = hitbox.from if is_instance_valid(hitbox.from) else null
+	return _source(from, p, hitbox.damage_tracking_key_hash)
+
+
+static func _burn_source(burning: BurningData, p: int) -> String:
+	var from = burning.from if is_instance_valid(burning.from) else null
+	var id := _source(from, p, burning.tracking_key_hash)
+	if id == "" and Utils.get_first_scaling_stat(burning.scaling_stats) == Keys.stat_engineering_hash:
+		id = "item_turret_flame"
+	if id == "" and burning.is_global_burn:
+		id = "item_scared_sausage"
+	return id
+
+
+# `from`'s tracking key, else the weapon it is, else `key`.
+static func _source(from, p: int, key: int) -> String:
+	var own: int = Keys.empty_hash
 	if from != null and "damage_tracking_key_hash" in from:
-		key = from.damage_tracking_key_hash
-	if key == Keys.empty_hash and from != null and "weapon_pos" in from:
+		own = from.damage_tracking_key_hash
+	if own != Keys.empty_hash:
+		key = own
+	elif from != null and "weapon_pos" in from:
 		var weapons: Array = RunData.get_player_weapons(p)
 		if from.weapon_pos >= 0 and from.weapon_pos < weapons.size():
 			return weapons[from.weapon_pos].my_id
-	if key == Keys.empty_hash and hitbox != null:
-		key = hitbox.damage_tracking_key_hash
 	return Keys.hash_to_string.get(key, "") if key != Keys.empty_hash else ""
+
+
+# The player's damage counters now: {key: [my_id, damage]}.
+func _counters(p: int) -> Dictionary:
+	var tracked: Dictionary = RunData.tracked_item_effects[p]
+	var counters := {}
+	for pair in _damage_keys(p, tracked):
+		counters[pair[0]] = [pair[1], _damage(tracked[pair[0]], pair[1])]
+	return counters
+
+
+# A hit without a source above (Baby Elephant, Cyberball, Lucky, Lich: main.handle_stat_damages;
+# Riposte; a pet's own hitbox or burn) is counted by its item right after the hit: the counter
+# that gained the hit's health is its source, or the one that gained most when several split it.
+# Settled before the next hit and every frame.
+func _settle_hits() -> void:
+	if _pending.empty():
+		return
+	for p in _pending:
+		var dealt: int = _pending[p][0]
+		var before: Dictionary = _pending[p][1]
+		var tracked: Dictionary = RunData.tracked_item_effects[p]
+		var best := ""
+		var most := 0
+		var gains := 0
+		for key in before:
+			var id: String = before[key][0]
+			var gained := _damage(tracked.get(key), id) - int(before[key][1])
+			if gained <= 0:
+				continue
+			gains += gained
+			if gained == dealt:
+				best = id
+				gains = dealt
+				break
+			if gained > most:
+				most = gained
+				best = id
+		if best != "" and gains == dealt and p < _hits.size():
+			_hits[p][1] = _builder_id(p, best) if best.begins_with(BUILDER) else best
+	_pending = {}
 
 
 # The host's check of the meter, logged when the wave is over: the totals on the board against

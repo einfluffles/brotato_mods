@@ -1,13 +1,16 @@
 extends Reference
 # Damage meter in real waves (sync/damage_meter.gd, sync/damage_ledger.gd): the total against the
 # health the enemies lost with items whose counters overlap the weapons', a hit on an enemy the
-# game removed, a crowded wave, the wave's last measurement before the end of wave panels, and the
+# game removed, a crowded wave, the wave's last measurement before the end of wave panels, the
 # run stats over waves, retries, new runs, the hourglass, a resumed run, a wave left for the menus,
-# a reloaded save and a host leaving the lobby.
+# a reloaded save and a host leaving the lobby, and the biggest hit's source for items that hit
+# without a hitbox (Baby Elephant).
 
 const DamageLedger := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/damage_ledger.gd"
 )
+const MeterTests := preload("res://mods-unpacked/einfluffles-TogetherTests/damage_meter_tests.gd")
+const DamageMeter := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/damage_meter.gd")
 const DamageViews := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/damage_views.gd")
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
@@ -34,6 +37,8 @@ func _init(test_mod: Node) -> void:
 func run(together: Node):
 	var meter: Node = together.damage_meter
 	_test_ledger()
+	_test_hit_sources(meter)
+	yield(_test_elephant(meter), "completed")
 	yield(_test_battle(meter, "giant belt, all crits", ["item_giant_belt"], 100, 120, 0), "completed")
 	var burn := ["item_scared_sausage", "item_scared_sausage", "item_scared_sausage"]
 	burn.append("item_greek_fire")
@@ -262,6 +267,101 @@ func _test_battle(meter: Node, title: String, items: Array, crit: int, health: i
 		)
 	for player in players:
 		player.disconnect("took_damage", self, "_on_player_hurt")
+
+
+# The biggest hit's source when the hit has no hitbox that names it: the item whose counter
+# gained the hit right after it (Baby Elephant's damage on a gold pickup, main.handle_stat_damages),
+# a burn tick's burn.
+func _test_hit_sources(meter: Node) -> void:
+	_t.coop_run(3)
+	var tracked: Dictionary = RunData.tracked_item_effects[0]
+	var elephant := Keys.generate_hash("item_baby_elephant")
+	var lucky := Keys.generate_hash("character_lucky")
+	var cases := [
+		["one counter gains the hit", [[elephant, 40]], "item_baby_elephant"],
+		["two split it: the larger part", [[elephant, 15], [lucky, 25]], "character_lucky"],
+		["nothing counts it", [], ""],
+	]
+	for case in cases:
+		MeterTests._clear_hits(meter)
+		var unit := MeterTests.FakeUnit.new(500)
+		unit.current_stats.health = 460
+		MeterTests._hit(meter, unit, 40, TakeDamageArgs.new(0))
+		for gain in case[1]:
+			tracked[gain[0]] += gain[1]
+		meter.measure()
+		_t._check(
+			meter.board.hits[0] == [40, case[2]],
+			"a hit without a hitbox, %s %s" % [case[0], meter.board.hits[0]]
+		)
+	MeterTests._clear_hits(meter)
+	var unit := MeterTests.FakeUnit.new(500)
+	unit.current_stats.health = 460
+	MeterTests._hit(meter, unit, 40, TakeDamageArgs.new(0))
+	unit.current_stats.health = 450
+	MeterTests._hit(meter, unit, 10, TakeDamageArgs.new(0))
+	tracked[elephant] += 10
+	meter.measure()
+	_t._check(
+		meter.board.hits[0] == [40, ""],
+		"a later hit's counter is not the source of one before it %s" % [meter.board.hits[0]]
+	)
+	var burn := TakeDamageArgs.new(0)
+	burn.is_burning = true
+	var weapon := FakeWeapon.new()
+	var burns := [[null, false, ""], [null, true, "item_scared_sausage"], [weapon, true, PISTOL]]
+	for case in burns:
+		MeterTests._clear_hits(meter)
+		unit = MeterTests.FakeUnit.new(500)
+		unit.current_stats.health = 480
+		unit._burning = BurningData.new()
+		unit._burning.from = case[0]
+		unit._burning.is_global_burn = case[1]
+		MeterTests._hit(meter, unit, 20, burn)
+		meter.measure()
+		_t._check(
+			meter.board.hits[0] == [20, case[2]],
+			"a burn tick: the burn's weapon, else Scared Sausage's global burn %s" % [meter.board.hits]
+		)
+	weapon.free()
+	MeterTests._clear_hits(meter)
+
+
+# Baby Elephant hits a random enemy when its player picks up gold (main.handle_stat_damages),
+# without a hitbox: the biggest hit names the elephant, with its icon on the HUD, and the client
+# gets that board.
+func _test_elephant(meter: Node):
+	_t.coop_run(3)
+	var elephant = _t._find_by_id(ItemService.items, "item_baby_elephant")
+	RunData.add_item(elephant, 1)  # player 1 has no weapon
+	RunData.add_stat(Keys.stat_luck_hash, 400, 1)
+	var main: Node = yield(_enter_battle(3), "completed")
+	var players: Array = main.get("_players")
+	var spawner = main.get("_entity_spawner")
+	for k in 3:  # out of the pistol's reach
+		var at: Vector2 = players[1].global_position + Vector2(900, 100 * k)
+		var unit = _t._spawn_on_host(spawner, ENEMY, EntityType.ENEMY, at)
+		unit.max_stats.health = 100000
+		unit.current_stats.health = 100000
+	for i in 180:
+		yield(_t.get_tree(), "idle_frame")
+		players[1].current_stats.health = players[1].max_stats.health
+		if i % 3 == 0:
+			main.spawn_gold(1, players[1].global_position, 0)
+	meter.measure()
+	var hit: Array = meter.board.hits[1]
+	_t._check(
+		hit[0] > 0 and hit[1] == "item_baby_elephant",
+		"Baby Elephant's biggest hit names the elephant %s" % [hit]
+	)
+	var path := "UI/HUD/LifeContainerP2/%s/Lines/Hit/Icon/Source" % DamageViews.ROW_NAME
+	var source = main.get_node_or_null(path)
+	_t._check(
+		source != null and source.visible and source.texture == elephant.icon,
+		"with the elephant's icon on the HUD"
+	)
+	var sent = bytes2var(var2bytes(meter.state_body(StateStream.DAMAGE)), false)
+	_t._check(DamageMeter.clean(sent).get("hits", [])[1] == hit, "and in the client's board")
 
 
 # The game's cap on enemies removes some in its _physics_process (EntitySpawner
@@ -648,3 +748,9 @@ func _test_host_leaves_lobby(meter: Node):
 	meter._on_lobby_left()
 	_t._check(meter.board.empty() and meter.ledger.is_empty(), "a client that left: no board")
 	transport.was_host = was_host
+
+
+class FakeWeapon:
+	extends Node
+	var weapon_pos := 0
+	var player_index := 0

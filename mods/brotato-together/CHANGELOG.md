@@ -19,6 +19,9 @@ upload; three of them are marked where the upload may have differed.
   played before the game was closed, or before you joined another player's lobby and left it, are
   still missing when the run is continued afterwards. A wave played again after an Hourglass
   counts too, so the run can show more waves than the wave number (43 at wave 42).
+- Damage meter: the biggest hit now shows the icon of the item that dealt it when that item hits
+  without a projectile or explosion: Baby Elephant, Cyberball, Riposte, Lucky's and Lich's damage,
+  the bites of Ratzilla, Bonk Dog and Hungry Hungry Dinosaur, and burns.
 
 ## 2026-11-28 11:51 UTC
 
