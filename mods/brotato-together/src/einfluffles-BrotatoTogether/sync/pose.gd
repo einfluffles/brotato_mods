@@ -12,6 +12,7 @@ extends Reference
 # - dig sites (DigSite): progress as a fraction, and whether one is dug (particles, sound)
 # - the builder's turret: sprite size and height (BuilderTurret.set_size) and level texture, which
 #   set_data and the wave's end take from the owner's structure range
+# - the Ammosaurus pet's weapon (sync/pet_weapons.gd): aim and attack motion, like a player's
 # Optional group, sent after the base values only while active (the value count tells the client):
 # - PIVOTS: boss pivots added at runtime (eel, tyrannosaurus, brachiosaurus `pivots_scene`)
 # - JUMP: JumpAttackBehavior's landing warning (position) and ground shadow (height, size)
@@ -30,6 +31,7 @@ enum Kind {
 	DIG_STATE,
 	SIZE,
 	TEXTURE,
+	WEAPON,
 }
 enum Group { NONE, PIVOTS, JUMP, WARNING_LINE }
 
@@ -52,6 +54,7 @@ const FOOT_BITS := [
 	["Sprite3", "visible"],
 	["Sprite2", "flip_h"],
 ]
+const WEAPON_VALUES: int = Snapshot.WEAPON_STRIDE  # a pet weapon's, as a player weapon's
 
 var _layouts := {}  # scene path -> layout Dictionary (see _derive)
 
@@ -185,6 +188,9 @@ static func _derive(scene_path: String) -> Dictionary:
 		parts.append([sprite, Kind.SIZE])
 		parts.append([sprite, Kind.POSITION_Y])
 		parts.append([NodePath("."), Kind.TEXTURE, "turret_sprites"])
+	if pristine is Ammosaurus:  # its _weapon, as Snapshot.pack_weapons packs a player's
+		for k in WEAPON_VALUES:
+			parts.append([NodePath("."), Kind.WEAPON, k])
 	_derive_group(pristine, lay)
 	pristine.free()
 	if parts.size() > MAX_VALUES:
@@ -324,7 +330,24 @@ static func _read(entity: Node, parts: Array, values: Array) -> bool:
 				if not is_instance_valid(line) or line.points.size() < 1:
 					return false
 				values.append(line.points[0].angle())
+			Kind.WEAPON:
+				var weapon = node.get("_weapon")
+				if not is_instance_valid(weapon) or weapon.sprite == null:
+					return false
+				values.append(_weapon_value(weapon, part[2]))
 	return true
+
+
+# Rotation, sprite x, sprite y, sprite rotation: the order of Snapshot.pack_weapons.
+static func _weapon_value(weapon: Node, k: int) -> float:
+	match k:
+		0:
+			return wrapf(weapon.rotation, -PI, PI)
+		1:
+			return weapon.sprite.position.x
+		2:
+			return weapon.sprite.position.y
+	return wrapf(weapon.sprite.rotation, -PI, PI)
 
 
 static func _write(
@@ -369,12 +392,30 @@ static func _write(
 				_show_dig_progress(node, to)
 			Kind.DIG_STATE:
 				_show_dig_state(node, int(to))
+			Kind.WEAPON:
+				_show_weapon(node.get("_weapon"), part[2], from, to, t)
 
 
 # One of the scene's textures by index; another value (-1: none of them) leaves the puppet's own.
 static func _show_texture(entity: Node, textures: Array, index: int) -> void:
 	if index >= 0 and index < textures.size() and entity.sprite.texture != textures[index]:
 		entity.sprite.texture = textures[index]
+
+
+# Snapshot.apply_weapons for one value of the pet's weapon. Without a weapon (a malformed type
+# key, a client without the weapon's DLC) there is nothing to aim.
+static func _show_weapon(weapon, k: int, from: float, to: float, t: float) -> void:
+	if not is_instance_valid(weapon) or weapon.sprite == null:
+		return
+	match k:
+		0:
+			weapon.rotation = lerp_angle(from, to, t)
+		1:
+			weapon.sprite.position.x = lerp(from, to, t)
+		2:
+			weapon.sprite.position.y = lerp(from, to, t)
+		3:
+			weapon.sprite.rotation = lerp_angle(from, to, t)
 
 
 # The sprite DigSite._draw picks for the host's progress; dug up at 1, as _complete leaves it.

@@ -29,6 +29,7 @@ const HitNumbers := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const Looks := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/looks.gd")
 const Facing := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/facing.gd")
 const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/puddles.gd")
+const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:BattleHost"
@@ -651,6 +652,9 @@ func _type_key(node: Node) -> String:
 		return "%s#%s" % [node.filename, PuppetEntity.birth_tag(node)]
 	if Puddles.is_puddle(node):  # sprite and size (sync/puddles.gd)
 		return "%s#%s" % [node.filename, Puddles.tag(node)]
+	# The weapon update_data() copied at the spawn, before any snapshot (sync/pet_weapons.gd).
+	if node is Ammosaurus and is_instance_valid(node._weapon):
+		return "%s#%s" % [node.filename, PetWeapons.tag(node)]
 	return node.filename
 
 

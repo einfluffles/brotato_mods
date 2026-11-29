@@ -1054,7 +1054,7 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   dropped on `tree_exiting`: the game's pools take nodes out of the tree and are LIFO, so a
   projectile or gold can be pooled and reused between two snapshots.
 - **Types.** A type is the node's `filename`, sent once per battle. Some types carry a tag after
-  `#` (spawn markers, puddles, see below). A scene that exists only in the host's memory goes
+  `#` (spawn markers, puddles, the Ammosaurus' weapon, see below). A scene that exists only in the host's memory goes
   along as text ([Scenes made at run time](#scenes-made-at-run-time)).
 - **Records.** The host keeps `[net id, type idx, kind bits, node, quantized x / y, still count]`
   per mirrored node (`BattleHost._record`), the client the kind bits of each puppet
@@ -1267,6 +1267,7 @@ from a live node, because a puppet's `die()` frees its `Pivot`.
 | every `Boss` scene | `Pose.Kind.HEALTH`, the health fraction, last of the base parts |
 | `DigSite` (archaeologist) digs while a player stands in it | `DIG_PROGRESS`, the progress fraction (1: dug up), and `DIG_STATE`: its particles emitting, and being dug |
 | `BuilderTurret.set_data` and `on_bonus_gold_converted` size the builder's turret from its owner's structure range (`set_size`: scale 0.5 to 1, raised up to 50 px) and pick its level texture | `SIZE` (`scale.y` of `Animation/Sprite`), its `position.y`, and `TEXTURE`, the index of the sprite's texture in `turret_sprites` |
+| `Weapon._physics_process` aims the Ammosaurus' weapon, its attack tweens move the weapon's sprite | `WEAPON`: the weapon's `rotation`, its sprite's `position.x`, `position.y` and `rotation`, as `Snapshot.pack_weapons` packs a player's |
 
 The client sets a dig site's progress and `dug_up` and redraws it (`DigSite._draw` picks the
 sprite), turns its particles on with the scene's `body_enter` squash as `_on_body_entered` does,
@@ -1279,6 +1280,22 @@ The builder's turret is the only structure whose looks come from data: puppets n
 posed entity it sends its position in every snapshot, plus the 3 values (12 bytes). Other structures (the engineer's turrets, garden, wandering bot,
 landmine, dart trap) look the same for any data; a cursed one's particles come with its type and
 its outline with the [looks](#flags-poses-and-animations).
+
+**The Ammosaurus' weapon** (`sync/pet_weapons.gd`). The pet copies its owner's best weapon (highest
+tier, then damage per second; the SMG without one; a cursed copy for a cursed pet) in
+`update_data`, which only the host's `EntitySpawner.spawn_entity` runs, so a client's puppet had an
+empty `WeaponHolder` (players saw shots and sounds from nowhere). The weapon travels in the type
+key, `<scene>#petweapon:<owner>:<tier>:<cursed 0|1>:<weapon_id>`, taken at the pet's first record,
+after `spawn_entity` equipped it. The client sets the puppet's `player_index` (`Weapon._ready`
+reads it from its grandparent), looks the weapon up in `ItemService.weapons` by id and tier (the
+scene's `default_weapon_data` when it has no such weapon), marks a copy cursed and equips it with
+the pet's own `_equip`, before the puppet is puppetized, which stops the weapon's physics and
+areas. A pooled puppet that already holds the same tag keeps its weapon. Pets are spawned at each
+wave's start, so a new best weapon from the shop comes with the next wave's type key;
+`reload_data` during a wave only refreshes stats. The `WeaponHolder` follows the arm and the
+weapon flips its sprite in idle processing, which puppets keep. The shots and their sounds are the
+host's projectiles. Older builds read the tag as no data and show the bare pet, so it needs no
+protocol bump.
 
 Turrets do not rotate in this game (`Turret.shoot` only aims projectiles). The client hands the
 health value to the puppet's own `on_health_updated`, which follows this client's "life bars on
@@ -3254,6 +3271,8 @@ As of 2026-11-26, protocol 35.
 - The tint of a player standing in acid or petrol (`Player._set_color_modulation`).
 - A one-shot event other than a damage or heal number is lost with its snapshot (for example one
   whip lash).
+- The lash animation of a whip or flail the Ammosaurus holds (`EVENT_WEAPON_ANIM` covers player
+  weapons only); its aim and the sprite's thrust are mirrored.
 
 **Shop and level-up panels**
 

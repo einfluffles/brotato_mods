@@ -92,6 +92,7 @@ const DigSiteTests := preload("res://mods-unpacked/einfluffles-TogetherTests/dig
 const PuddleReuseTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/puddle_reuse_tests.gd"
 )
+const PetWeaponTests := preload("res://mods-unpacked/einfluffles-TogetherTests/pet_weapon_tests.gd")
 const ProgressShareTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/progress_share_tests.gd"
 )
@@ -190,6 +191,7 @@ const SUITES := [
 	"battle_scene",
 	"dig_site",
 	"puddle_reuse",
+	"pet_weapon",
 	"dead_player",
 	"selection",
 	"state_stream",
@@ -502,6 +504,12 @@ func _suite_dig_site(together: Node):
 func _suite_puddle_reuse(together: Node):
 	coop_run(3)
 	_suite = PuddleReuseTests.new(self)
+	yield(_suite.run(together), "completed")
+
+
+func _suite_pet_weapon(together: Node):
+	coop_run(3)
+	_suite = PetWeaponTests.new(self)
 	yield(_suite.run(together), "completed")
 
 

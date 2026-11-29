@@ -10,6 +10,9 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: on a client, the Ammosaurus now holds and aims its weapon (its owner's best one)
+  instead of shooting from empty hands.
+
 ## 2026-11-28 22:33 UTC
 
 - Co-op: in the menu (Esc), the mouse wheel now scrolls item details, the weapon and item lists,
