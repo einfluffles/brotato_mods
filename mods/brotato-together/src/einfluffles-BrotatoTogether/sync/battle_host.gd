@@ -53,6 +53,7 @@ const KIND_UNIT := 2  # has a sprite whose facing is host state
 const KIND_POSE := 4  # its scene has parts that sync/pose.gd captures
 const KIND_LOOK := 8  # can show a lasting look (sync/looks.gd)
 const KIND_FACING := 16  # a projectile whose rotation is sent (sync/facing.gd)
+const KIND_REVIVES := 32  # dead is a state it comes back from (Scapegoat): stays in snapshots
 # Snapshot time runs with the simulation; it is set back onto the wall clock when they part
 # (a pause, a long hitch, a host that cannot keep 8 physics steps per frame).
 const MAX_CLOCK_DRIFT_MSEC := 250.0
@@ -417,11 +418,13 @@ func _build_snapshot() -> Array:
 		var record = _records.get(key)
 		if record == null:
 			# Not in the last snapshot: a new logical entity (also a pooled node that came back).
-			if not node.is_inside_tree() or node.get("dead"):
+			# A dead scapegoat is sent too: a client that joins mid-wave sees it lie there.
+			if not node.is_inside_tree() or (node.get("dead") and not node is Scapegoat):
 				continue
 			record = _record(node, key)
 		elif record[Rec.KIND] & KIND_ENTITY and node.dead:
-			continue
+			if not (record[Rec.KIND] & KIND_REVIVES):
+				continue
 		records[key] = record
 		var type_idx: int = record[Rec.TYPE]
 		var group = groups.get(type_idx)
@@ -519,6 +522,9 @@ func _record(node: Node, key: int) -> Array:
 	if node is Unit:
 		kind |= KIND_UNIT
 		_watch_hits(node)
+	if node is Scapegoat:
+		# It dies (plays "dead") and rises again on the same node: one net id, one puppet.
+		kind |= KIND_REVIVES
 	_feedback.track(node)
 	var layout: Dictionary = _pose.layout(node)
 	if not layout.parts.empty() or layout.group != Pose.Group.NONE:

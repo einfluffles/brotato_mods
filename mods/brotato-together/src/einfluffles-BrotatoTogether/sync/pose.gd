@@ -8,7 +8,8 @@ extends Reference
 # - catling gun pet: both gun pivots (rotation + scale.y mirror)
 # - enemy lasers: aim and beam / aura visibility
 # - brachiosaurus foot: visibility of its shadow / foot / release sprites, foot flip_h
-# - bosses and elites (Boss): their health as a fraction, for the life bar over them
+# - bosses and elites (Boss), the scapegoat and the dino egg pets: their health as a fraction, for
+#   the life bar over them; the scapegoat also its healing particles while players revive it
 # - dig sites (DigSite): progress as a fraction, and whether one is dug (particles, sound)
 # - the builder's turret: sprite size and height (BuilderTurret.set_size) and level texture, which
 #   set_data and the wave's end take from the owner's structure range
@@ -46,6 +47,7 @@ const STAMPEDE_SHAKE_SEC := 1.2  # GoTowardsBorderOppositeMovementBehavior.get_m
 const HEALTH_STEPS := 1000  # a puppet's life bar is told "value of HEALTH_STEPS"
 const HEALTH_META := "brotato_together_health"
 const LASER_SPRITES := ["Sprite", "aura_0", "aura_1", "aura_2"]
+const HEAL_PARTICLES := "Animation/heal_particles"  # Scapegoat's %heal_particles
 const DIG_EMITTING := 1  # DigSite._dig_particles.emitting: body_enter played as it turned on
 const DIG_DIGGING := 2  # DigSite.is_being_dug(): the dig sound loops
 const FOOT_BITS := [
@@ -117,14 +119,22 @@ func spawned(entity: Node, main: Node) -> void:
 		main._shake_zone_sprites(entity.global_position, STAMPEDE_SHAKE_SEC)
 
 
-# Client: the boss' own handler moves its bar (and hides it when the "life bars on bosses" option
-# is off here). Boss.init makes the brachiosaurus' bar across the screen; puppets never run it.
+# Client: the unit's own handler moves its bar (and hides it when the "life bars on bosses" option
+# is off here); Boss, Scapegoat and DinoEgg have the same on_health_updated. Boss.init makes the
+# brachiosaurus' bar across the screen; puppets never run it. The dino egg shows its bar from its
+# first hit on, like on the host (dino_egg.tscn hides it).
 static func _show_health(boss: Node, fraction: float) -> void:
 	var value := int(round(clamp(fraction, 0.0, 1.0) * HEALTH_STEPS))
 	if boss.has_meta(HEALTH_META) and boss.get_meta(HEALTH_META) == value:
 		return
+	var untouched_egg: bool = (
+		boss is DinoEgg and not boss.has_meta(HEALTH_META) and value == HEALTH_STEPS
+	)
 	boss.set_meta(HEALTH_META, value)
-	if boss.use_fullscreen_lifebar and not is_instance_valid(boss._fullscreen_lifebar_canvas):
+	if untouched_egg:
+		return
+	var fullscreen: bool = "use_fullscreen_lifebar" in boss and boss.use_fullscreen_lifebar
+	if fullscreen and not is_instance_valid(boss._fullscreen_lifebar_canvas):
 		boss.life_bar.hide()
 		var canvas: Node = boss.FULLSCREEN_BOSS_LIFEBAR.instance()
 		boss.get_tree().current_scene.add_child(canvas)
@@ -178,8 +188,10 @@ static func _derive(scene_path: String) -> Dictionary:
 		for bit in FOOT_BITS:
 			bits.append([NodePath(bit[0]), bit[1]])
 		parts.append([NodePath("."), Kind.BITS, bits])
-	if pristine is Boss:
+	if pristine is Boss or pristine is Scapegoat or pristine is DinoEgg:
 		parts.append([NodePath("."), Kind.HEALTH])
+	if pristine is Scapegoat:  # Scapegoat._physics_process turns them on while it is revived
+		parts.append([NodePath("."), Kind.BITS, [[NodePath(HEAL_PARTICLES), "emitting"]]])
 	if pristine is DigSite:
 		parts.append([NodePath("."), Kind.DIG_PROGRESS])
 		parts.append([NodePath("."), Kind.DIG_STATE])

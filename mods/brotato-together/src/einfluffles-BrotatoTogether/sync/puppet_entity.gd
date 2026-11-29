@@ -37,6 +37,34 @@ static func revive(entity: Node) -> void:
 	entity.sleeping = false
 
 
+# An entity that left the snapshots dies with cleaning_up, whose "death" animation pools it.
+static func despawn(entity: Node) -> void:
+	var args := Entity.DieArgs.new()
+	args.cleaning_up = true
+	args.enemy_killed_by_player = false
+	entity.die(args)
+	if not entity.dead:  # pets whose die(cleaning_up) only ends their wave
+		die_visual(entity)
+
+
+# Visual part of Entity.die(), for an entity whose die(cleaning_up) leaves it standing (DinoEgg
+# and Scapegoat only end their wave). The "death" animation pools it when it ends
+# (death_animation_finished); without one it goes at once. Its stop_burning key reads the speed
+# stat of the pet's player (Pet.reset_speed_stat), and a pet puppet has none (-1, which RunData
+# asserts against): player 0's stands in, the value is never used.
+static func die_visual(entity: Node) -> void:
+	if entity is Pet and entity.player_index < 0:
+		entity.player_index = 0
+	entity.dead = true
+	entity._collision.set_deferred("disabled", true)
+	var player: AnimationPlayer = entity._animation_player
+	if player.has_animation("death"):
+		player.playback_speed = 1
+		player.play("death")
+	else:
+		entity.queue_free()
+
+
 # Visual part of Player.die(). The real die() emits "died" (main ends the wave when everyone is
 # dead) and resets TempStats, which are host decisions. Parts are hidden instead of freed.
 static func player_died(player: Node) -> void:

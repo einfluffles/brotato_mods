@@ -1064,6 +1064,18 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   snapped, not interpolated. An id that comes back with another type is respawned. Puppets of
   non-Entity scenes (projectiles, gold, consumables) are pooled per type like the game's Entity
   pool, out of the tree, and freed when the battle state resets.
+- **Death.** The host leaves a `dead` entity out of the snapshots, and the client's `_despawn` calls
+  the puppet's `die()` with `cleaning_up`, whose "death" animation pools it. Two pets differ:
+  - `Scapegoat` dies into its "dead" animation and rises on the same node when players stand by it
+    (`_rising`). Its record has `KIND_REVIVES`, so a dead goat stays in the snapshots (one net id,
+    one puppet that plays "dead", "rising" and "move" from the [animations](#flags-poses-and-animations));
+    one that is dead when it is first seen is sent too. Before, the client kept a frozen goat with a
+    full bar for each death and showed a second, walking one after the revive.
+  - `DinoEgg.die()` and `Scapegoat.die()` with `cleaning_up` only end their wave. A puppet still
+    alive after `die()` gets `PuppetEntity.die_visual` (from `PuppetEntity.despawn`), the visual
+    part of `Entity.die` ("death", which pools it). Before, a destroyed egg stayed on clients. A
+    pet puppet has no `player_index` (-1), and the animation's `stop_burning` reads its speed stat,
+    so player 0 stands in.
 - **Prepared puppets** (`sync/warm_pools.gd`). Instancing an enemy or an explosion makes the
   graphics driver wait for the GPU once in the frame it happens in. The cost comes with the first
   `CPUParticles2D` the frame instances (every unit has `unit_burning_particles.tscn`), and the
@@ -1264,7 +1276,8 @@ from a live node, because a puppet's `die()` frees its `Pivot`.
 | `CatlingGun._orient_gun` | `rotation` and `scale.y` of `%Gun_pivot_l/r` and their draw order |
 | `EnemyLaser(Follow)` never moves | its `rotation` (aim) and the `visible` of the beam and aura sprites as one bitmask |
 | `BrachiosaurusFoot` | `visible` of the shadow, foot and release sprites, and the foot's `flip_h` |
-| every `Boss` scene | `Pose.Kind.HEALTH`, the health fraction, last of the base parts |
+| every `Boss` scene, and the `Scapegoat` and `DinoEgg` pets (their life bars come from `health_updated`, which puppets never get) | `Pose.Kind.HEALTH`, the health fraction, last of the base parts of a boss |
+| `Scapegoat._physics_process` turns `%heal_particles` on while players revive it | their `emitting` as a `BITS` part |
 | `DigSite` (archaeologist) digs while a player stands in it | `DIG_PROGRESS`, the progress fraction (1: dug up), and `DIG_STATE`: its particles emitting, and being dug |
 | `BuilderTurret.set_data` and `on_bonus_gold_converted` size the builder's turret from its owner's structure range (`set_size`: scale 0.5 to 1, raised up to 50 px) and pick its level texture | `SIZE` (`scale.y` of `Animation/Sprite`), its `position.y`, and `TEXTURE`, the index of the sprite's texture in `turret_sprites` |
 | `Weapon._physics_process` aims the Ammosaurus' weapon, its attack tweens move the weapon's sprite | `WEAPON`: the weapon's `rotation`, its sprite's `position.x`, `position.y` and `rotation`, as `Snapshot.pack_weapons` packs a player's |
@@ -1302,8 +1315,11 @@ host's projectiles. Older builds read the tag as no data and show the bare pet, 
 protocol bump.
 
 Turrets do not rotate in this game (`Turret.shoot` only aims projectiles). The client hands the
-health value to the puppet's own `on_health_updated`, which follows this client's "life bars on
-bosses" option, and builds the brachiosaurus' full-screen bar like `Boss.init` does.
+health value to the puppet's own `on_health_updated` (the same signature on `Boss`, `Scapegoat`
+and `DinoEgg`), which follows this client's "life bars on bosses" option, and builds the
+brachiosaurus' full-screen bar like `Boss.init` does. Before these values a client's scapegoat
+always showed a full bar. `dino_egg.tscn` hides the egg's bar until its first hit on the host, so
+the client leaves the first value alone while it is full.
 
 **Pose groups.** At most one per scene, appended to the base values only while active. The value
 count tells the client which case it is.

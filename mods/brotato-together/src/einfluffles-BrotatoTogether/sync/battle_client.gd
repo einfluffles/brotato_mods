@@ -905,10 +905,7 @@ func _despawn(node) -> void:
 		return
 	if node is Entity:
 		if not node.dead:
-			var args := Entity.DieArgs.new()
-			args.cleaning_up = true
-			args.enemy_killed_by_player = false
-			node.die(args)
+			PuppetEntity.despawn(node)
 		return
 	if Puddles.is_puddle(node) and not node._is_dying:
 		var fade := Puddles.fade_out(node)

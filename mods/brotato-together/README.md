@@ -275,6 +275,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `battle_loopback` | A real host battle replayed on a client, the own-player prediction, the level-up / crate panels (mirrored, the own panel with pad, keyboard and mouse, decisions checked by the host), a 400 ms snapshot gap. |
 | `input_ack` | A remote player moved one step per acknowledged input against the client's prediction, with jitter, lost packets and gaps; the own player standing still at the wave's end. |
 | `pose_mirror` | Parts the game turns in physics code (a bullet ring, a gun's aim, a dino's heading), facing and hidden flags. |
+| `pet_life` | The scapegoat's and dino egg's life bars, a scapegoat that dies and is revived (one puppet), a destroyed dino egg going away on a client. |
 | `anim_mirror` | Animations the game starts from physics code (a turret, a catling gun, a spitter), played on puppets without their side effects. |
 | `runtime_parts` | Parts the game adds, frees or shows during a wave. |
 | `battle_perf` | Net ids of pooled nodes that are reused, the sounds the host records, the brachiosaurus and its foot on a client, the client's puppet pool. |

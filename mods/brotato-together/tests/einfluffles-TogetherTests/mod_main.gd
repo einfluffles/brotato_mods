@@ -48,6 +48,7 @@ const BattleLoopbackTests := preload(
 const PoseMirrorTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/pose_mirror_tests.gd"
 )
+const PetLifeTests := preload("res://mods-unpacked/einfluffles-TogetherTests/pet_life_tests.gd")
 const BulletHellTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/bullet_hell_tests.gd"
 )
@@ -166,6 +167,7 @@ const SUITES := [
 	"battle_loopback",
 	"input_ack",
 	"pose_mirror",
+	"pet_life",
 	"anim_mirror",
 	"runtime_parts",
 	"battle_perf",
@@ -354,6 +356,12 @@ func _suite_input_ack(together: Node):
 func _suite_pose_mirror(together: Node):
 	coop_run(3)
 	_suite = PoseMirrorTests.new(self)
+	yield(_suite.run(together), "completed")
+
+
+func _suite_pet_life(together: Node):
+	coop_run(3)
+	_suite = PetLifeTests.new(self)
 	yield(_suite.run(together), "completed")
 
 

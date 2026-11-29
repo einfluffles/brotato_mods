@@ -12,6 +12,11 @@ upload; three of them are marked where the upload may have differed.
 
 - Online co-op: on a client, the Ammosaurus now holds and aims its weapon (its owner's best one)
   instead of shooting from empty hands.
+- Online co-op: on a client, a Scapegoat that died and was revived showed twice (one frozen with
+  full health, one walking). It now lies down, gets the healing particles and rises again as one
+  goat.
+- Online co-op: clients now see the life bars of the Scapegoat and the Dino Egg (the Scapegoat's
+  was always full), and a destroyed Dino Egg no longer stays on clients.
 
 ## 2026-11-28 22:33 UTC
 
