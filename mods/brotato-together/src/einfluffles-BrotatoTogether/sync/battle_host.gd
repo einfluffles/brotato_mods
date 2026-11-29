@@ -29,6 +29,7 @@ const HitNumbers := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const Looks := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/looks.gd")
 const Facing := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/facing.gd")
 const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/puddles.gd")
+const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:BattleHost"
@@ -52,6 +53,7 @@ const KIND_UNIT := 2  # has a sprite whose facing is host state
 const KIND_POSE := 4  # its scene has parts that sync/pose.gd captures
 const KIND_LOOK := 8  # can show a lasting look (sync/looks.gd)
 const KIND_FACING := 16  # a projectile whose rotation is sent (sync/facing.gd)
+const KIND_REVIVES := 32  # dead is a state it comes back from (Scapegoat): stays in snapshots
 # Snapshot time runs with the simulation; it is set back onto the wall clock when they part
 # (a pause, a long hitch, a host that cannot keep 8 physics steps per frame).
 const MAX_CLOCK_DRIFT_MSEC := 250.0
@@ -420,7 +422,8 @@ func _build_snapshot() -> Array:
 				continue
 			record = _record(node, key)
 		elif record[Rec.KIND] & KIND_ENTITY and node.dead:
-			continue
+			if not (record[Rec.KIND] & KIND_REVIVES):
+				continue
 		records[key] = record
 		var type_idx: int = record[Rec.TYPE]
 		var group = groups.get(type_idx)
@@ -518,6 +521,9 @@ func _record(node: Node, key: int) -> Array:
 	if node is Unit:
 		kind |= KIND_UNIT
 		_watch_hits(node)
+	if node is Scapegoat:
+		# It dies (plays "dead") and rises again on the same node: one net id, one puppet.
+		kind |= KIND_REVIVES
 	_feedback.track(node)
 	var layout: Dictionary = _pose.layout(node)
 	if not layout.parts.empty() or layout.group != Pose.Group.NONE:
@@ -651,6 +657,9 @@ func _type_key(node: Node) -> String:
 		return "%s#%s" % [node.filename, PuppetEntity.birth_tag(node)]
 	if Puddles.is_puddle(node):  # sprite and size (sync/puddles.gd)
 		return "%s#%s" % [node.filename, Puddles.tag(node)]
+	# The weapon update_data() copied at the spawn, before any snapshot (sync/pet_weapons.gd).
+	if node is Ammosaurus and is_instance_valid(node._weapon):
+		return "%s#%s" % [node.filename, PetWeapons.tag(node)]
 	return node.filename
 
 

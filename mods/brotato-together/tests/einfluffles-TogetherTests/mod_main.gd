@@ -48,6 +48,7 @@ const BattleLoopbackTests := preload(
 const PoseMirrorTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/pose_mirror_tests.gd"
 )
+const PetLifeTests := preload("res://mods-unpacked/einfluffles-TogetherTests/pet_life_tests.gd")
 const BulletHellTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/bullet_hell_tests.gd"
 )
@@ -92,6 +93,7 @@ const DigSiteTests := preload("res://mods-unpacked/einfluffles-TogetherTests/dig
 const PuddleReuseTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/puddle_reuse_tests.gd"
 )
+const PetWeaponTests := preload("res://mods-unpacked/einfluffles-TogetherTests/pet_weapon_tests.gd")
 const ProgressShareTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/progress_share_tests.gd"
 )
@@ -165,6 +167,7 @@ const SUITES := [
 	"battle_loopback",
 	"input_ack",
 	"pose_mirror",
+	"pet_life",
 	"anim_mirror",
 	"runtime_parts",
 	"battle_perf",
@@ -190,6 +193,7 @@ const SUITES := [
 	"battle_scene",
 	"dig_site",
 	"puddle_reuse",
+	"pet_weapon",
 	"dead_player",
 	"selection",
 	"state_stream",
@@ -355,6 +359,12 @@ func _suite_pose_mirror(together: Node):
 	yield(_suite.run(together), "completed")
 
 
+func _suite_pet_life(together: Node):
+	coop_run(3)
+	_suite = PetLifeTests.new(self)
+	yield(_suite.run(together), "completed")
+
+
 func _suite_anim_mirror(together: Node):
 	coop_run(3)
 	_suite = AnimMirrorTest.new()
@@ -502,6 +512,12 @@ func _suite_dig_site(together: Node):
 func _suite_puddle_reuse(together: Node):
 	coop_run(3)
 	_suite = PuddleReuseTests.new(self)
+	yield(_suite.run(together), "completed")
+
+
+func _suite_pet_weapon(together: Node):
+	coop_run(3)
+	_suite = PetWeaponTests.new(self)
 	yield(_suite.run(together), "completed")
 
 

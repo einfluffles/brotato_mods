@@ -1,0 +1,223 @@
+extends Reference
+# Suite pet_life: pets whose life the host decides. The scapegoat's and the dino egg's life bars
+# show the host's health (the egg's only from its first hit, as on the host). A scapegoat that dies
+# and is revived stays one puppet under one net id, which lies "dead", rises and walks again,
+# with the healing particles while it is revived. A destroyed dino egg goes away on clients.
+
+const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
+const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
+const Pose := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pose.gd")
+
+const GOAT := "res://entities/units/pet/scapegoat/scapegoat.tscn"
+const GOAT_EFFECT := "res://items/all/03_paws_n_claws/scapegoat/scapegoat_effect_0.tres"
+const EGG := "res://entities/units/pet/dino_egg/dino_egg.tscn"
+const EGG_EFFECT := "res://items/all/04_primal_dread/dino_egg/dino_egg_1_effect_0.tres"
+const AGE_MSEC := 1000  # every snapshot this old when it comes: the host clock runs with ours
+const RENDER_WAIT_MSEC := 3000  # at most, for the render time to reach a snapshot
+
+var t: Node
+
+
+func _init(test_mod: Node) -> void:
+	t = test_mod
+
+
+func run(together: Node):
+	var host: Node = together.battle_host
+	var client: Node = together.battle_client
+	var tree := t.get_tree()
+	host.set_process(false)
+	var bars_option: bool = ProgressData.settings.hp_bar_on_bosses
+	ProgressData.settings.hp_bar_on_bosses = true
+	var eggs_destroyed: Array = RunData.dino_egg_destroyed.duplicate()
+	CoopService.clear_coop_players()
+	for i in 2:
+		CoopService.connected_players.push_back([i, CoopService.PlayerType.GAMEPAD_XBOX])
+	tree.change_scene("res://main.tscn")
+	yield(tree, "idle_frame")
+	yield(tree, "idle_frame")
+	var main := tree.current_scene
+	host._start_battle(main)
+	var spawner = main.get("_entity_spawner")
+	var goat: Node = t._spawn_on_host(
+		spawner, GOAT, EntityType.PET, Vector2(400, 400), load(GOAT_EFFECT)
+	)
+	var egg: Node = t._spawn_on_host(spawner, EGG, EntityType.PET, Vector2(700, 400), load(EGG_EFFECT))
+	for pet in [goat, egg]:
+		pet.propagate_call("set_physics_process", [false])  # the test decides life and death
+		pet._hurtbox.disable()
+
+	var msgs := {}
+	msgs["full"] = _snapshot(host)  # pets get their net id here (no spawner signal)
+	var goat_id: int = goat.get_meta(host.NET_ID_META)
+	var egg_id: int = egg.get_meta(host.NET_ID_META)
+	goat.current_stats.health = goat.max_stats.health / 2
+	egg.current_stats.health = egg.max_stats.health / 2
+	var goat_half: float = 100.0 * goat.current_stats.health / goat.max_stats.health
+	var egg_half: float = 100.0 * egg.current_stats.health / egg.max_stats.health
+	msgs["half"] = _snapshot(host)
+	goat.current_stats.health = 0
+	goat.die()  # the game's death: "dead", not "death", and the goat stays where it fell
+	egg.current_stats.health = 0
+	egg.die()
+	t._check(goat.dead and egg.dead, "host pets died")
+	msgs["dead"] = _snapshot(host)
+	# What Scapegoat._physics_process does while players stand by the goat, then _rising().
+	goat.current_stats.health = goat.max_stats.health / 2
+	goat.heal_particles.emitting = true
+	goat._animation_player.play("rising")
+	msgs["rising"] = _snapshot(host)
+	goat.current_stats.health = goat.max_stats.health
+	goat.heal_particles.emitting = false
+	goat._rising()
+	msgs["risen"] = _snapshot(host)
+	goat.current_stats.health = goat.max_stats.health * 3 / 4
+	msgs["hurt"] = _snapshot(host)
+	var egg_type := -1
+	for key in host._types:
+		if key.begins_with(EGG):
+			egg_type = host._types[key]
+	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
+	host._end_battle()
+	RunData.dino_egg_destroyed = eggs_destroyed
+
+	for key in ["dead", "rising", "risen"]:
+		t._check(
+			Snapshot.index_of(Snapshot.parse(msgs[key][1]), goat_id) != -1,
+			"host keeps the scapegoat's net id while it is %s" % key
+		)
+
+	client._on_battle_start(start)
+	yield(client, "battle_entered")
+	yield(_feed(client, msgs.full), "completed")
+	var cgoat = client._entities.get(goat_id)
+	var cegg = client._entities.get(egg_id)
+	t._check(cgoat != null and cegg != null, "client mirrors the scapegoat and the egg")
+	if cgoat == null or cegg == null:
+		_leave(client, host, bars_option)
+		return
+	t._check(not cegg.life_bar.visible, "an untouched egg shows no life bar, like the host")
+
+	yield(_feed(client, msgs.half), "completed")
+	t._check(
+		abs(cgoat.life_bar.value - goat_half) < 1.0,
+		"scapegoat life bar shows the host's health (%s of %.0f)" % [_bar(cgoat), goat_half]
+	)
+	t._check(
+		cegg.life_bar.visible and abs(cegg.life_bar.value - egg_half) < 1.0,
+		"dino egg life bar shows the host's health (%s of %.0f)" % [_bar(cegg), egg_half]
+	)
+
+	yield(_feed(client, msgs.dead), "completed")
+	t._check(
+		client._entities.get(goat_id) == cgoat and not cgoat.dead,
+		"a dead scapegoat stays mirrored as the same puppet"
+	)
+	yield(_await_animation(cgoat, "dead"), "completed")  # a loaded machine renders it later
+	var anim: String = cgoat._animation_player.assigned_animation
+	t._check(anim == "dead", "scapegoat puppet lies dead (%s)" % anim)
+	t._check(cgoat.life_bar.value < 1.0, "dead scapegoat's bar is empty (%s)" % _bar(cgoat))
+	yield(tree.create_timer(1.5), "timeout")  # pet.tscn's "death" pools it after 1 s
+	t._check(
+		not client._entities.has(egg_id) and cegg.dead and not cegg.is_inside_tree(),
+		(
+			"destroyed dino egg goes away on the client (dead %s, in tree %s)"
+			% [cegg.dead, cegg.is_inside_tree()]
+		)
+	)
+	_test_egg_reuse(client, cegg, egg_type)
+
+	yield(_feed(client, msgs.rising), "completed")
+	t._check(cgoat.heal_particles.emitting, "reviving scapegoat shows the healing particles")
+	anim = cgoat._animation_player.assigned_animation
+	t._check(anim == "rising", "scapegoat puppet plays rising (%s)" % anim)
+	t._check(
+		abs(cgoat.life_bar.value - goat_half) < 1.0,
+		"reviving scapegoat's bar fills (%s)" % _bar(cgoat)
+	)
+
+	yield(_feed(client, msgs.risen), "completed")
+	anim = cgoat._animation_player.assigned_animation
+	t._check(anim == "move", "revived scapegoat walks again (%s)" % anim)
+	t._check(not cgoat.heal_particles.emitting, "healing particles stop when it rose")
+	var goats := _scapegoats(client._main)
+	t._check(
+		client._entities.get(goat_id) == cgoat and goats.size() == 1 and goats[0] == cgoat,
+		"one scapegoat on the client after a revive, the same puppet (%d)" % goats.size()
+	)
+
+	ProgressData.settings.hp_bar_on_bosses = false
+	yield(_feed(client, msgs.hurt), "completed")
+	t._check(
+		not cgoat.life_bar.visible,
+		"with life bars on bosses off here, the scapegoat's bar hides (%s)" % _bar(cgoat)
+	)
+	ProgressData.settings.hp_bar_on_bosses = true
+
+	# An older host drops a dead goat from its snapshots: the puppet stays lying, as before.
+	client._despawn(cgoat)
+	t._check(
+		not cgoat.dead and cgoat.is_inside_tree(),
+		"a scapegoat that leaves the snapshots stays on the client (dead %s)" % cgoat.dead
+	)
+	_leave(client, host, bars_option)
+
+
+# The destroyed egg's puppet comes back from main's pool for a new egg: no bar until its first
+# hit, no health of the last one.
+func _test_egg_reuse(client: Node, pooled: Node, egg_type: int) -> void:
+	var node = client._spawn(egg_type)
+	t._check(node == pooled, "a new egg reuses the pooled puppet")
+	if node != pooled:
+		return
+	t._check(
+		not node.dead and not node.life_bar.visible and not node.has_meta(Pose.HEALTH_META),
+		"reused egg shows no bar and keeps no health (%s)" % _bar(node)
+	)
+	t._check(node.player_index == -1, "reused pet puppet drops die_visual's stand-in player")
+	client._despawn(node)
+
+
+func _leave(client: Node, host: Node, bars_option: bool) -> void:
+	client._leave_battle()
+	Puppet.set_active(false)
+	ProgressData.settings.hp_bar_on_bosses = bars_option
+	host.set_process(true)
+
+
+func _snapshot(host: Node) -> Array:
+	return bytes2var(var2bytes(host._build_snapshot()), false)
+
+
+# The newest snapshot, then frames until the client renders it (its events fired, poses at its
+# values).
+func _feed(client: Node, msg: Array):
+	var snap := Snapshot.parse(msg[1])
+	snap.t = OS.get_ticks_msec() - AGE_MSEC
+	client._on_snapshot(snap)
+	var until := OS.get_ticks_msec() + RENDER_WAIT_MSEC
+	var frames := 0
+	while frames < 3 or (client.interp_lag_msec > 0 and OS.get_ticks_msec() < until):
+		yield(t.get_tree(), "idle_frame")
+		frames += 1
+
+
+func _await_animation(pet: Node, animation: String):
+	var until := OS.get_ticks_msec() + RENDER_WAIT_MSEC
+	yield(t.get_tree(), "idle_frame")
+	while pet._animation_player.assigned_animation != animation and OS.get_ticks_msec() < until:
+		yield(t.get_tree(), "idle_frame")
+
+
+static func _scapegoats(main: Node) -> Array:
+	var found := []
+	for child in main.get("_entities_container").get_children():
+		if child is Scapegoat:
+			found.append(child)
+	return found
+
+
+static func _bar(pet) -> String:
+	if pet == null:
+		return "none"
+	return "%.0f%s" % [pet.life_bar.value, "" if pet.life_bar.visible else " hidden"]

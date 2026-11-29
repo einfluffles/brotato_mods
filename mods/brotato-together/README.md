@@ -275,6 +275,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `battle_loopback` | A real host battle replayed on a client, the own-player prediction, the level-up / crate panels (mirrored, the own panel with pad, keyboard and mouse, decisions checked by the host), a 400 ms snapshot gap. |
 | `input_ack` | A remote player moved one step per acknowledged input against the client's prediction, with jitter, lost packets and gaps; the own player standing still at the wave's end. |
 | `pose_mirror` | Parts the game turns in physics code (a bullet ring, a gun's aim, a dino's heading), facing and hidden flags. |
+| `pet_life` | The scapegoat's and dino egg's life bars, a scapegoat that dies and is revived (one puppet), a destroyed dino egg going away on a client. |
 | `anim_mirror` | Animations the game starts from physics code (a turret, a catling gun, a spitter), played on puppets without their side effects. |
 | `runtime_parts` | Parts the game adds, frees or shows during a wave. |
 | `battle_perf` | Net ids of pooled nodes that are reused, the sounds the host records, the brachiosaurus and its foot on a client, the client's puppet pool. |
@@ -297,6 +298,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `damage_run` | The damage meter in real waves: the total against the health lost with Giant Belt, Scared Sausage and Greek Fire, in a crowded wave past the game's cap on enemies and for a hit on an enemy the cap removed, the end of the wave before its panels, the run stats over waves, retries, new runs (the game's restart), the hourglass, a resumed run, a wave left for the menus and a host leaving the lobby mid-wave. |
 | `battle_scene` | A breaking weapon, the hole layout, a stomped hole, the host's speed in the own-player prediction, walking into holes. |
 | `puddle_reuse` | Trails of fire (another player's magma boots), acid and petrol puddles on a client, also once the puddle puppets come back from the pool. |
+| `pet_weapon` | The Ammosaurus' weapon on a client: the owner's best weapon or the default one, its aim and thrust, a pooled puppet handed the same or another weapon, malformed tags rejected. |
 | `dead_player` | A player who died stays visible when the next wave starts him at 0 health. |
 | `selection` | The host's selection screens, end of run and co-op resume screen on a client, colours and join hints, the shared character grid, wheel and right stick, a locked-in cursor and a player who leaves after the pick, the host's player joining first. |
 | `state_stream` | The state stream on a fake session: change keys, resyncs, states held for a full send queue, malformed messages. |

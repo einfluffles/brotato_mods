@@ -1054,7 +1054,7 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   dropped on `tree_exiting`: the game's pools take nodes out of the tree and are LIFO, so a
   projectile or gold can be pooled and reused between two snapshots.
 - **Types.** A type is the node's `filename`, sent once per battle. Some types carry a tag after
-  `#` (spawn markers, puddles, see below). A scene that exists only in the host's memory goes
+  `#` (spawn markers, puddles, the Ammosaurus' weapon, see below). A scene that exists only in the host's memory goes
   along as text ([Scenes made at run time](#scenes-made-at-run-time)).
 - **Records.** The host keeps `[net id, type idx, kind bits, node, quantized x / y, still count]`
   per mirrored node (`BattleHost._record`), the client the kind bits of each puppet
@@ -1064,6 +1064,22 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   snapped, not interpolated. An id that comes back with another type is respawned. Puppets of
   non-Entity scenes (projectiles, gold, consumables) are pooled per type like the game's Entity
   pool, out of the tree, and freed when the battle state resets.
+- **Death.** The host leaves a `dead` entity out of the snapshots, and the client's `_despawn` calls
+  the puppet's `die()` with `cleaning_up`, whose "death" animation pools it. Two pets differ:
+  - `Scapegoat` dies into its "dead" animation and rises on the same node when players stand by it
+    (`_rising`). Its record has `KIND_REVIVES`, so a dead goat stays in the snapshots (one net id,
+    one puppet that plays "dead", "rising" and "move" from the [animations](#flags-poses-and-animations)).
+    Before, the client kept a frozen goat with a full bar for each death and showed a second,
+    walking one after the revive. (Records are the host's, not per client, so a client that joins
+    mid-wave gets the goat's existing record.)
+  - `DinoEgg.die()` and `Scapegoat.die()` with `cleaning_up` only end their wave. A puppet still
+    alive after `die()` gets `PuppetEntity.die_visual` (from `PuppetEntity.despawn`), the visual
+    part of `Entity.die` ("death", which pools it). Before, a destroyed egg stayed on clients. A
+    pet puppet has no `player_index` (-1), and the animation's `stop_burning` reads its speed stat,
+    so player 0 stands in until `PuppetEntity.revive` sets -1 again. A scapegoat is left out: it
+    only leaves the snapshots when it dies on an older host (no `KIND_REVIVES`), and there it stays
+    lying as before instead of going until its revive. `revive` also clears the last puppet's
+    health meta and hides a reused egg's bar until its first hit.
 - **Prepared puppets** (`sync/warm_pools.gd`). Instancing an enemy or an explosion makes the
   graphics driver wait for the GPU once in the frame it happens in. The cost comes with the first
   `CPUParticles2D` the frame instances (every unit has `unit_burning_particles.tscn`), and the
@@ -1264,9 +1280,11 @@ from a live node, because a puppet's `die()` frees its `Pivot`.
 | `CatlingGun._orient_gun` | `rotation` and `scale.y` of `%Gun_pivot_l/r` and their draw order |
 | `EnemyLaser(Follow)` never moves | its `rotation` (aim) and the `visible` of the beam and aura sprites as one bitmask |
 | `BrachiosaurusFoot` | `visible` of the shadow, foot and release sprites, and the foot's `flip_h` |
-| every `Boss` scene | `Pose.Kind.HEALTH`, the health fraction, last of the base parts |
+| every `Boss` scene, and the `Scapegoat` and `DinoEgg` pets (their life bars come from `health_updated`, which puppets never get) | `Pose.Kind.HEALTH`, the health fraction, last of the base parts of a boss |
+| `Scapegoat._physics_process` turns `%heal_particles` on while players revive it | their `emitting` as a `BITS` part |
 | `DigSite` (archaeologist) digs while a player stands in it | `DIG_PROGRESS`, the progress fraction (1: dug up), and `DIG_STATE`: its particles emitting, and being dug |
 | `BuilderTurret.set_data` and `on_bonus_gold_converted` size the builder's turret from its owner's structure range (`set_size`: scale 0.5 to 1, raised up to 50 px) and pick its level texture | `SIZE` (`scale.y` of `Animation/Sprite`), its `position.y`, and `TEXTURE`, the index of the sprite's texture in `turret_sprites` |
+| `Weapon._physics_process` aims the Ammosaurus' weapon, its attack tweens move the weapon's sprite | `WEAPON`: the weapon's `rotation`, its sprite's `position.x`, `position.y` and `rotation`, as `Snapshot.pack_weapons` packs a player's |
 
 The client sets a dig site's progress and `dug_up` and redraws it (`DigSite._draw` picks the
 sprite), turns its particles on with the scene's `body_enter` squash as `_on_body_entered` does,
@@ -1280,9 +1298,32 @@ posed entity it sends its position in every snapshot, plus the 3 values (12 byte
 landmine, dart trap) look the same for any data; a cursed one's particles come with its type and
 its outline with the [looks](#flags-poses-and-animations).
 
+**The Ammosaurus' weapon** (`sync/pet_weapons.gd`). The pet copies its owner's best weapon (highest
+tier, then damage per second; the SMG without one; a cursed copy for a cursed pet) in
+`update_data`, which only the host's `EntitySpawner.spawn_entity` runs, so a client's puppet had an
+empty `WeaponHolder` (players saw shots and sounds from nowhere). The weapon travels in the type
+key, `<scene>#petweapon:<owner>:<tier>:<cursed 0|1>:<weapon_id>`, taken at the pet's first record,
+after `spawn_entity` equipped it. The client sets the puppet's `player_index` (`Weapon._ready`
+reads it from its grandparent), looks the weapon up in `ItemService.weapons` by id and tier (the
+scene's `default_weapon_data` when it has no such weapon), marks a copy cursed and equips it with
+the pet's own `_equip`, before the puppet is puppetized, which stops the weapon's physics and
+areas. Setting the owner also moves the pet's highlight outline from the colour `Pet._ready` drew
+(player -1) to the owner's, so the "pet highlighting" option turns it off again. An owner the run
+doesn't have, a malformed tag or untagged data leaves the puppet without a weapon (a pooled one
+drops the weapon it held). A pooled puppet that already holds the same tag keeps its weapon. Pets
+are spawned at each wave's start, so a new best weapon from the shop comes with the next wave's
+type key;
+`reload_data` during a wave only refreshes stats. The `WeaponHolder` follows the arm and the
+weapon flips its sprite in idle processing, which puppets keep. The shots and their sounds are the
+host's projectiles. Older builds read the tag as no data and show the bare pet, so it needs no
+protocol bump.
+
 Turrets do not rotate in this game (`Turret.shoot` only aims projectiles). The client hands the
-health value to the puppet's own `on_health_updated`, which follows this client's "life bars on
-bosses" option, and builds the brachiosaurus' full-screen bar like `Boss.init` does.
+health value to the puppet's own `on_health_updated` (the same signature on `Boss`, `Scapegoat`
+and `DinoEgg`), which follows this client's "life bars on bosses" option, and builds the
+brachiosaurus' full-screen bar like `Boss.init` does. Before these values a client's scapegoat
+always showed a full bar. `dino_egg.tscn` hides the egg's bar until its first hit on the host, so
+the client leaves the first value alone while it is full.
 
 **Pose groups.** At most one per scene, appended to the base values only while active. The value
 count tells the client which case it is.
@@ -3254,6 +3295,10 @@ As of 2026-11-26, protocol 35.
 - The tint of a player standing in acid or petrol (`Player._set_color_modulation`).
 - A one-shot event other than a damage or heal number is lost with its snapshot (for example one
   whip lash).
+- The lash animation of a whip or flail the Ammosaurus holds (`EVENT_WEAPON_ANIM` covers player
+  weapons only); its aim and the sprite's thrust are mirrored. Nor its weapon's texture swaps: a
+  thrown weapon stays in its hand on clients (`throwned_projectile_texture`), and so do
+  `custom_on_cooldown_sprite` and the carbon bow's next arrow.
 
 **Shop and level-up panels**
 

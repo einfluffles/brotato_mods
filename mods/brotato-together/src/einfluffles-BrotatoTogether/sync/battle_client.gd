@@ -31,6 +31,7 @@ const HitNumbers := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const Looks := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/looks.gd")
 const Facing := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/facing.gd")
 const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/puddles.gd")
+const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const RenderDelay := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/render_delay.gd")
@@ -425,7 +426,7 @@ func _define_type(idx, key) -> void:
 		_type_data[idx] = Puddles.parse_tag(parts[1])
 	elif parts.size() > 1:
 		var tag: String = parts[1]
-		var plain: bool = tag == CURSED_TAG or PuppetEntity.BIRTH_TAGS.has(tag)
+		var plain: bool = tag == CURSED_TAG or PuppetEntity.BIRTH_TAGS.has(tag) or PetWeapons.is_tag(tag)
 		_type_data[idx] = tag if plain else OwnPickups.find_data(tag)
 
 
@@ -857,6 +858,7 @@ func _spawn(type_idx: int) -> Node:
 			node.curse_particle_instance = null
 	if Puddles.is_puddle(node):
 		Puddles.start(node, data)
+	PetWeapons.start(node, data)  # an Ammosaurus' weapon, before puppetize stops it
 	if not node is Hole:  # its body is what the own player's prediction runs into
 		PuppetEntity.puppetize(node)
 	AnimMirror.detach_game_handlers(node)
@@ -903,10 +905,7 @@ func _despawn(node) -> void:
 		return
 	if node is Entity:
 		if not node.dead:
-			var args := Entity.DieArgs.new()
-			args.cleaning_up = true
-			args.enemy_killed_by_player = false
-			node.die(args)
+			PuppetEntity.despawn(node)
 		return
 	if Puddles.is_puddle(node) and not node._is_dying:
 		var fade := Puddles.fade_out(node)

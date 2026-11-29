@@ -8,10 +8,12 @@ extends Reference
 # - catling gun pet: both gun pivots (rotation + scale.y mirror)
 # - enemy lasers: aim and beam / aura visibility
 # - brachiosaurus foot: visibility of its shadow / foot / release sprites, foot flip_h
-# - bosses and elites (Boss): their health as a fraction, for the life bar over them
+# - bosses and elites (Boss), the scapegoat and the dino egg pets: their health as a fraction, for
+#   the life bar over them; the scapegoat also its healing particles while players revive it
 # - dig sites (DigSite): progress as a fraction, and whether one is dug (particles, sound)
 # - the builder's turret: sprite size and height (BuilderTurret.set_size) and level texture, which
 #   set_data and the wave's end take from the owner's structure range
+# - the Ammosaurus pet's weapon (sync/pet_weapons.gd): aim and attack motion, like a player's
 # Optional group, sent after the base values only while active (the value count tells the client):
 # - PIVOTS: boss pivots added at runtime (eel, tyrannosaurus, brachiosaurus `pivots_scene`)
 # - JUMP: JumpAttackBehavior's landing warning (position) and ground shadow (height, size)
@@ -30,6 +32,7 @@ enum Kind {
 	DIG_STATE,
 	SIZE,
 	TEXTURE,
+	WEAPON,
 }
 enum Group { NONE, PIVOTS, JUMP, WARNING_LINE }
 
@@ -44,6 +47,7 @@ const STAMPEDE_SHAKE_SEC := 1.2  # GoTowardsBorderOppositeMovementBehavior.get_m
 const HEALTH_STEPS := 1000  # a puppet's life bar is told "value of HEALTH_STEPS"
 const HEALTH_META := "brotato_together_health"
 const LASER_SPRITES := ["Sprite", "aura_0", "aura_1", "aura_2"]
+const HEAL_PARTICLES := "Animation/heal_particles"  # Scapegoat's %heal_particles
 const DIG_EMITTING := 1  # DigSite._dig_particles.emitting: body_enter played as it turned on
 const DIG_DIGGING := 2  # DigSite.is_being_dug(): the dig sound loops
 const FOOT_BITS := [
@@ -52,6 +56,7 @@ const FOOT_BITS := [
 	["Sprite3", "visible"],
 	["Sprite2", "flip_h"],
 ]
+const WEAPON_VALUES: int = Snapshot.WEAPON_STRIDE  # a pet weapon's, as a player weapon's
 
 var _layouts := {}  # scene path -> layout Dictionary (see _derive)
 
@@ -114,14 +119,22 @@ func spawned(entity: Node, main: Node) -> void:
 		main._shake_zone_sprites(entity.global_position, STAMPEDE_SHAKE_SEC)
 
 
-# Client: the boss' own handler moves its bar (and hides it when the "life bars on bosses" option
-# is off here). Boss.init makes the brachiosaurus' bar across the screen; puppets never run it.
+# Client: the unit's own handler moves its bar (and hides it when the "life bars on bosses" option
+# is off here); Boss, Scapegoat and DinoEgg have the same on_health_updated. Boss.init makes the
+# brachiosaurus' bar across the screen; puppets never run it. The dino egg shows its bar from its
+# first hit on, like on the host (dino_egg.tscn hides it).
 static func _show_health(boss: Node, fraction: float) -> void:
 	var value := int(round(clamp(fraction, 0.0, 1.0) * HEALTH_STEPS))
 	if boss.has_meta(HEALTH_META) and boss.get_meta(HEALTH_META) == value:
 		return
+	var untouched_egg: bool = (
+		boss is DinoEgg and not boss.has_meta(HEALTH_META) and value == HEALTH_STEPS
+	)
 	boss.set_meta(HEALTH_META, value)
-	if boss.use_fullscreen_lifebar and not is_instance_valid(boss._fullscreen_lifebar_canvas):
+	if untouched_egg:
+		return
+	var fullscreen: bool = "use_fullscreen_lifebar" in boss and boss.use_fullscreen_lifebar
+	if fullscreen and not is_instance_valid(boss._fullscreen_lifebar_canvas):
 		boss.life_bar.hide()
 		var canvas: Node = boss.FULLSCREEN_BOSS_LIFEBAR.instance()
 		boss.get_tree().current_scene.add_child(canvas)
@@ -175,8 +188,10 @@ static func _derive(scene_path: String) -> Dictionary:
 		for bit in FOOT_BITS:
 			bits.append([NodePath(bit[0]), bit[1]])
 		parts.append([NodePath("."), Kind.BITS, bits])
-	if pristine is Boss:
+	if pristine is Boss or pristine is Scapegoat or pristine is DinoEgg:
 		parts.append([NodePath("."), Kind.HEALTH])
+	if pristine is Scapegoat:  # Scapegoat._physics_process turns them on while it is revived
+		parts.append([NodePath("."), Kind.BITS, [[NodePath(HEAL_PARTICLES), "emitting"]]])
 	if pristine is DigSite:
 		parts.append([NodePath("."), Kind.DIG_PROGRESS])
 		parts.append([NodePath("."), Kind.DIG_STATE])
@@ -185,6 +200,9 @@ static func _derive(scene_path: String) -> Dictionary:
 		parts.append([sprite, Kind.SIZE])
 		parts.append([sprite, Kind.POSITION_Y])
 		parts.append([NodePath("."), Kind.TEXTURE, "turret_sprites"])
+	if pristine is Ammosaurus:  # its _weapon, as Snapshot.pack_weapons packs a player's
+		for k in WEAPON_VALUES:
+			parts.append([NodePath("."), Kind.WEAPON, k])
 	_derive_group(pristine, lay)
 	pristine.free()
 	if parts.size() > MAX_VALUES:
@@ -324,7 +342,24 @@ static func _read(entity: Node, parts: Array, values: Array) -> bool:
 				if not is_instance_valid(line) or line.points.size() < 1:
 					return false
 				values.append(line.points[0].angle())
+			Kind.WEAPON:
+				var weapon = node.get("_weapon")
+				if not is_instance_valid(weapon) or weapon.sprite == null:
+					return false
+				values.append(_weapon_value(weapon, part[2]))
 	return true
+
+
+# Rotation, sprite x, sprite y, sprite rotation: the order of Snapshot.pack_weapons.
+static func _weapon_value(weapon: Node, k: int) -> float:
+	match k:
+		0:
+			return wrapf(weapon.rotation, -PI, PI)
+		1:
+			return weapon.sprite.position.x
+		2:
+			return weapon.sprite.position.y
+	return wrapf(weapon.sprite.rotation, -PI, PI)
 
 
 static func _write(
@@ -369,12 +404,31 @@ static func _write(
 				_show_dig_progress(node, to)
 			Kind.DIG_STATE:
 				_show_dig_state(node, int(to))
+			Kind.WEAPON:
+				_show_weapon(node.get("_weapon"), part[2], from, to, t)
 
 
 # One of the scene's textures by index; another value (-1: none of them) leaves the puppet's own.
 static func _show_texture(entity: Node, textures: Array, index: int) -> void:
 	if index >= 0 and index < textures.size() and entity.sprite.texture != textures[index]:
 		entity.sprite.texture = textures[index]
+
+
+# Snapshot.apply_weapons for one value of the pet's weapon. Without a weapon (a malformed type
+# key, an owner this run doesn't have) there is nothing to aim. A client that doesn't know the
+# weapon aims the pet's default one (PetWeapons.start).
+static func _show_weapon(weapon, k: int, from: float, to: float, t: float) -> void:
+	if not is_instance_valid(weapon) or weapon.sprite == null:
+		return
+	match k:
+		0:
+			weapon.rotation = lerp_angle(from, to, t)
+		1:
+			weapon.sprite.position.x = lerp(from, to, t)
+		2:
+			weapon.sprite.position.y = lerp(from, to, t)
+		3:
+			weapon.sprite.rotation = lerp_angle(from, to, t)
 
 
 # The sprite DigSite._draw picks for the host's progress; dug up at 1, as _complete leaves it.
