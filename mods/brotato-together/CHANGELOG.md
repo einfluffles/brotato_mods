@@ -10,6 +10,8 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+## 2026-11-29 19:32 UTC
+
 - Online co-op: on a client, the Ammosaurus now holds and aims its weapon (its owner's best one)
   instead of shooting from empty hands.
 - Online co-op: on a client, a Scapegoat that died and was revived showed twice (one frozen with
