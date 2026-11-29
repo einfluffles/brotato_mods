@@ -6,6 +6,7 @@ extends Reference
 
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
+const Pose := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pose.gd")
 
 const GOAT := "res://entities/units/pet/scapegoat/scapegoat.tscn"
 const GOAT_EFFECT := "res://items/all/03_paws_n_claws/scapegoat/scapegoat_effect_0.tres"
@@ -70,6 +71,12 @@ func run(together: Node):
 	goat.heal_particles.emitting = false
 	goat._rising()
 	msgs["risen"] = _snapshot(host)
+	goat.current_stats.health = goat.max_stats.health * 3 / 4
+	msgs["hurt"] = _snapshot(host)
+	var egg_type := -1
+	for key in host._types:
+		if key.begins_with(EGG):
+			egg_type = host._types[key]
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
 	host._end_battle()
 	RunData.dino_egg_destroyed = eggs_destroyed
@@ -106,17 +113,19 @@ func run(together: Node):
 		client._entities.get(goat_id) == cgoat and not cgoat.dead,
 		"a dead scapegoat stays mirrored as the same puppet"
 	)
+	yield(_await_animation(cgoat, "dead"), "completed")  # a loaded machine renders it later
 	var anim: String = cgoat._animation_player.assigned_animation
 	t._check(anim == "dead", "scapegoat puppet lies dead (%s)" % anim)
 	t._check(cgoat.life_bar.value < 1.0, "dead scapegoat's bar is empty (%s)" % _bar(cgoat))
-	yield(tree.create_timer(1.5), "timeout")  # pet.tscn's "death" takes 0.5 s, then it is pooled
+	yield(tree.create_timer(1.5), "timeout")  # pet.tscn's "death" pools it after 1 s
 	t._check(
-		not client._entities.has(egg_id) and (cegg.dead or not cegg.is_inside_tree()),
+		not client._entities.has(egg_id) and cegg.dead and not cegg.is_inside_tree(),
 		(
 			"destroyed dino egg goes away on the client (dead %s, in tree %s)"
 			% [cegg.dead, cegg.is_inside_tree()]
 		)
 	)
+	_test_egg_reuse(client, cegg, egg_type)
 
 	yield(_feed(client, msgs.rising), "completed")
 	t._check(cgoat.heal_particles.emitting, "reviving scapegoat shows the healing particles")
@@ -136,7 +145,37 @@ func run(together: Node):
 		client._entities.get(goat_id) == cgoat and goats.size() == 1 and goats[0] == cgoat,
 		"one scapegoat on the client after a revive, the same puppet (%d)" % goats.size()
 	)
+
+	ProgressData.settings.hp_bar_on_bosses = false
+	yield(_feed(client, msgs.hurt), "completed")
+	t._check(
+		not cgoat.life_bar.visible,
+		"with life bars on bosses off here, the scapegoat's bar hides (%s)" % _bar(cgoat)
+	)
+	ProgressData.settings.hp_bar_on_bosses = true
+
+	# An older host drops a dead goat from its snapshots: the puppet stays lying, as before.
+	client._despawn(cgoat)
+	t._check(
+		not cgoat.dead and cgoat.is_inside_tree(),
+		"a scapegoat that leaves the snapshots stays on the client (dead %s)" % cgoat.dead
+	)
 	_leave(client, host, bars_option)
+
+
+# The destroyed egg's puppet comes back from main's pool for a new egg: no bar until its first
+# hit, no health of the last one.
+func _test_egg_reuse(client: Node, pooled: Node, egg_type: int) -> void:
+	var node = client._spawn(egg_type)
+	t._check(node == pooled, "a new egg reuses the pooled puppet")
+	if node != pooled:
+		return
+	t._check(
+		not node.dead and not node.life_bar.visible and not node.has_meta(Pose.HEALTH_META),
+		"reused egg shows no bar and keeps no health (%s)" % _bar(node)
+	)
+	t._check(node.player_index == -1, "reused pet puppet drops die_visual's stand-in player")
+	client._despawn(node)
 
 
 func _leave(client: Node, host: Node, bars_option: bool) -> void:
@@ -161,6 +200,13 @@ func _feed(client: Node, msg: Array):
 	while frames < 3 or (client.interp_lag_msec > 0 and OS.get_ticks_msec() < until):
 		yield(t.get_tree(), "idle_frame")
 		frames += 1
+
+
+func _await_animation(pet: Node, animation: String):
+	var until := OS.get_ticks_msec() + RENDER_WAIT_MSEC
+	yield(t.get_tree(), "idle_frame")
+	while pet._animation_player.assigned_animation != animation and OS.get_ticks_msec() < until:
+		yield(t.get_tree(), "idle_frame")
 
 
 static func _scapegoats(main: Node) -> Array:

@@ -1068,14 +1068,18 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   the puppet's `die()` with `cleaning_up`, whose "death" animation pools it. Two pets differ:
   - `Scapegoat` dies into its "dead" animation and rises on the same node when players stand by it
     (`_rising`). Its record has `KIND_REVIVES`, so a dead goat stays in the snapshots (one net id,
-    one puppet that plays "dead", "rising" and "move" from the [animations](#flags-poses-and-animations));
-    one that is dead when it is first seen is sent too. Before, the client kept a frozen goat with a
-    full bar for each death and showed a second, walking one after the revive.
+    one puppet that plays "dead", "rising" and "move" from the [animations](#flags-poses-and-animations)).
+    Before, the client kept a frozen goat with a full bar for each death and showed a second,
+    walking one after the revive. (Records are the host's, not per client, so a client that joins
+    mid-wave gets the goat's existing record.)
   - `DinoEgg.die()` and `Scapegoat.die()` with `cleaning_up` only end their wave. A puppet still
     alive after `die()` gets `PuppetEntity.die_visual` (from `PuppetEntity.despawn`), the visual
     part of `Entity.die` ("death", which pools it). Before, a destroyed egg stayed on clients. A
     pet puppet has no `player_index` (-1), and the animation's `stop_burning` reads its speed stat,
-    so player 0 stands in.
+    so player 0 stands in until `PuppetEntity.revive` sets -1 again. A scapegoat is left out: it
+    only leaves the snapshots when it dies on an older host (no `KIND_REVIVES`), and there it stays
+    lying as before instead of going until its revive. `revive` also clears the last puppet's
+    health meta and hides a reused egg's bar until its first hit.
 - **Prepared puppets** (`sync/warm_pools.gd`). Instancing an enemy or an explosion makes the
   graphics driver wait for the GPU once in the frame it happens in. The cost comes with the first
   `CPUParticles2D` the frame instances (every unit has `unit_burning_particles.tscn`), and the

@@ -418,8 +418,7 @@ func _build_snapshot() -> Array:
 		var record = _records.get(key)
 		if record == null:
 			# Not in the last snapshot: a new logical entity (also a pooled node that came back).
-			# A dead scapegoat is sent too: a client that joins mid-wave sees it lie there.
-			if not node.is_inside_tree() or (node.get("dead") and not node is Scapegoat):
+			if not node.is_inside_tree() or node.get("dead"):
 				continue
 			record = _record(node, key)
 		elif record[Rec.KIND] & KIND_ENTITY and node.dead:

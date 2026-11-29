@@ -4,6 +4,7 @@ extends Reference
 
 
 const FLASH_TIMER := "FlashTimer"
+const HEALTH_META := "brotato_together_health"  # Pose.HEALTH_META (pose.gd preloads this file)
 # Type tag of a spawn marker -> the entity type that decides its colour and sprite.
 const BIRTH_CHARMED := "birth_charmed"
 const BIRTH_TAGS := {
@@ -35,6 +36,13 @@ static func revive(entity: Node) -> void:
 	entity.dead = false
 	entity._pending_die = false
 	entity.sleeping = false
+	# The last puppet's life bar: the next health pose sets it again (the egg's from its first hit).
+	if entity.has_meta(HEALTH_META):
+		entity.remove_meta(HEALTH_META)
+	if entity is DinoEgg:
+		entity.life_bar.hide()
+	if entity is Pet:
+		entity.player_index = -1  # die_visual's stand-in; an Ammosaurus gets its owner again
 
 
 # An entity that left the snapshots dies with cleaning_up, whose "death" animation pools it.
@@ -43,7 +51,10 @@ static func despawn(entity: Node) -> void:
 	args.cleaning_up = true
 	args.enemy_killed_by_player = false
 	entity.die(args)
-	if not entity.dead:  # pets whose die(cleaning_up) only ends their wave
+	# Pets whose die(cleaning_up) only ends their wave. A scapegoat leaves the snapshots only when
+	# it dies on an older host (one without KIND_REVIVES): it stays lying there, as it did before,
+	# rather than going until its revive.
+	if not entity.dead and not entity is Scapegoat:
 		die_visual(entity)
 
 
