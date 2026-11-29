@@ -13,8 +13,9 @@ const PuppetEntity := preload(
 const SnapshotTests := preload("res://mods-unpacked/einfluffles-TogetherTests/snapshot_tests.gd")
 const SCENE := "res://entities/units/pet/ammosaurus/ammosaurus.tscn"
 const EFFECT := "res://items/all/04_primal_dread/ammosaurus/ammosaurus_effect_0.tres"
-const AIM := 1.0  # host weapon rotation
+const AIM := 2.5  # host weapon rotation: facing left, so the sprite is flipped
 const RECOIL := Vector2(-6.0, 2.0)  # host weapon sprite offset, as an attack's tween moves it
+const SPRITE_TURN := 0.3  # host weapon sprite rotation
 const SNAPSHOTS := 12
 
 var t: Node
@@ -58,6 +59,7 @@ func run(together: Node):
 	weapons[0].set_physics_process(false)  # aimed by hand below
 	weapons[0].rotation = AIM
 	weapons[0].sprite.position = RECOIL
+	weapons[0].sprite.rotation = SPRITE_TURN
 	var recorded := []
 	for _i in SNAPSHOTS:
 		yield(tree.create_timer(1.0 / 30.0), "timeout")
@@ -93,10 +95,19 @@ func run(together: Node):
 	var index := Snapshot.index_of(last, ids[0])
 	var pose: PoolRealArray = last.poses.get(index, PoolRealArray())
 	t._check(
-		pose.size() == 4 and t._angle_diff(pose[0], AIM) < 0.001 and pose[1] == RECOIL.x,
-		"host sends the pet weapon's aim and sprite offset %s" % [pose]
+		(
+			pose.size() == 4
+			and t._angle_diff(pose[0], AIM) < 0.001
+			and pose[1] == RECOIL.x
+			and pose[2] == RECOIL.y
+			and t._angle_diff(pose[3], SPRITE_TURN) < 0.001
+		),
+		"host sends the pet weapon's aim, sprite offset and sprite rotation %s" % [pose]
 	)
+	t._check(host_weapons[0].flip_v, "host weapon aimed left has its sprite flipped")
 
+	var highlighting: bool = ProgressData.settings.pet_highlighting
+	ProgressData.settings.pet_highlighting = true  # Pet._ready draws the outline
 	client._on_battle_start(start)
 	yield(client, "battle_entered")
 	var replay_start := OS.get_ticks_msec()
@@ -115,14 +126,23 @@ func run(together: Node):
 		var weapon = puppets[0]._weapon
 		if is_instance_valid(weapon):
 			t._check(
-				t._angle_diff(weapon.rotation, AIM) < 0.01 and weapon.sprite.position == RECOIL,
 				(
-					"puppet weapon aimed like the host's (%.2f, %s)"
-					% [weapon.rotation, weapon.sprite.position]
+					t._angle_diff(weapon.rotation, AIM) < 0.01
+					and weapon.sprite.position == RECOIL
+					and t._angle_diff(weapon.sprite.rotation, SPRITE_TURN) < 0.01
+				),
+				(
+					"puppet weapon aimed like the host's (%.2f, %s, %.2f)"
+					% [weapon.rotation, weapon.sprite.position, weapon.sprite.rotation]
 				)
 			)
 			t._check(weapon.sprite.flip_v == host_weapons[0].flip_v, "weapon sprite flip mirrored")
 		_test_reuse(puppets[0])
+		yield(
+			_test_pool(client, puppets[1], _type_idx(start.types, keys[0]), host_weapons[0]),
+			"completed"
+		)
+	ProgressData.settings.pet_highlighting = highlighting
 	client.set_process(true)
 	client._leave_battle()
 	Puppet.set_active(false)
@@ -158,6 +178,52 @@ func _check_puppet(pet: Node, host_weapon: Dictionary, player_index: int) -> voi
 		not weapon.is_physics_processing() and not weapon._range.monitoring,
 		"%s weapon is a puppet too (no aiming, no targets)" % label
 	)
+	_check_highlight(pet, player_index, label)
+
+
+# Pet._ready outlined the puppet in player -1's colour; the owner's replaces it, and the option
+# takes it off again.
+func _check_highlight(pet: Node, player_index: int, label: String) -> void:
+	var own := _highlight(player_index)
+	var stale := _highlight(-1)
+	t._check(
+		pet.has_outline(own) and not pet.has_outline(stale),
+		"%s outlined in its owner's colour %s" % [label, pet._outline_colors]
+	)
+	ProgressData.settings.pet_highlighting = false
+	pet.update_highlight()
+	t._check(
+		not pet.has_outline(own) and not pet.has_outline(stale),
+		"%s outline goes with pet highlighting off %s" % [label, pet._outline_colors]
+	)
+	ProgressData.settings.pet_highlighting = true
+	pet.update_highlight()
+
+
+static func _highlight(player_index: int) -> Color:
+	var color: Color = CoopService.get_player_color(player_index)
+	color.a = 0.5
+	return color
+
+
+# The real pool path: pet 1's puppet returns to main's pool at the end of its death animation
+# (Entity.free_entity, which clears its outlines) and is spawned again for pet 0's type.
+func _test_pool(client: Node, pet: Node, type_idx: int, host_weapon: Dictionary) -> void:
+	pet.free_entity()
+	var node = client._spawn(type_idx)
+	yield(t.get_tree(), "idle_frame")  # puppetize turns the areas off deferred
+	t._check(node == pet, "pooled puppet reused for the other pet's type")
+	if node != pet:
+		return
+	_check_puppet(node, host_weapon, 0)
+	t._check(node._weapon_holder.get_child_count() == 1, "pooled puppet holds one weapon")
+
+
+static func _type_idx(types: Dictionary, key: String) -> int:
+	for idx in types:
+		if types[idx] == key:
+			return idx
+	return -1
 
 
 # A pooled puppet keeps the weapon it already holds; another type's spec replaces it.
@@ -185,9 +251,14 @@ func _test_reuse(pet: Node) -> void:
 		"unknown weapon: the default one, cursed as told"
 	)
 	t._check(pet._weapon_holder.get_child_count() == 1, "the holder has one weapon")
-	for data in ["petweapon:7:0:0:weapon_smg", null, "cursed"]:
+	var absent := "petweapon:%d:0:0:%s" % [RunData.get_player_count(), smg_id]
+	for data in ["petweapon:7:0:0:weapon_smg", absent, null, "cursed"]:
 		_start(pet, data)
-		t._check(pet._weapon == weapon, "data that is no valid tag changes nothing: %s" % [data])
+		t._check(
+			not is_instance_valid(pet._weapon) and pet._weapon_holder.get_child_count() == 0,
+			"data that is no valid tag leaves the pet without a weapon: %s" % [data]
+		)
+		_start(pet, "petweapon:0:1:0:%s" % smg_id)
 
 
 # What BattleClient._spawn does with a pooled puppet and its type's data.

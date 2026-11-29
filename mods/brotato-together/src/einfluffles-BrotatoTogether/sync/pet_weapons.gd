@@ -57,14 +57,20 @@ static func _is_id(text: String) -> bool:
 
 # Client, for every new puppet with its type's data (the tag), before the puppet is puppetized
 # (that also stops the new weapon's physics). A pooled puppet that holds this weapon already
-# keeps it. Other data or a malformed tag changes nothing (a new puppet then has no weapon).
+# keeps it. Other data, a malformed tag or an owner this run doesn't have leaves the pet without
+# a weapon (WeaponService would read past RunData's players), also a pooled one that held one.
 static func start(pet: Node, tag) -> void:
-	if not pet is Ammosaurus or not tag is String or not is_tag(tag):
+	if not pet is Ammosaurus:
 		return
-	if pet.has_meta(META) and pet.get_meta(META) == tag and is_instance_valid(pet._weapon):
-		return
-	var spec = parse_tag(tag)
-	if spec == null:
+	var spec = parse_tag(tag) if tag is String else null
+	if spec != null and spec.player >= RunData.get_player_count():
+		spec = null
+	if spec != null:
+		# Weapon._ready takes player_index from its grandparent: -1 would read the last player's
+		# stats.
+		_set_owner(pet, spec.player)
+	var held: String = pet.get_meta(META) if pet.has_meta(META) else ""
+	if spec != null and held == tag and is_instance_valid(pet._weapon):
 		return
 	if is_instance_valid(pet._weapon):
 		var old: Node = pet._weapon
@@ -73,8 +79,8 @@ static func start(pet: Node, tag) -> void:
 		old.queue_free()
 	pet._weapon = null
 	pet.set_meta(META, "")
-	# Weapon._ready takes player_index from its grandparent: -1 would read the last player's stats.
-	pet.player_index = spec.player
+	if spec == null:
+		return
 	var data = find_weapon(spec.weapon_id, spec.tier)
 	if data == null:
 		data = pet.default_weapon_data
@@ -85,6 +91,22 @@ static func start(pet: Node, tag) -> void:
 		data.is_cursed = true
 	pet._equip(data)
 	pet.set_meta(META, spec.tag)
+
+
+# Pet._ready drew the highlight in the colour of the puppet's player_index (-1: the last slot's);
+# Pet.update_highlight only removes the owner's, so the option could no longer turn it off. A
+# pooled pet comes back without outlines (Entity.free_entity) and gets the owner's again.
+static func _set_owner(pet: Node, player: int) -> void:
+	var drawn: Color = (
+		CoopService.get_player_color(pet.player_index)
+		if RunData.is_coop_run
+		else Utils.HIGHLIGHT_COLOR
+	)
+	drawn.a = 0.5
+	if pet.player_index != player and pet.has_outline(drawn):
+		pet.remove_outline(drawn)
+	pet.player_index = player
+	pet.update_highlight()
 
 
 static func find_weapon(weapon_id: String, tier: int):

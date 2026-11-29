@@ -1290,8 +1290,12 @@ after `spawn_entity` equipped it. The client sets the puppet's `player_index` (`
 reads it from its grandparent), looks the weapon up in `ItemService.weapons` by id and tier (the
 scene's `default_weapon_data` when it has no such weapon), marks a copy cursed and equips it with
 the pet's own `_equip`, before the puppet is puppetized, which stops the weapon's physics and
-areas. A pooled puppet that already holds the same tag keeps its weapon. Pets are spawned at each
-wave's start, so a new best weapon from the shop comes with the next wave's type key;
+areas. Setting the owner also moves the pet's highlight outline from the colour `Pet._ready` drew
+(player -1) to the owner's, so the "pet highlighting" option turns it off again. An owner the run
+doesn't have, a malformed tag or untagged data leaves the puppet without a weapon (a pooled one
+drops the weapon it held). A pooled puppet that already holds the same tag keeps its weapon. Pets
+are spawned at each wave's start, so a new best weapon from the shop comes with the next wave's
+type key;
 `reload_data` during a wave only refreshes stats. The `WeaponHolder` follows the arm and the
 weapon flips its sprite in idle processing, which puppets keep. The shots and their sounds are the
 host's projectiles. Older builds read the tag as no data and show the bare pet, so it needs no
@@ -3272,7 +3276,9 @@ As of 2026-11-26, protocol 35.
 - A one-shot event other than a damage or heal number is lost with its snapshot (for example one
   whip lash).
 - The lash animation of a whip or flail the Ammosaurus holds (`EVENT_WEAPON_ANIM` covers player
-  weapons only); its aim and the sprite's thrust are mirrored.
+  weapons only); its aim and the sprite's thrust are mirrored. Nor its weapon's texture swaps: a
+  thrown weapon stays in its hand on clients (`throwned_projectile_texture`), and so do
+  `custom_on_cooldown_sprite` and the carbon bow's next arrow.
 
 **Shop and level-up panels**
 

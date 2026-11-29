@@ -403,7 +403,8 @@ static func _show_texture(entity: Node, textures: Array, index: int) -> void:
 
 
 # Snapshot.apply_weapons for one value of the pet's weapon. Without a weapon (a malformed type
-# key, a client without the weapon's DLC) there is nothing to aim.
+# key, an owner this run doesn't have) there is nothing to aim. A client that doesn't know the
+# weapon aims the pet's default one (PetWeapons.start).
 static func _show_weapon(weapon, k: int, from: float, to: float, t: float) -> void:
 	if not is_instance_valid(weapon) or weapon.sprite == null:
 		return
