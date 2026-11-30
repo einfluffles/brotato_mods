@@ -3,8 +3,9 @@ extends Reference
 # launchers, played by the real game on the host and replayed on a client in real time, twice: the
 # second battle starts with the puppets the first one needed (sync/warm_pools.gd). Prints
 # what the client's mirror spends its frames on, the whole frames around it, and what each freshly
-# instanced puppet costs. Headless there is no rendering or audio, and the times are always this
-# machine's, so compare them with each other.
+# instanced puppet costs. Before that, the battle scene's entry with and without the session's
+# hold of main.tscn (sync/scene_keep.gd), which the battles then run with. Headless there is no
+# rendering or audio, and the times are always this machine's, so compare them with each other.
 
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
@@ -38,6 +39,8 @@ const TOP_FRESH_PER_FRAME := 3
 const TOP_SCENES := 10
 
 var _t: Node
+var _marks := []
+var _loaded: PackedScene = null
 
 
 func _init(test_mod: Node) -> void:
@@ -45,15 +48,25 @@ func _init(test_mod: Node) -> void:
 
 
 func run(together: Node):
+	var keep: Node = together.get_node("SceneKeep")
+	yield(_test_scene_keep(keep, together.transport), "completed")
+	keep._on_lobby_ready(1, true)  # the battles below as in a session
 	var items := _build()
 	var tree: SceneTree = _t.get_tree()
 	var host: Node = together.battle_host
 	var client: Node = together.battle_client
 	var report: Node = together.client_report
 	host.set_process(false)  # driven by hand: no Steam session, so it would end the battle
-	tree.change_scene("res://main.tscn")
-	yield(tree, "idle_frame")
-	yield(tree, "idle_frame")
+	var ids := []
+	for _wave in 2:
+		tree.change_scene(keep.BATTLE_SCENE)
+		yield(tree, "idle_frame")
+		yield(tree, "idle_frame")
+		ids.append(tree.current_scene.get_instance_id())
+	_t._check(
+		tree.current_scene.filename == keep.BATTLE_SCENE and ids[0] != ids[1],
+		"scene keep: with the hold, each change_scene still enters a new main.tscn"
+	)
 	host._start_battle(tree.current_scene)
 	# As a client gets it: the preregistered types, the others with TYPE_DEFs once it is in.
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
@@ -96,6 +109,7 @@ func run(together: Node):
 	Puppet.set_active(false)
 	host.set_process(true)
 	RunData.invulnerable = false
+	keep._on_lobby_left()
 	_t._check(most > 0, "the late wave is recorded")
 	_t._check(structures, "the first battle instances the build's structures")
 	_t._check(
@@ -105,6 +119,160 @@ func run(together: Node):
 			% [enemies, fresh_counts]
 		)
 	)
+
+
+# The hold of main.tscn: taken in a lobby, released with it; main.tscn's entry timed without and
+# with it. Every step starts on an empty scene, so no instance of main keeps its resources loaded.
+# A coroutine's temporaries can outlive it, so only functions that do not yield touch the scene.
+func _test_scene_keep(keep: Node, transport: Node):
+	_t._check(
+		(
+			transport.is_connected("lobby_ready", keep, "_on_lobby_ready")
+			and transport.is_connected("lobby_left", keep, "_on_lobby_left")
+		),
+		"scene keep: follows the lobby"
+	)
+	keep._on_lobby_left()
+	yield(_leave_battle_scene(), "completed")
+	var was_cached := ResourceLoader.has_cached(keep.BATTLE_SCENE)
+	var cold: Dictionary = yield(_timed_entry(keep), "completed")
+	_print_entry("not held", cold)
+	yield(_test_hold(keep, cold), "completed")
+	keep._on_lobby_left()
+	_t._check(
+		keep.held == null and (was_cached or not ResourceLoader.has_cached(keep.BATTLE_SCENE)),
+		"scene keep: leaving the lobby lets main.tscn go"
+	)
+	var after: Dictionary = yield(_timed_entry(keep), "completed")
+	_t._check(
+		after.uncached == cold.uncached and not after.same,
+		"scene keep: after the lobby, main.tscn loads as without one (%d)" % after.uncached
+	)
+
+
+# Takes the hold as lobby_ready does, timed with what it costs and keeps, and leaves it taken.
+func _test_hold(keep: Node, cold: Dictionary):
+	var resources := Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT)
+	var memory := Performance.get_monitor(Performance.MEMORY_STATIC)
+	_marks.clear()
+	call_deferred("_mark")
+	var started := OS.get_ticks_usec()
+	keep._on_lobby_ready(1, false)
+	var hold_usec := OS.get_ticks_usec() - started
+	call_deferred("_mark")
+	yield(_t.get_tree(), "idle_frame")
+	yield(_t.get_tree(), "idle_frame")
+	print(
+		(
+			"  info: scene keep: taking the hold (lobby join) %.1f ms, its deferred work %.1f ms;"
+			+ " it keeps %d resources, %.1f MB static memory (headless: no textures)"
+		)
+		% [
+			hold_usec / 1000.0, (_marks[1] - _marks[0]) / 1000.0,
+			Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT) - resources,
+			(Performance.get_monitor(Performance.MEMORY_STATIC) - memory) / 1048576.0
+		]
+	)
+	_t._check(_held_id(keep) != 0, "scene keep: a lobby holds main.tscn")
+	var held: Dictionary = yield(_timed_entry(keep), "completed")
+	_print_entry("held", held)
+	_t._check(
+		held.uncached == 0 and held.same,
+		(
+			"scene keep: held, load() returns the held scene and no dependency of it is loaded again"
+			+ " (%d of %d were without the hold)"
+		)
+		% [cold.uncached, cold.deps]
+	)
+	var first := _held_id(keep)
+	keep._on_lobby_ready(2, false)
+	_t._check(_held_id(keep) == first, "scene keep: a second lobby_ready keeps the one hold")
+
+
+# main.tscn's dependencies not in the cache, then load() and instance() timed, and the deferred
+# work load() queued (NoiseTextures generate their first image there).
+func _timed_entry(keep: Node):
+	var tree: SceneTree = _t.get_tree()
+	var seen := {}
+	var uncached := _uncached(keep.BATTLE_SCENE, seen)
+	_marks.clear()
+	call_deferred("_mark")
+	var load_usec := _load(keep.BATTLE_SCENE)
+	call_deferred("_mark")
+	yield(tree, "idle_frame")
+	yield(tree, "idle_frame")
+	var instance_usec := _instance()
+	var same := _loaded_id() == _held_id(keep)
+	_loaded = null
+	return {
+		"deps": seen.size(),
+		"uncached": uncached,
+		"load": load_usec,
+		"deferred": _marks[1] - _marks[0],
+		"instance": instance_usec,
+		"same": same,
+	}
+
+
+func _load(path: String) -> int:
+	var started := OS.get_ticks_usec()
+	_loaded = load(path)
+	return OS.get_ticks_usec() - started
+
+
+func _instance() -> int:
+	var started := OS.get_ticks_usec()
+	var node := _loaded.instance()
+	var usec := OS.get_ticks_usec() - started
+	node.free()
+	return usec
+
+
+func _loaded_id() -> int:
+	return _loaded.get_instance_id()
+
+
+func _held_id(keep: Node) -> int:
+	return keep.held.get_instance_id() if keep.held != null else 0
+
+
+func _uncached(path: String, seen: Dictionary) -> int:
+	var count := 0
+	for dep in ResourceLoader.get_dependencies(path):
+		if seen.has(dep):
+			continue
+		seen[dep] = true
+		if not ResourceLoader.has_cached(dep):
+			count += 1
+		count += _uncached(dep, seen)
+	return count
+
+
+func _print_entry(label: String, entry: Dictionary) -> void:
+	print(
+		(
+			"  info: scene keep, %s: %d of %d dependencies not cached; load() %.1f ms, its"
+			+ " deferred work %.1f ms, instance() %.1f ms"
+		)
+		% [
+			label, entry.uncached, entry.deps, entry.load / 1000.0, entry.deferred / 1000.0,
+			entry.instance / 1000.0
+		]
+	)
+
+
+func _leave_battle_scene():
+	var empty := PackedScene.new()
+	var root := Node.new()
+	empty.pack(root)
+	root.free()
+	_t.get_tree().change_scene_to(empty)
+	yield(_t.get_tree(), "idle_frame")
+	yield(_t.get_tree(), "idle_frame")
+
+
+func _mark() -> void:
+	_marks.append(OS.get_ticks_usec())
 
 
 # One battle of the recording on the client; returns its fresh puppets ([file, usec] each).
