@@ -422,6 +422,12 @@ real game window instead (`powershell -ExecutionPolicy Bypass -File ...` if scri
 - The game runs from a copy of `reference/` there, refreshed when `reference/project.godot`
   changes. The copy's `project.godot` gets its own user folder, `%APPDATA%\BrotatoModTests`: the
   game's own one holds the real saves and logs.
+- `-Engine game` runs the game's own engine instead: `BrotatoLocal.exe` as
+  [Play locally](#play-locally) copies it to `%LOCALAPPDATA%\brotato-modtools\play\engine` (run
+  `tools\play-local.ps1` once first), or the exe given with `-Godot`. Its game copy,
+  `reference-local` next to the other one, lacks the line `_custom_features="steam"` as
+  `play-local.ps1`'s does: with it the game's engine would start through Steam. Use it for numbers
+  of the release build the players run (`-Suites late_load` for the entity load harness).
 - `-Mod mods\<folder>` picks the mod (default brotato-together). Without `-Suites`, every line of
   its test mod's `shards.txt` runs in its own game process, one after the other, with the mods its
   `+<mod folder>` names (`tools\check-window.ps1 -Mod mods\brotato-trade` runs brotato:trade's

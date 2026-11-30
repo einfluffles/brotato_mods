@@ -9,7 +9,10 @@
 # downloaded once, or -Godot <exe>.
 #
 # Usage: tools\check-window.ps1 [-Mod mods\<folder>] [-Suites <suite>[,<suite>...]]
-#            [-With mods\<folder>[,...]] [-Godot <exe>] [-All]
+#            [-With mods\<folder>[,...]] [-Engine godot|game] [-Godot <exe>] [-All]
+#   -Engine  godot (default): stock Godot on a copy with the feature "steam", as tools/check.sh;
+#            game: the game's engine (tools\play-local.ps1's play\engine\BrotatoLocal.exe, or
+#            -Godot) on a copy without that feature (reference-local), as play-local.ps1 makes one
 #   -Suites  run these in one process; without it every line of the test mod's shards.txt runs in
 #            its own process, one after the other, with its "+<mod folder>" mods
 #   -With    with -Suites: also load these mods' src/
@@ -18,6 +21,7 @@ param(
     [string]$Suites = "",
     [string]$Mod = "mods\brotato-together",
     [string[]]$With = @(),
+    [ValidateSet("godot", "game")][string]$Engine = "godot",
     [string]$Godot = "",
     [string]$GodotVersion = "3.6.2",
     [int]$TimeoutSec = 600,
@@ -26,7 +30,7 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Cache = Join-Path $env:LOCALAPPDATA "brotato-modtools"
-$Game = Join-Path $Cache "reference"
+$Game = Join-Path $Cache $(if ($Engine -eq "game") { "reference-local" } else { "reference" })
 $UserDir = "BrotatoModTests"
 # Engine errors of every run that are not the mods': no Steam here, the logs deleted on purpose
 # (Invoke-Run), the engine's own reports at exit. Then errors the tests cause on purpose.
@@ -54,7 +58,12 @@ if (-not (Test-Path (Join-Path $ModDir "tests"))) {
     Write-Error "$Mod has no tests/"
 }
 
-if ($Godot -eq "") {
+if ($Godot -eq "" -and $Engine -eq "game") {
+    $Godot = Join-Path $Cache "play\engine\BrotatoLocal.exe"
+    if (-not (Test-Path $Godot)) {
+        Write-Error "no $($Godot): run tools\play-local.ps1 once (it copies it) or pass -Godot"
+    }
+} elseif ($Godot -eq "") {
     $GodotDir = Join-Path $Cache "godot-$GodotVersion"
     $Godot = Join-Path $GodotDir "Godot_v$GodotVersion-stable_win64.exe"
     if (-not (Test-Path $Godot)) {
@@ -82,8 +91,14 @@ if ($current -ne $stamp) {
     $project = Join-Path $Game "project.godot"
     $lines = Get-Content $project
     $patched = @()
+    $stripped = $false
     foreach ($line in $lines) {
         if ($line -match '^config/custom_user_dir_name=') { continue }
+        # With that feature the game's engine restarts through Steam: the local build has none.
+        if ($Engine -eq "game" -and $line -eq '_custom_features="steam"') {
+            $stripped = $true
+            continue
+        }
         $patched += $line
         if ($line -eq 'config/use_custom_user_dir=true') {
             $patched += "config/custom_user_dir_name=`"$UserDir`""
@@ -91,6 +106,9 @@ if ($current -ne $stamp) {
     }
     if (-not ($patched -contains "config/custom_user_dir_name=`"$UserDir`"")) {
         Write-Error "project.godot has no config/use_custom_user_dir=true: the own user folder is not set"
+    }
+    if ($Engine -eq "game" -and -not $stripped) {
+        Write-Error "project.godot has no line _custom_features=`"steam`": no local build"
     }
     [IO.File]::WriteAllLines($project, $patched)
     Set-Content -Path $stampFile -Value $stamp -Encoding ascii
