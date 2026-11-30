@@ -2671,7 +2671,8 @@ on its way, and the cursor rests on Go, mouse hover leaves the cursor there
 
 ### Level-up and crate panels
 
-`sync/upgrades_sync.gd`, `sync/upgrades_gear.gd`, `sync/upgrade_options.gd`. Each
+`sync/upgrades_sync.gd`, `sync/upgrades_gear.gd`, `sync/gear_prebuild.gd`,
+`sync/upgrade_options.gd`. Each
 `CoopUpgradesUIPlayerContainer` is a `Carousel` with pages (upgrades, gear, stats) and a
 per-player item popup toggle.
 
@@ -2700,7 +2701,10 @@ shown until its scene goes.
   checks Baby as a client, next to a spectator and as the host, and the scaled options.
 
 - The own panel needs `Utils.set_process_input_where_defined(ui, true)`, which
-  `main._on_EndWaveTimer_timeout` does on the host and which never runs on a puppet.
+  `main._on_EndWaveTimer_timeout` does on the host and which never runs on a puppet. It walks the
+  whole panels (5 to 7 ms), so `UpgradesGear.enable_input` turns on the nodes the prebuild below
+  collected during the wave and walks only when it has none. A node added later (`LocalPanel`) has
+  its `_input` on already: Node turns it on when the node is ready.
 - **Per-player rebuild** (`UpgradesGear.changed_players`). A new run state rebuilds only the players
   whose parts changed: stats, gold label and crate weapons list when `p<p>` or `g<p>` moved, the
   gear page's items only when `g<p>` moved, its weapons (new objects of the same weapons) when
@@ -2713,6 +2717,33 @@ shown until its scene goes.
   reversed, the character and builder turret first, `order_of_addition`), then
   `need_to_sort_inventory` lets the game's sorter order them as it would after a rebuild. An empty
   inventory (new panels) or a locked item takes the game's way.
+- **Gear built during the wave** (`sync/gear_prebuild.gd`, P1 and P3 of the
+  [next-wave plan](proposals/next-wave-plan.md)). Every wave has a new `main.tscn` with empty
+  panels, so the first level-up state used to instance every player's gear at once (29 to 112 ms
+  of panels on a client late in a run, [I1](proposals/wave-start-and-panels.md)). On
+  `battle_entered` a client adds `GearPrebuild` to the panels: one second into the wave it walks
+  them once for the nodes that define `_input`, then builds each player's weapons and items rows
+  from its run, 1.5 ms per frame (at least one element), as `set_elements` builds them, each
+  element added where the game's sort puts it (`UpgradesGear.sorted_order`). It stops when the
+  panels show; the state then builds the rest. A row that is not empty or holds a locked item is
+  left alone.
+  - **Fast path** (`UpgradesGear._in_place`). When a row shows the run's entries (same order of
+    addition, what each shows, name, count) in the order the sort leaves them,
+    `sync_inventory` only points each element at the new object and sets its marks. The order is
+    checked by running the row's sorter on the same order of the same items: by tier (the level-up
+    and shop rows), by name, or by time of addition. Any other sorter (one that reads kills or
+    other run data) or listener takes the full way, which sorts.
+  - **Log lines.** "Own level-up panel runs here" and InputSync's two lines about the local device
+    are written at the start of the next frame (`InputSync.info_later`): each Mod Loader line
+    opens the log file, 2 to 3 ms on Windows.
+  - `gear_rebuild_tests.gd` (suite `battle_loopback`) checks, for both players' panels, that the
+    first state after a prebuild shows what the same state shows on empty rows (each element's
+    run object, what it shows, count, marks, position, neighbours, the rows' order of addition),
+    with the gear unchanged, changed after the prebuild, changed while it ran, and panels shown
+    before it was done; that unchanged rows take the fast path and keep every element; and that
+    the own panel's start turns on every `_input`. Measured headless with 246 elements: the
+    first state's panels 12 to 18 ms instead of 65 to 108 ms, the input walk 6 to 15 ms against
+    0, the prebuild 31 to 53 frames of at most 2 to 3 ms.
 
 **Guard.** On every container the four decision signals lose `UpgradesUI`'s handlers
 (`choose_button_pressed`, `item_take / discard / ban_button_pressed`), the reroll button loses

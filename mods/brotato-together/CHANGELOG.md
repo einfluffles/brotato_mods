@@ -19,6 +19,8 @@ upload; three of them are marked where the upload may have differed.
 - Online co-op: the freeze when a wave starts on a client no longer includes preparing the
   wave's enemies and effects (up to about 0.2 s late in a run). They are now prepared during the
   wave's first frames.
+- Online co-op: on a client, the level-up panels at the end of a wave open without the stutter
+  that grew with the run. The gear pages are now prepared during the wave.
 
 ## 2026-11-29 19:32 UTC
 
