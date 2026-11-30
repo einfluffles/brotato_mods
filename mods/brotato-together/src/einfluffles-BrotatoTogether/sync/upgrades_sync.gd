@@ -26,6 +26,7 @@ const StateStream := preload(
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
+const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const UpgradesGear := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/upgrades_gear.gd"
 )
@@ -936,6 +937,8 @@ static func _show_upgrades(container, p: int, ids: Array, level: int, price: int
 
 # Crate items can be cursed/modified copies: rebuild from the base element + serialized changes.
 static func _show_item(container, json: String, id: String) -> void:
+	if not JsonDepth.within(json):
+		return
 	var parsed := JSON.parse(json)
 	if parsed.error != OK or typeof(parsed.result) != TYPE_DICTIONARY:
 		return

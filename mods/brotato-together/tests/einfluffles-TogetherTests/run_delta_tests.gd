@@ -12,6 +12,7 @@ const StateStream := preload(
 )
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
+const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
@@ -21,6 +22,9 @@ const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
+const UpgradesSync := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/upgrades_sync.gd"
+)
 const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_oracle.gd")
 const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const ReplayReport := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_report.gd")
@@ -125,12 +129,12 @@ func run(_together: Node):
 	yield(_blank_scene(), "completed")
 
 
-# JSON.parse has no depth limit: a received text nested deeper than MAX_TEXT_DEPTH is refused
+# JSON.parse has no depth limit: a received text nested deeper than JsonDepth.MAX_DEPTH is refused
 # before it is parsed (a few hundred thousand levels overflow the stack).
 func _test_depth() -> void:
-	var limit: int = RunPipeline.MAX_TEXT_DEPTH
+	var limit: int = JsonDepth.MAX_DEPTH
 	var part := RunPipeline.encode("g0", RunStateCodec.serialize().players_data[0])
-	var inside := "[%s]" % JSON.print(RunPipeline.repeated("[", limit + 10) + "{")
+	var inside := "[%s]" % JSON.print(JsonDepth.repeated("[", limit + 10) + "{")
 	var cases := [
 		["[]", true, "an empty array"],
 		[part, true, "a player's part"],
@@ -146,7 +150,7 @@ func _test_depth() -> void:
 	]
 	var wrong := []
 	for case in cases:
-		if RunPipeline.within_depth(case[0]) != case[1]:
+		if JsonDepth.within(case[0]) != case[1]:
 			wrong.append(case[2])
 	t._check(wrong.empty(), "depth guard: as JSON nests, strings left out (%s)" % [wrong])
 	var deep := _nest(200000)
@@ -165,10 +169,17 @@ func _test_depth() -> void:
 		store.raws(run.ids).c == null and store.unreadable == 1 and store.has_unreadable(run.ids),
 		"depth guard: a whole part nested too deep is unreadable, nothing parsed"
 	)
+	var readable: bool = not RunStateCodec.parse(RunStateCodec.pack(part)).empty()
+	t._check(
+		RunStateCodec.parse(packed).empty() and readable,
+		"depth guard: the menus' run state too (RunStateCodec.parse)"
+	)
+	UpgradesSync._show_item(null, deep, "item_bt_none")  # JSON.parse here would end the game
+	t._check(true, "depth guard: a crate item's text too (UpgradesSync._show_item)")
 
 
 static func _nest(levels: int) -> String:
-	return RunPipeline.repeated("[", levels) + RunPipeline.repeated("]", levels)
+	return JsonDepth.repeated("[", levels) + JsonDepth.repeated("]", levels)
 
 
 # levels nested arrays, each with an empty array before the next: no long run of "[".
@@ -737,8 +748,10 @@ static func _sets(node) -> Array:
 
 
 # The fixture with a late run's gear (LATE_ITEMS items per player, every other one cursed): the
-# three sequences' numbers (printed only; the acceptance numbers come from real saves).
+# three sequences' numbers (printed only; the acceptance numbers come from real saves). Seeded as
+# the replay seeds them, so that two builds capture the same states.
 func _late_numbers():
+	seed(1)
 	var curse = ItemService.get_dlc_data_by_id(RunFixture.CURSE_DLC)
 	for p in 2:
 		for i in LATE_ITEMS:
@@ -747,6 +760,28 @@ func _late_numbers():
 				item = curse.curse_item(item, 0, true, RunFixture.CURSE_MODIFIER)
 			RunData.add_item(item, p)
 	RunData.current_wave = 40
+	var parts := RunPipeline.split(RunStateCodec.serialize())
+	var deepest := 0
+	for key in parts:
+		var text := RunPipeline.encode(key, parts[key])
+		var levels := JsonDepth.STEP
+		while not JsonDepth.within(text, levels):
+			levels += JsonDepth.STEP
+		deepest = int(max(deepest, levels))
+	var gear := RunPipeline.encode("g0", RunPipeline.compact("g0", parts.g0, RunGearIds.new()))
+	var started := OS.get_ticks_usec()
+	for _i in 5:
+		JsonDepth.within(gear)
+	var guard := (OS.get_ticks_usec() - started) / 5
+	started = OS.get_ticks_usec()
+	for _i in 5:
+		JSON.parse(gear)
+	print(
+		(
+			"  info: late parts nest at most %d levels; g0 as sent (%d KB): guard %d usec, parse %d"
+			% [deepest, gear.length() / 1024, guard, (OS.get_ticks_usec() - started) / 5]
+		)
+	)
 	var sequences = Sequences.new(t.get_tree())
 	var saves := []
 	for wave in WAVES:
@@ -754,11 +789,14 @@ func _late_numbers():
 		RunData.add_gold(20, 0)
 		RunData.add_item(ItemService.items[wave * 3], 1)
 		saves.append({"label": "wave %d" % RunData.current_wave, "run": _parsed_run()})
+	seed(1)
 	var captured := [sequences.capture_saves(saves)]
+	seed(1)
 	var shop = sequences.capture_shop()
 	if shop is GDScriptFunctionState:
 		shop = yield(shop, "completed")
 	captured.append(shop)
+	seed(1)
 	captured.append(sequences.capture_levelup())
 	for seq in captured:
 		var result := {"name": "late " + seq.name, "rows": Replay.measure(seq, 1)}

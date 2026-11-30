@@ -391,7 +391,10 @@ folder) has per state the parts sent, bytes, the game's serialize, host ms and c
 parse, deserialize), and whether the client's run state is exact under the oracle
 (`run_oracle.gd`, also used by the tests) and the parts it holds join to the host's state. Times
 are the median of `-n` replays (default 3); the game's random numbers are seeded before each
-capture, so two runs capture the same states.
+capture, so two runs capture the same states. Since protocol 37 a part sent as a patch is marked
+with a `*`, and "asked again" counts the parts the client asked for whole (`RUN_NEED`; the replay
+sends them in the same row): a clean replay has none. The client is new for every sequence, so
+its parse includes the base checks of every item id it sees for the first time.
 
 ```
 MSYS_NO_PATHCONV=1 wsl.exe -e sh -c 'cd /mnt/c/<worktree> && CONTAINER=docker \

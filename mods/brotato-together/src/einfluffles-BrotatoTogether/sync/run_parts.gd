@@ -13,8 +13,9 @@ extends Reference
 # The stages a part goes through (encode, id, decode, ...): run_pipeline.gd. The host's record of
 # what each peer has: run_sender.gd. The client's parts and the run they make: run_store.gd.
 #
-# Wire format (the body's "run"): {"ids": {key: id}, "parts": {key: {size, data}}}: every key of
-# the run with its id, and the zstd-compressed JSON of the parts the client does not have yet.
+# Wire format (the body's "run"): {"ids": {key: id}, "parts": {key: part}, "bases": {...}}: every
+# key of the run with its id, and the parts the client does not have yet, each whole or as a patch
+# against a version it has, with the base checks of the item ids they name (run_sender.gd).
 # {} when the run is the one the client was last sent: the client's store fills in its last ids,
 # in place (ingest), so that every later reader of the body sees them.
 

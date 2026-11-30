@@ -21,6 +21,10 @@ upload; three of them are marked where the upload may have differed.
   wave's first frames.
 - Online co-op: on a client, the level-up panels at the end of a wave open without the stutter
   that grew with the run. The gear pages are now prepared during the wave.
+- Online co-op: clients stutter less in the shop and on the level-up screens late in a run. The
+  host now sends only what changed in the run (a reroll or a purchase a few KB instead of tens of
+  KB), and a client no longer rebuilds a player when only gold, xp or health changed. Host and
+  clients need this update (protocol 37).
 
 ## 2026-11-29 19:32 UTC
 

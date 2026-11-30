@@ -11,16 +11,13 @@ extends Reference
 #   RunParts.merge, join's pieces) and keeps the others.
 
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
+const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
 const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
-# Arrays and objects nested in a received text, at most: JSON.parse has no limit of its own and
-# overflows the stack on deep enough input. Real parts nest under 10 levels, patches under 40.
-const MAX_TEXT_DEPTH := 256
-const DEPTH_STEP := 8  # levels one pass of within_depth removes
 const MAX_ANNOUNCE := 1024  # base checks in one run (RunSender); a client ignores more
 const HOST_GEAR_IDS := "bt_host_gear_ids"  # Engine meta: the host's RunGearIds
 
@@ -91,11 +88,12 @@ static func pack_all(data: Dictionary, gear_ids = null) -> Dictionary:
 
 
 # A stored part's or a patch's value: [value, ""], or [null, why] when it cannot be read. The text
-# is not parsed when it nests deeper than MAX_TEXT_DEPTH.
+# is not parsed when it nests deeper than JsonDepth.MAX_DEPTH.
 static func decode(size: int, data: PoolByteArray) -> Array:
 	var text := data.decompress(size, File.COMPRESSION_ZSTD).get_string_from_utf8()
-	if not within_depth(text):
-		return [null, "nested deeper than %d levels, or brackets that do not pair" % MAX_TEXT_DEPTH]
+	if not JsonDepth.within(text):
+		var why := "nested deeper than %d levels, or brackets that do not pair"
+		return [null, why % JsonDepth.MAX_DEPTH]
 	var result := JSON.parse(text)
 	if result.error != OK:
 		return [
@@ -103,54 +101,6 @@ static func decode(size: int, data: PoolByteArray) -> Array:
 			"%s (JSON error %d at line %d)" % [result.error_string, result.error, result.error_line],
 		]
 	return [result.result, ""]
-
-
-# Whether JSON text nests at most depth arrays and objects (outside strings; depth rounded up to a
-# multiple of DEPTH_STEP) and its brackets pair. Native string work only, no loop over the text:
-# escapes out, strings out (left a quote with no partner: JSON.parse fails there anyway), all
-# but brackets out, then each pass removes every bracket group at most DEPTH_STEP levels deep. A
-# run of more opening brackets than the passes left can remove is refused at once.
-static func within_depth(text: String, depth := MAX_TEXT_DEPTH) -> bool:
-	var rest := text.replace("\\\\", "").replace("\\\"", "")
-	rest = _regex("\"[^\"]*\"").sub(rest, "", true)
-	rest = _regex("[^\\[\\]{}]+").sub(rest, "", true)
-	rest = rest.replace("{", "[").replace("}", "]")
-	var groups := _regex(_groups(DEPTH_STEP))
-	var passes := int(ceil(float(depth) / DEPTH_STEP))
-	for i in passes:
-		if rest.empty():
-			return true
-		if rest.find(repeated("[", (passes - i) * DEPTH_STEP + 1)) >= 0:
-			return false
-		rest = groups.sub(rest, "", true)
-	return rest.empty()
-
-
-# text count times (Godot 3's String has no repeat()).
-static func repeated(text: String, count: int) -> String:
-	var result := ""
-	var piece := text
-	while count > 0:
-		if count & 1:
-			result += piece
-		piece += piece
-		count >>= 1
-	return result
-
-
-static func _regex(pattern: String) -> RegEx:
-	var regex := RegEx.new()
-	regex.compile(pattern)
-	return regex
-
-
-# A pattern for a bracket group at most levels deep ("[]", "[[][]]", ...), possessive: no
-# backtracking.
-static func _groups(levels: int) -> String:
-	var pattern := "\\[\\]"
-	for _i in levels - 1:
-		pattern = "\\[(?:%s)*+\\]" % pattern
-	return pattern
 
 
 # A decoded part as split() made it: {"value": the part or null, "need": ids gear_ids cannot
