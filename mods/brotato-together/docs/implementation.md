@@ -1006,7 +1006,55 @@ The stages that come next each have a section below; until their code lands they
 
 #### Part encodings
 
-`sync/run_part_codec.gd` (not written yet).
+`sync/run_part_codec.gd`. A run part as bytes and back, in two formats. Nothing calls it yet: the
+wire still uses `RunPipeline.encode` and `decode` (JSON); the bin_keys switch replaces those two
+stages in one protocol bump.
+
+| Format | Host (`encode`, `to_bytes`) | Client (`decode`, `from_bytes`) |
+|---|---|---|
+| `JSON` | `FiniteJson.to_text`, UTF-8, zstd (today's bytes) | zstd, `JSON.parse` |
+| `BIN_KEYS` | `var2bytes(key_shape(part))`, zstd | zstd, `StreamPeerBuffer.get_var(false)` |
+
+`encode(part, format, key)` returns `{size, data}` (`RunStateCodec.pack`'s shape); `to_bytes` is
+the uncompressed half, so a part id can be taken from the bytes sent. `decode(payload, format)`
+returns a Dictionary or an Array, or null.
+
+- **Why key_shape.** `var2bytes` keeps dictionary keys as they are, and
+  `PlayerRunData._deserialize_effects` reads a player's effects by String keys (`key is String`,
+  then `"extra_enemies_next_wave" == key`). With the host's int keys a debug build stops with a
+  script error there, and the game's release build reads every effect under the previous key's hash:
+  no error, wrong effects (on the user's saves 9 or more oracle paths per state). `key_shape` gives
+  string keys only to a player's `effects` (nested dictionaries too) and `active_sets`, as JSON
+  does, and copies only those. Every other dictionary the game reads either has string keys already
+  (items, weapons, effects) or has its keys cast by the game (`tracked_item_effects` through
+  `Utils.convert_dictionary_to_hash`, `time_shifter_wave_mapping` through `int()`). Everything else
+  keeps its type: ints stay ints, floats keep every digit, NaN and inf stay (JSON sends 0).
+- **Decode never trusts its input.** The declared size is capped (`RunStateCodec.is_payload`,
+  8 MB) and must match the decompressed bytes; objects are off (an object comes back as an
+  `EncodedObjectAsID` at most, and a top-level one is refused); the engine stops at 1024 levels of
+  nesting; only a Dictionary or an Array is a value. `bytes2var` is not used on received bytes: on
+  bad bytes it is a script error that ends the calling function in a debug build and returns the
+  error text as a String in the release build. `StreamPeerBuffer.get_var` runs the same decoder
+  behind a 32-bit length and returns null in both (0.1 ms for a full state).
+- **Survey** (off by default, `set_survey(true)`). On a bin_keys encode, logs each place where JSON
+  would have changed the host's data and bin_keys keeps it: a non-string key outside `key_shape`'s
+  places and `CAST_KEYS`, a value of a type JSON lacks (Vector2, Object, pool arrays). Each path
+  once per game, 256 at most. Nothing on the fixture run nor on the user's saves with the three
+  Cosmic Potato mods.
+
+The `run_part_codec` suite runs every part of the fixture run (both DLCs, cursed, mutated and
+foreign-mod items), and of a run state the host deserialized, through both formats, deserializes
+and serializes again: equal to the JSON path under the oracle. It shows that raw `var2bytes` leaves
+594 int keys where the game reads Strings (the game's deserializer runs on it only in a release
+build, where it must make the oracle fail), that NaN and inf survive bin_keys and the game keeps a
+NaN xp, that a decoded part encodes to the same bytes, and that cut, random, oversized and 2000-deep
+input, objects and wrong types decode to null without a script error.
+
+Measured on the game's engine (`BrotatoLocal.exe`, release build) with the user's four saves (endless
+wave 40 to 41, 2 players, 276 to 288 and 166 to 172 items, both DLCs and the three Cosmic Potato
+mods), all parts of a state, medians of 4 states x 9 runs: host hash and encode 37.8 ms (JSON) to
+14.6 ms (bin_keys), client decompress and decode 17.6 ms to 7.5 ms, 827.6 KB to 1322.8 KB raw and
+60.0 KB to 75.4 KB zstd (+26%). Exact under the oracle on every state in both formats.
 
 #### Patches on the wire
 
