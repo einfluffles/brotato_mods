@@ -1602,7 +1602,8 @@ Kozmik's hazards hit them without a telegraph.
 - **Logs** (at most 16 warnings per battle and side). Host: "A C made in code cannot go to
   clients: why", "A C made in code is too big for clients (N B)", "More than 256 FX nodes: the
   others are not mirrored", "More than 256 FX templates in a battle". Client: "Rejected the host's
-  FX template I: why". Both: "Dropped C.p from an FX template: why".
+  FX template I: why". Both, apart from these (16 more): "Dropped C.p from an FX template: why",
+  "Held C.p in an FX template to what a client takes".
 - **Bandwidth.** 85 tweened sprites (scale and alpha change every snapshot, Kozmik's cap per
   helper) make 1050 B of FX section per snapshot (12.4 B per node), 30.8 KB/s per client at
   30 Hz, and 2637 B in the snapshot that spawns them all (suite `fx_mirror`, headless). Not yet
@@ -1630,19 +1631,36 @@ holds only what the rules allow, the same on both sides:
 - **Allowlist.** `RULES`: per engine class (the node's or inline resource's class, then the classes
   it extends) property -> rule: any plain value, a range (int, float or `Vector2` per axis, the
   value held to it), an enum (0 to n - 1), a resource (inline of given classes, or by a path with
-  given extensions; `<file>::<id>` by the file's), a shader parameter (plain or a texture by path)
-  or SpriteFrames' animations (frames by texture path, speed held). A theme override or shader
-  parameter goes by its prefix (`custom_colors/`, `shader_param/`). A property without a rule, or
-  whose value is outside it, is dropped from the template with one warning naming class and
-  property; the node still builds. An inline resource is described with every stored property, so
-  every stored property of the resource classes has a rule (a material's `next_pass` only empty).
-  Left out on purpose: `process_priority`, `unique_name_in_owner`, tooltips and focus paths, a
-  `Polygon2D`'s `polygons`, `bones` and `skeleton`.
+  given extensions that `SceneDescription` loads too; `<file>::<id>` by the file's), a shader
+  parameter (plain or a texture by path), SpriteFrames' animations (frames by texture path, speed
+  held) or points (a pooled array of at most n entries). A theme override or shader parameter
+  goes by its prefix (`custom_colors/`, `shader_param/`). A property without a rule, or whose
+  value is outside it, is dropped from the template with one warning naming class and property;
+  the node still builds. A held value warns once too. An inline resource is described with every
+  stored property, so every stored property of the resource classes has a rule (a material's
+  `next_pass` only empty). Left out on purpose: `process_priority`, `unique_name_in_owner`,
+  tooltips and focus paths, a `Polygon2D`'s `polygons`, `bones` and `skeleton`.
 - **Ranges** (beyond the classes' own): particles `preprocess` 0 to 10 s, `speed_scale` 0 to 8,
   `lifetime` 0.01 to 60 s, `fixed_fps` 0 to 60 (`amount` is a snapshot value, at most 1024);
   `AnimatedSprite.speed_scale` 0 to 8 (Godot 3 takes none below 0); an animation's speed 0 to
   120 frames per second; `Line2D.round_precision` 1 to 32; sprite and particle material frames 1 to
-  1024; sizes and offsets that only place what is drawn up to 4096.
+  1024; a `Polygon2D`'s `polygon`, `uv` and `vertex_colors` at most 64 points (it is triangulated
+  in every redraw: 480 points took 6.8 ms each); sizes and offsets that only place what is drawn up
+  to 4096.
+- **Preprocess.** `CPUParticles2D::_update_internal` runs the whole preprocess again whenever the
+  node's time is exactly 0 at the start of a frame, which a template could make happen every frame:
+  `speed_scale` 0 (time does not move), or a step at least as long as `lifetime`, after which
+  `fmod` wraps the time to exactly 0 (lifetime 1/60 at `fixed_fps` 60: about 27 ms a node in every
+  frame). A step is `speed_scale / fixed_fps`, or with `fixed_fps` 0 the frame's delta times
+  `speed_scale`, taken as at most 0.25 s. With a step shorter than `lifetime` the time after a wrap
+  is never 0, so a template keeps a preprocess only with `speed_scale` at least 0.05 and `lifetime`
+  at least two steps, and at most `lifetime / speed_scale` (all particles have cycled by then). A
+  node also simulates its preprocess when it starts, and again when `emitting` (a snapshot value)
+  comes back after more than 1.2 lifetimes off. So when its `amount` comes from a snapshot,
+  `FxClient._set_value` holds its preprocess to `PREPROCESS_BUDGET` (8192) particle steps:
+  preprocess times steps a second (`fixed_fps`, else 30) times amount (`FxRules.preprocess_for`).
+  Kozmik's ember layer (42 particles, lifetime 6 s, preprocess 6 s) needs about 7600 and keeps
+  it; 1024 particles at 60 fps get 0.13 s.
 - **Finite.** A float that is not finite (also inside a `Vector2`, `Color`, `Rect2`, an array or a
   pooled array, an inline resource or an animation) refuses the template. A property without a
   rule is dropped first, whatever it holds.
@@ -1651,12 +1669,19 @@ holds only what the rules allow, the same on both sides:
   `FxHost._template_of`) and frees the node: a description a client would reject is not recorded
   (the node and its FX children are not mirrored, one warning), and what goes out is the checked
   description, without the dropped properties and with the values held. Cost on the headless test
-  game: about 230 us per described node next to 360 us for the describe; a template cache before
-  the describe saves both.
-- **Probes** (suite `fx_rules`): `preprocess` 1e9, an `AnimatedSprite` with `speed_scale` 1e30 and
-  an inline `SpriteFrames` at speed 1e30, and particles at every limit with 1024 of them, each
-  built, added to the tree and run 5 frames: 35, 35 and 52 ms (5 idle frames: 20 ms), under the
-  100 ms the suite allows. Before, the first two never returned.
+  game: about 230 us per described node next to 320 us for the describe; a template cache before
+  the describe saves both. The rules' warnings have their own 16 (`warned.rules`), so drops do not
+  hide the other warnings.
+- **Probes** (suite `fx_rules`), built as a client spawns them (amount 1024 and `emitting` through
+  `_set_value`, then into the tree) and timed where the engine works, one more
+  `NOTIFICATION_INTERNAL_PROCESS` per frame (the headless game sleeps about 7 ms a frame, which
+  hides work in wall time). At spawn: `preprocess` 1e9 0.1 ms; 16 and 64 particle nodes at the
+  limits, all particles alive, 6.8 and 27.7 ms (without the preprocess holds: 462 and 1847 ms).
+  Frames 30 to 60, 30 frames together: lifetime 1/60 at 60 fps (4 nodes) 2.8 ms (without: 3260
+  ms), 1/32 at 32 fps 2.2 ms (297), 0.0625 at 32 fps and speed 2 2.1 ms (424), `speed_scale` 0
+  (16 nodes) 2.5 ms (376), `speed_scale` 1e-30 and lifetime 1/120 at 60 Hz both under 7 ms either
+  way. An `AnimatedSprite` with `speed_scale` 1e30 and an inline `SpriteFrames` at speed 1e30: 5
+  frames under 0.1 ms; without the ranges it never returns.
 
 #### FX capture cost on the host
 

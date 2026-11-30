@@ -390,8 +390,10 @@ static func _set_value(node: Node, name: String, value, types: Dictionary) -> bo
 		"frame":
 			if node is Sprite:
 				value = int(min(value, node.hframes * node.vframes - 1))
-		"amount":
+		"amount":  # and the preprocess it can afford (FxRules.PREPROCESS_BUDGET)
 			value = int(clamp(value, 1, FxRules.MAX_AMOUNT))
+			if node is CPUParticles2D:
+				node.preprocess = FxRules.preprocess_for(node.preprocess, node.fixed_fps, value)
 		"animation":
 			var frames = node.get("frames")
 			if not frames is SpriteFrames or not frames.has_animation(value):

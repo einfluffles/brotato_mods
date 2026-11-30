@@ -21,6 +21,10 @@ const SHADER := "res://resources/shaders/hue_shift.gdshader"
 const SOUND := "res://resources/sounds/ui/coins.wav"
 const PROBE_FRAMES := 5
 const PROBE_MSEC := 100
+const LATE_FROM := 30
+const LATE_FRAMES := 30
+const LATE_MSEC := 3
+const TOGGLE_EVERY := 4  # off longer than 1.2 lifetimes: the node resets its time
 const COST_NODES := 100
 # Names a prefix rule is tried with, per class (a Control lists only its own theme items).
 const PREFIXED := {
@@ -122,8 +126,8 @@ func _test_dropped() -> void:
 		var built = _build(cases[label][0], warned)
 		var key: String = "drop " + cases[label][1]
 		t._check(
-			built is Node and warned.has(key),
-			"dropped, the node builds: %s (%s, warned %s)" % [label, built, warned.keys()]
+			built is Node and _notes(warned).has(key),
+			"dropped, the node builds: %s (%s, warned %s)" % [label, built, _notes(warned).keys()]
 		)
 		if built is Node:
 			built.free()
@@ -134,11 +138,14 @@ func _test_dropped() -> void:
 		warned
 	)
 	t._check(
-		checked is Array and checked[1] == ["centered", false] and warned.size() == 2,
-		"the template keeps only allowlisted properties, one warning each (%s, %s)" % [checked, warned]
+		checked is Array and checked[1] == ["centered", false] and _notes(warned).size() == 2,
+		(
+			"the template keeps only allowlisted properties, one warning each (%s, %s)"
+			% [checked, _notes(warned)]
+		)
 	)
 	var built = _build(["Sprite", ["process_priority", 1], []], warned)
-	t._check(warned.size() == 2, "a property dropped again warns no more")
+	t._check(_notes(warned).size() == 2, "a property dropped again warns no more")
 	if built is Node:
 		built.free()
 	# Shader parameters (a headless game lists none, so by the rules alone): plain values and
@@ -152,27 +159,104 @@ func _test_dropped() -> void:
 	)
 	t._check(
 		checked is Array and checked[2][0][2] == params and warned.empty(),
-		"a shader parameter keeps a plain value and a texture by path (%s)" % [warned.keys()]
+		"a shader parameter keeps a plain value and a texture by path (%s)" % [warned]
 	)
+	for count in [FxRules.MAX_POLYGON_POINTS, FxRules.MAX_POLYGON_POINTS + 1]:
+		var points := PoolVector2Array()
+		for i in count:
+			points.append(Vector2(cos(i * 0.1), sin(i * 0.1)) * i)
+		warned = {}
+		var polygon = _build(["Polygon2D", ["polygon", points], []], warned)
+		var kept: bool = polygon is Polygon2D and polygon.polygon.size() == count
+		t._check(
+			kept == (count <= FxRules.MAX_POLYGON_POINTS)
+			and _notes(warned).has("drop Polygon2D.polygon") != kept,
+			"a polygon of %d points is %s" % [count, "kept" if kept else "dropped"]
+		)
+		_free(polygon)
+	warned = {}
+	var jpg = _build(["Sprite", ["normal_map", [_path, "res://x/normal.jpg"]], []], warned)
+	t._check(
+		jpg is Sprite and _notes(warned).has("drop Sprite.normal_map"),
+		"a texture path the scene rules do not load (jpg) is dropped, not the template (%s)" % [jpg]
+	)
+	_free(jpg)
 
 
-# Values held to their ranges.
+# Values held to their ranges, with one warning each.
 func _test_ranges() -> void:
+	var warned := {}
 	var particles = _build(
 		[
 			"CPUParticles2D",
-			["preprocess", 1e9, "speed_scale", 1e9, "lifetime", 1e-9, "fixed_fps", 1000000],
+			["preprocess", 1e9, "speed_scale", 1e9, "lifetime", 1e9, "fixed_fps", 1000000],
 			[],
-		]
+		],
+		warned
 	)
 	t._check(
-		particles is CPUParticles2D and particles.preprocess == FxRules.MAX_PREPROCESS
+		particles is CPUParticles2D
+		and is_equal_approx(
+			particles.preprocess,
+			min(FxRules.MAX_PREPROCESS, FxRules.MAX_LIFETIME / FxRules.MAX_PARTICLE_SPEED)
+		)
 		and particles.speed_scale == FxRules.MAX_PARTICLE_SPEED
-		and is_equal_approx(particles.lifetime, FxRules.MIN_LIFETIME)
+		and particles.lifetime == FxRules.MAX_LIFETIME
 		and particles.fixed_fps == FxRules.MAX_FIXED_FPS,
 		"particles: preprocess, speed_scale, lifetime and fixed_fps held to their ranges"
 	)
+	var notes := _notes(warned)
+	t._check(
+		notes.has("hold CPUParticles2D.preprocess") and notes.has("hold CPUParticles2D.fixed_fps"),
+		"a held value warns, once per class and property (%s)" % [notes.keys()]
+	)
 	_free(particles)
+	var short = _build(["CPUParticles2D", ["lifetime", 1e-9], []])
+	t._check(
+		short is CPUParticles2D and is_equal_approx(short.lifetime, FxRules.MIN_LIFETIME),
+		"particles: lifetime at least %s" % FxRules.MIN_LIFETIME
+	)
+	_free(short)
+	# [preprocess, speed_scale, lifetime, fixed_fps] -> the preprocess a template keeps
+	var held := {
+		"time that does not move (speed_scale 0)": [[10.0, 0.0, 1.0, 0], 0.0],
+		"time that underflows (speed_scale 1e-30)": [[10.0, 1e-30, 1.0, 0], 0.0],
+		"lifetime one step (1/60 at 60 fps)": [[10.0, 1.0, 1.0 / 60, 60], 0.0],
+		"lifetime 1/32 at 32 fps": [[10.0, 1.0, 1.0 / 32, 32], 0.0],
+		"lifetime 0.0625 at 32 fps, speed 2": [[10.0, 2.0, 0.0625, 32], 0.0],
+		"lifetime 0.1 without fixed fps": [[10.0, 1.0, 0.1, 0], 0.0],
+		"longer than the particles live": [[10.0, 2.0, 3.0, 0], 1.5],
+		"Kozmik's ember layer": [[6.0, 1.0, 6.0, 0], 6.0],
+	}
+	for label in held:
+		var args: Array = held[label][0]
+		var description := [
+			"CPUParticles2D",
+			["preprocess", args[0], "speed_scale", args[1], "lifetime", args[2], "fixed_fps", args[3]],
+			[],
+		]
+		var checked = FxRules.check(description, FxRules.skipped(), {})
+		var at: int = checked[1].find("preprocess") if checked is Array else -1
+		var got = checked[1][at + 1] if at >= 0 else null
+		t._check(
+			got != null and is_equal_approx(got, held[label][1]),
+			"preprocess held to %s: %s (%s)" % [held[label][1], label, got]
+		)
+	t._check(
+		FxRules.preprocess_for(6.0, 0, 42) == 6.0,
+		"Kozmik's ember layer (42 particles, preprocess 6 s) keeps its preprocess"
+	)
+	var budget := FxRules.preprocess_for(10.0, 60, FxRules.MAX_AMOUNT)
+	t._check(
+		budget * 60 * FxRules.MAX_AMOUNT <= FxRules.PREPROCESS_BUDGET + 1,
+		"1024 particles at 60 fps get %.3f s of preprocess, within the budget" % budget
+	)
+	var plain := Sprite.new()
+	t._check(
+		FxClient._set_value(plain, "amount", 5, {}),
+		"an amount for a node that has none is no error"
+	)
+	plain.free()
 	var long = _build(["CPUParticles2D", ["lifetime", 1e9, "speed_scale", -5.0], []])
 	t._check(
 		long is CPUParticles2D and long.lifetime == FxRules.MAX_LIFETIME and long.speed_scale == 0.0,
@@ -248,7 +332,7 @@ func _test_finite() -> void:
 	var warned := {}
 	var built = _build(["Line2D", ["sharp_limit", 2.0, "process_priority", NAN], []], warned)
 	t._check(
-		built is Line2D and warned.has("drop Line2D.process_priority"),
+		built is Line2D and _notes(warned).has("drop Line2D.process_priority"),
 		"a property without a rule is dropped, also when it is not finite"
 	)
 	_free(built)
@@ -334,8 +418,8 @@ func _every(klass: String, names: Array) -> String:
 		if not _arrived(object.get(name), expected[name], resources):
 			wrong.append("%s %s != %s" % [name, object.get(name), expected[name]])
 	built.free()
-	if not warned.empty() or not wrong.empty():
-		return "(dropped %s, wrong %s)" % [warned.keys(), wrong]
+	if not _notes(warned).empty() or not wrong.empty():
+		return "(dropped %s, wrong %s)" % [_notes(warned).keys(), wrong]
 	return ""
 
 
@@ -346,6 +430,7 @@ func _sample(object: Object, name: String, rule: Array, resources: Array):
 			[Vector2(0, 0), 0.0, 0.0, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0], 0
 		),
 		"min_value": -2.0,
+		"preprocess": 2.0,  # within lifetime / speed_scale of the samples
 		"max_value": 2.0,
 		"next_pass": null,
 		"custom_fonts/font": [_path, FONT],
@@ -481,10 +566,16 @@ func _test_real_templates() -> void:
 	aura.radial_accel = -20.0
 	aura.self_modulate = Color(1, 0.5, 0.2, 0.8)
 	nodes.append(aura)
-	var forge := CPUParticles2D.new()
+	var forge := CPUParticles2D.new()  # Kozmik's ember layer (solar_forge_mechanics.gd)
+	forge.amount = 42
+	forge.lifetime = 6.0
 	forge.preprocess = 6.0
 	forge.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
 	forge.emission_rect_extents = Vector2(400, 30)
+	forge.spread = 22.0
+	forge.gravity = Vector2(0, -20)
+	forge.initial_velocity = 16.0
+	forge.scale_amount = 0.13
 	nodes.append(forge)
 	var label := Label.new()
 	label.text = "4.2s"
@@ -519,10 +610,16 @@ func _test_real_templates() -> void:
 		var checked = FxRules.host_check(description, skipped, warned)
 		t._check(
 			checked is Array and var2bytes(checked) == var2bytes(description) and warned.empty(),
-			"a real %s's template passes unchanged (%s)" % [n.get_class(), warned.keys()]
+			"a real %s's template passes unchanged (%s)" % [n.get_class(), warned]
 		)
 		var built = _build(checked)
 		t._check(built is Node, "and a client builds it (%s)" % [built])
+		if n == forge and built is CPUParticles2D:
+			FxClient._set_value(built, "amount", forge.amount, {})
+			t._check(
+				built.preprocess == 6.0 and built.amount == 42,
+				"the ember layer keeps 42 particles and 6 s of preprocess (%s)" % built.preprocess
+			)
 		_free(built)
 		n.free()
 	host.stop()
@@ -562,52 +659,134 @@ func _test_cost() -> void:
 	host.stop()
 
 
-# The templates that froze a client (a particle node's preprocess, an AnimatedSprite's speed) are
-# built, enter the tree and run PROBE_FRAMES frames in under PROBE_MSEC.
+# Templates that froze a client, built as a client spawns them (prototype, duplicates, amount and
+# emitting set through FxClient._set_value, then into the tree). The work is timed where the
+# engine does it, the nodes' NOTIFICATION_INTERNAL_PROCESS (a particle node's preprocess and
+# steps, an AnimatedSprite's frame loop), called once more per frame: the headless game sleeps
+# between frames, which would hide a few ms in wall time.
+# - start: the first call, the spawn's preprocess included, at most PROBE_MSEC for the batch
+# - late: frames LATE_FROM to LATE_FROM + LATE_FRAMES at most LATE_MSEC each (a preprocess that
+#   runs again costs tens of ms in every frame)
+# - toggle: emitting switched off and on every TOGGLE_EVERY frames, as snapshots can
 func _test_probes():
-	var tree := t.get_tree()
-	var start := OS.get_ticks_msec()
-	for _i in PROBE_FRAMES:
-		yield(tree, "idle_frame")
-	var idle_msec := OS.get_ticks_msec() - start
+	# All particles alive at once: the most a preprocess step costs.
+	var limits := ["preprocess", 1e9, "lifetime", 1.0, "fixed_fps", 60, "explosiveness", 1.0]
+	var start_probes := {
+		"preprocess 1e9": [["preprocess", 1e9], 1],
+		"16 particle nodes at the limits": [limits, 16],
+		"64 particle nodes at the limits": [limits, 64],
+	}
+	for label in start_probes:
+		var nodes := _spawn_particles(start_probes[label][0], start_probes[label][1], true)
+		var msec := _process_msec(nodes)
+		yield(t.get_tree(), "idle_frame")
+		t._check(
+			msec < PROBE_MSEC,
+			"probe %s: spawned in %.1f ms (at most %d)" % [label, msec, PROBE_MSEC]
+		)
+		yield(_free_all(nodes), "completed")
 	var inline_frames := [
 		"AnimatedSprite",
 		["frames", [_inline, 0], "speed_scale", 1e30, "playing", true],
-		[["SpriteFrames", "", ["animations", _frames([TEX, TEX2], 5.0)]]],
+		[["SpriteFrames", "", ["animations", _frames([TEX, TEX2], 1e30)]]],
 	]
-	var worst := ["CPUParticles2D", ["preprocess", 1e9, "fixed_fps", 1000000, "lifetime", 1e-9], []]
-	var probes := {
-		"preprocess 1e9": ["CPUParticles2D", ["preprocess", 1e9], []],
-		"AnimatedSprite speed_scale 1e30, inline SpriteFrames": inline_frames,
-		"particles at every limit, 1024 of them": worst,
-	}
-	for label in probes:
-		start = OS.get_ticks_msec()
-		var node = FxClient.new()._rebuild(probes[label])
-		if not node is Node:
-			t._check(false, "probe built: %s (%s)" % [label, node])
-			continue
-		if node is CPUParticles2D:
-			node.amount = FxRules.MAX_AMOUNT  # as a snapshot can set it
-			node.emitting = true
+	var sprite = FxClient.new()._rebuild(inline_frames)
+	var sprites := [sprite] if sprite is Node else []
+	for node in sprites:
 		t.add_child(node)
-		for _i in PROBE_FRAMES:
-			yield(tree, "idle_frame")
-		var msec := OS.get_ticks_msec() - start
+	var sprite_msec: float = yield(_frames_process_msec(sprites, PROBE_FRAMES), "completed")
+	t._check(
+		sprite is AnimatedSprite and sprite_msec < PROBE_MSEC,
+		"probe AnimatedSprite speed_scale 1e30, inline SpriteFrames at 1e30: %d frames %.1f ms" % [
+			PROBE_FRAMES, sprite_msec
+		]
+	)
+	yield(_free_all(sprites), "completed")
+	# Ways to hold a particle node's time at 0, so that it would preprocess in every frame.
+	var late_probes := {
+		"lifetime 1/60 at 60 fps, 4 nodes": [["lifetime", 1.0 / 60, "fixed_fps", 60], 4],
+		"lifetime 1/32 at 32 fps, 4 nodes": [["lifetime", 1.0 / 32, "fixed_fps", 32], 4],
+		"lifetime 0.0625 at 32 fps, speed 2, 4 nodes": [
+			["lifetime", 0.0625, "fixed_fps", 32, "speed_scale", 2.0], 4
+		],
+		"lifetime 1/120 without fixed fps, 4 nodes": [["lifetime", 1.0 / 120], 4],
+		"speed_scale 0, 16 nodes": [["speed_scale", 0.0], 16],
+		"speed_scale 1e-30, 16 nodes": [["speed_scale", 1e-30], 16],
+	}
+	for label in late_probes:
+		var probe: Array = late_probes[label]
+		var nodes := _spawn_particles(["preprocess", 10.0] + probe[0], probe[1], true)
+		yield(_frames_process_msec([], LATE_FROM), "completed")
+		var msec: float = yield(_frames_process_msec(nodes, LATE_FRAMES), "completed")
 		t._check(
-			is_instance_valid(node) and msec < PROBE_MSEC,
-			"probe %s: built, in the tree, %d frames in %d ms (under %d; %d frames idle: %d ms)" % [
-				label, PROBE_FRAMES, msec, PROBE_MSEC, PROBE_FRAMES, idle_msec
+			msec < LATE_FRAMES * LATE_MSEC,
+			"probe %s: frames %d to %d %.1f ms (at most %d a frame)" % [
+				label, LATE_FROM, LATE_FROM + LATE_FRAMES, msec, LATE_MSEC
 			]
 		)
+		yield(_free_all(nodes), "completed")
+	for lifetime in [0.01, 0.05, 0.5]:
+		var toggled := ["preprocess", 10.0, "lifetime", lifetime, "fixed_fps", 60]
+		var nodes := _spawn_particles(toggled, 16, true)
+		var msec := 0.0
+		for frame in LATE_FRAMES:
+			if frame % TOGGLE_EVERY == 0:
+				for node in nodes:
+					FxClient._set_value(node, "emitting", not node.emitting, {})
+			msec += yield(_frames_process_msec(nodes, 1), "completed")
+		t._check(
+			msec < LATE_FRAMES * LATE_MSEC,
+			"probe emitting toggled every %d frames, lifetime %s, 16 nodes: %d frames %.1f ms" % [
+				TOGGLE_EVERY, lifetime, LATE_FRAMES, msec
+			]
+		)
+		yield(_free_all(nodes), "completed")
+
+
+# count particle nodes of one template with these properties, MAX_AMOUNT particles each.
+func _spawn_particles(properties: Array, count: int, emitting: bool) -> Array:
+	var prototype = FxClient.new()._rebuild(["CPUParticles2D", properties, []])
+	if not prototype is CPUParticles2D:
+		t._check(false, "probe template builds (%s)" % [prototype])
+		return []
+	var nodes := []
+	for _i in count:
+		var node: Node = prototype.duplicate()
+		FxClient._set_value(node, "amount", FxRules.MAX_AMOUNT, {})
+		FxClient._set_value(node, "emitting", emitting, {})
+		t.add_child(node)
+		nodes.append(node)
+	prototype.free()
+	return nodes
+
+
+# The next frames, and in each the time of one more internal process of the nodes, in ms.
+func _frames_process_msec(nodes: Array, frames: int):
+	var msec := 0.0
+	for _i in frames:
+		yield(t.get_tree(), "idle_frame")
+		msec += _process_msec(nodes)
+	return msec
+
+
+static func _process_msec(nodes: Array) -> float:
+	var start := OS.get_ticks_usec()
+	for node in nodes:
+		node.notification(Node.NOTIFICATION_INTERNAL_PROCESS)
+	return (OS.get_ticks_usec() - start) / 1000.0
+
+
+func _free_all(nodes: Array):
+	for node in nodes:
 		node.queue_free()
-	yield(tree, "idle_frame")
+	yield(t.get_tree(), "idle_frame")
 
 
 # The host leaves out a node a client would reject, sends a template without a dropped property,
 # and holds a value to its range before sending it.
 func _test_host(host: Node):
 	var tree := t.get_tree()
+	t.coop_run(3)  # afresh: the probes' frames can let the scene before change the run
 	host.set_process(false)
 	tree.change_scene("res://main.tscn")
 	yield(tree, "idle_frame")
@@ -624,6 +803,7 @@ func _test_host(host: Node):
 	main.add_child(noisy)
 	var probe := CPUParticles2D.new()
 	probe.preprocess = 1e9
+	probe.lifetime = 60.0  # long enough to keep a preprocess of MAX_PREPROCESS
 	probe.emitting = false  # it would freeze this game at its first frame; freed before one
 	main.add_child(probe)
 	var child := Sprite.new()
@@ -702,3 +882,8 @@ static func _build(description, warned := {}):
 static func _free(built) -> void:
 	if built is Node:
 		built.free()
+
+
+# The rules' own warnings (FxRules.RULE_WARNINGS).
+static func _notes(warned: Dictionary) -> Dictionary:
+	return warned.get(FxRules.RULE_WARNINGS, {})

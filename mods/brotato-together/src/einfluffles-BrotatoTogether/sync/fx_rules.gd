@@ -5,7 +5,7 @@ extends Reference
 # values no template carries, and the template rules (RULES, build). Static only; preloads
 # fx_codec.gd and scene_description.gd, nothing that preloads it back.
 
-enum Rule { ANY, RANGE, ENUM, RESOURCE, PARAM, ANIMATIONS }  # RULES
+enum Rule { ANY, RANGE, ENUM, RESOURCE, PARAM, ANIMATIONS, POINTS }  # RULES
 
 const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
 const SceneDescription := preload(
@@ -35,10 +35,25 @@ const MAX_AMOUNT := 1024
 const MAX_FIXED_FPS := 60
 const MAX_ROUND_PRECISION := 32
 const MAX_WARNINGS := 16
+const RULE_WARNINGS := "rules"  # warned[RULE_WARNINGS]: the rules' own MAX_WARNINGS
 # A particle node simulates up to MAX_PREPROCESS seconds when it starts (30 steps a second, or
 # fixed_fps); an AnimatedSprite steps its frames up to MAX_FRAMES_PER_SECOND * MAX_SPEED_SCALE
 # times a second, one loop pass each.
 const MAX_PREPROCESS := 10.0
+# A particle node simulates its preprocess again whenever its time is exactly 0 at the start of a
+# frame (CPUParticles2D::_update_internal): while speed_scale keeps it from moving, and after a
+# step as long as its lifetime wraps it to 0 (fmod). Steps are speed_scale / fixed_fps, or with
+# fixed_fps 0 the frame's delta times speed_scale (taken as at most MAX_FRAME_DELTA). A template
+# keeps a preprocess only with speed_scale at least MIN_PREPROCESS_SPEED and lifetime at least two
+# steps, and no longer than lifetime / speed_scale (all particles have cycled by then). When it
+# starts (also again after emitting stops and starts), a node simulates at most
+# PREPROCESS_BUDGET particle steps: preprocess times steps a second times amount
+# (preprocess_for). Kozmik's ember layer needs about 7600.
+const MIN_PREPROCESS_SPEED := 0.05
+const MAX_FRAME_DELTA := 0.25
+const PREPROCESS_BUDGET := 8192
+const DEFAULT_STEPS := 30.0  # steps a second with fixed_fps 0
+const MAX_POLYGON_POINTS := 64  # a Polygon2D is triangulated in every redraw
 const MAX_PARTICLE_SPEED := 8.0
 const MIN_LIFETIME := 0.01
 const MAX_LIFETIME := 60.0
@@ -61,6 +76,9 @@ const MAX_ENCODED_DEPTH := 2 * SceneDescription.MAX_DEPTH + 2
 #   resource by a path with one of those extensions ("<file>::<id>" by the file's)
 # - [PARAM]: a shader parameter, a plain value or a texture by path
 # - [ANIMATIONS]: SpriteFrames' animations, frames by texture path, speed held
+# - [POINTS, n]: a pooled array of at most n entries
+# A held value warns once too. A path's extension must also be one SceneDescription loads.
+const POOLED := [TYPE_REAL_ARRAY, TYPE_VECTOR2_ARRAY, TYPE_COLOR_ARRAY]
 const RESOURCE_FILES := ["res", "tres"]
 const ANY := [Rule.ANY]
 const UNIT := [Rule.RANGE, 0.0, 1.0]
@@ -194,12 +212,12 @@ const RULES := {
 		"invert_border": [Rule.RANGE, 0.1, 16384.0],
 		"invert_enable": ANY,
 		"offset": ANY,
-		"polygon": ANY,
+		"polygon": [Rule.POINTS, MAX_POLYGON_POINTS],
 		"texture_offset": ANY,
 		"texture_rotation_degrees": ANY,
 		"texture_scale": ANY,
-		"uv": ANY,
-		"vertex_colors": ANY,
+		"uv": [Rule.POINTS, MAX_POLYGON_POINTS],
+		"vertex_colors": [Rule.POINTS, MAX_POLYGON_POINTS],
 	},
 	"Sprite": {
 		"centered": ANY,
@@ -331,6 +349,8 @@ static func check(description, skipped: Dictionary, warned: Dictionary):
 	var properties = _checked(description[0], description[1], resources, skipped, warned)
 	if properties is String:
 		return properties
+	if description[0] == "CPUParticles2D":
+		_hold_preprocess(properties, warned)
 	checked[1] = properties
 	return checked
 
@@ -346,17 +366,73 @@ static func _checked(klass: String, properties: Array, resources: Array, skipped
 		if skipped.has(name):
 			return "the value %s" % name
 		var rule := rule_of(klass, name)
-		var held := _held(rule, properties[j + 1], resources) if not rule.empty() else []
+		var value = properties[j + 1]
+		var held := _held(rule, value, resources) if not rule.empty() else []
 		if held.empty():
 			var why: String = "it has no rule" if rule.empty() else "its value is outside it"
 			var text := "Dropped %s.%s from an FX template: %s" % [klass, name, why]
-			warn(warned, "drop %s.%s" % [klass, name], text)
+			_note(warned, "drop %s.%s" % [klass, name], text)
 		elif not finite(held[0]):
 			return "a value of %s.%s that is not finite" % [klass, name]
 		else:
+			if var2bytes(held[0]) != var2bytes(value):
+				_held_note(warned, klass, name)
 			kept.append(name)
 			kept.append(held[0])
 	return kept
+
+
+# A particle template's preprocess, held so that it cannot run again every frame (see
+# MIN_PREPROCESS_SPEED). properties: checked, so its values are plain and finite.
+static func _hold_preprocess(properties: Array, warned: Dictionary) -> void:
+	var at := properties.find("preprocess")
+	if at < 0 or at % 2 != 0:
+		return
+	var speed := float(_value_of(properties, "speed_scale", 1.0))
+	var lifetime := float(_value_of(properties, "lifetime", 1.0))
+	var fixed_fps := int(_value_of(properties, "fixed_fps", 0))
+	var preprocess := float(properties[at + 1])
+	var held: float = preprocess_held(preprocess, speed, lifetime, fixed_fps)
+	if held != preprocess:
+		properties[at + 1] = held
+		_held_note(warned, "CPUParticles2D", "preprocess")
+
+
+# The longest preprocess a particle node may have: none while it would run again (time stays 0 or
+# wraps to 0), else at most lifetime / speed_scale.
+static func preprocess_held(preprocess: float, speed: float, lifetime: float, fixed_fps: int):
+	if preprocess <= 0.0 or speed < MIN_PREPROCESS_SPEED:
+		return 0.0
+	var step: float = speed / fixed_fps if fixed_fps > 0 else speed * MAX_FRAME_DELTA
+	if lifetime < 2.0 * step:
+		return 0.0
+	return min(preprocess, lifetime / speed)
+
+
+# A particle node's preprocess for this amount: at most PREPROCESS_BUDGET particle steps
+# (FxClient._set_value, when amount comes from a snapshot).
+static func preprocess_for(preprocess: float, fixed_fps: int, amount: int) -> float:
+	var steps: float = fixed_fps if fixed_fps > 0 else DEFAULT_STEPS
+	return min(preprocess, PREPROCESS_BUDGET / (steps * max(amount, 1)))
+
+
+static func _value_of(properties: Array, name: String, default):
+	for j in range(0, properties.size(), 2):
+		if properties[j] == name and typeof(properties[j + 1]) in [TYPE_INT, TYPE_REAL]:
+			return properties[j + 1]
+	return default
+
+
+static func _held_note(warned: Dictionary, klass: String, name: String) -> void:
+	var text := "Held %s.%s in an FX template to what a client takes" % [klass, name]
+	_note(warned, "hold %s.%s" % [klass, name], text)
+
+
+# A rule's warning: once per key, at most MAX_WARNINGS of them, apart from the other warnings.
+static func _note(warned: Dictionary, key: String, text: String) -> void:
+	if not warned.has(RULE_WARNINGS):
+		warned[RULE_WARNINGS] = {}
+	warn(warned[RULE_WARNINGS], key, text)
 
 
 # The rule of a property of the class or of a class it extends; empty: none.
@@ -388,6 +464,9 @@ static func _held(rule: Array, value, resources: Array) -> Array:
 			return [value] if _plain(value, 0) or _path(value, TEXTURE_EXTENSIONS) else []
 		Rule.ANIMATIONS:
 			return _animations(value)
+		Rule.POINTS:
+			var pooled: bool = typeof(value) in POOLED
+			return [value] if pooled and value.size() <= rule[1] else []
 	return []
 
 
@@ -466,7 +545,8 @@ static func _plain(value, depth: int) -> bool:
 static func _path(value, extensions: Array) -> bool:
 	if not _tagged(value, SceneDescription.Tag.PATH) or typeof(value[1]) != TYPE_STRING:
 		return false
-	return value[1].split("::")[0].get_extension() in extensions
+	var extension: String = value[1].split("::")[0].get_extension()
+	return extension in extensions and extension in SceneDescription.PATH_EXTENSIONS
 
 
 static func _inline(value, classes: Array, resources: Array) -> bool:
