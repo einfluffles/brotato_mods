@@ -347,7 +347,7 @@ func _test_pooled(client: Node, h: Dictionary, held):
 		return
 	t._check(not client._fx._missing, "pooled puppet: no listed FX node waits before")
 	var spark_ref = weakref(spark)
-	client._drop_entity(h.gold_id)
+	client._mirror._drop_entity(h.gold_id)
 	t._check(
 		not held.is_inside_tree() and is_instance_valid(held),
 		"pooled puppet: the gold's puppet is in the pool, out of the tree"

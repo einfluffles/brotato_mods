@@ -122,7 +122,7 @@ func run(together: Node):
 				shown_least[kind] = int(min(shown_least[kind], shown[kind]))
 		for container in [cmain._fire_puddles_container, cmain._gpe_container]:
 			for child in container.get_children():
-				if _is_trail(child) and not child.has_meta(client.PUPPET_TYPE_META):
+				if _is_trail(child) and not child.has_meta(client._mirror.PUPPET_TYPE_META):
 					local += 1
 	for kind in KINDS:
 		t._check(
@@ -159,7 +159,7 @@ static func _puppets(main: Node, client: Node) -> Array:
 	var found := []
 	for container in [main._fire_puddles_container, main._gpe_container]:
 		for child in container.get_children():
-			if _is_trail(child) and child.has_meta(client.PUPPET_TYPE_META) and child.is_active():
+			if _is_trail(child) and child.has_meta(client._mirror.PUPPET_TYPE_META) and child.is_active():
 				found.append(child)
 	return found
 

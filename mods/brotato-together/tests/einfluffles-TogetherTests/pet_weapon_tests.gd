@@ -210,7 +210,7 @@ static func _highlight(player_index: int) -> Color:
 # (Entity.free_entity, which clears its outlines) and is spawned again for pet 0's type.
 func _test_pool(client: Node, pet: Node, type_idx: int, host_weapon: Dictionary) -> void:
 	pet.free_entity()
-	var node = client._spawn(type_idx)
+	var node = client._mirror._spawn(type_idx)
 	yield(t.get_tree(), "idle_frame")  # puppetize turns the areas off deferred
 	t._check(node == pet, "pooled puppet reused for the other pet's type")
 	if node != pet:
@@ -261,7 +261,7 @@ func _test_reuse(pet: Node) -> void:
 		_start(pet, "petweapon:0:1:0:%s" % smg_id)
 
 
-# What BattleClient._spawn does with a pooled puppet and its type's data.
+# What EntityMirror._spawn does with a pooled puppet and its type's data.
 static func _start(pet: Node, data) -> void:
 	PetWeapons.start(pet, data)
 	PuppetEntity.puppetize(pet)

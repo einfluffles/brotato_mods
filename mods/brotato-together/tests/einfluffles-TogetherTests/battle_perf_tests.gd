@@ -147,7 +147,7 @@ func test_battle(together: Node):
 	client.set_process(false)
 	_check_warm_pools(client, unit_path)
 	var foot_only := _single(ids.foot, foot_type, last.positions[Snapshot.index_of(last, ids.foot)])
-	client._apply_entities(foot_only, foot_only, 1.0)
+	client._mirror._apply_entities(foot_only, foot_only, 1.0)
 	_t._check(not client._entities.has(ids.foot), "foot waits for its boss puppet")
 	_check_client_ids(client, gold_type, bullet_type)
 	client.set_process(true)
@@ -219,14 +219,14 @@ func _check_warm_pools(client: Node, unit_path: String) -> void:
 		if client._types[k] == unit:
 			idx = k
 	var expected = pool[-1] if not pool.empty() else null
-	var taken: Node = client._spawn(idx)
+	var taken: Node = client._mirror._spawn(idx)
 	_t._check(
 		taken != null and taken == expected and taken.is_inside_tree() and taken.visible
 		and not taken.dead and client._warm._taken.get(unit_path) == 1
 		and not taken.has_meta(client._warm.PREPARED_META),
 		"a spawn takes a prepared puppet, no new one, and counts it as used"
 	)
-	client._despawn(taken)
+	client._mirror._despawn(taken)
 	_t._check(client._pose._layouts.has(unit_path), "its pose layout was derived while loading")
 	var manager: Node = main._effects_manager
 	var hits: Array = main._pool.get(manager.hit_particles.get_instance_id(), [])
@@ -357,21 +357,21 @@ func _check_client_ids(client: Node, gold_type: int, bullet_type: int) -> void:
 	var id := 60001
 	var a := _single(id, gold_type, Vector2(200, 300), 1000)
 	var b := _single(id, gold_type, Vector2(1800, 300), 1033)
-	client._apply_entities(a, a, 1.0)
+	client._mirror._apply_entities(a, a, 1.0)
 	var node = client._entities.get(id)
-	client._apply_entities(a, b, 0.5)
+	client._mirror._apply_entities(a, b, 0.5)
 	_t._check(
 		node != null and node.global_position == Vector2(1800, 300),
 		"implausible jump snaps instead of lerping (%s)" % [node.global_position if node else null]
 	)
 	var near := _single(id, gold_type, Vector2(1830, 300), 1066)
-	client._apply_entities(b, near, 0.5)
+	client._mirror._apply_entities(b, near, 0.5)
 	_t._check(
 		node != null and node.global_position == Vector2(1815, 300),
 		"plausible motion still interpolated"
 	)
 	var as_bullet := _single(id, bullet_type, Vector2(1830, 300), 1100)
-	client._apply_entities(near, as_bullet, 1.0)
+	client._mirror._apply_entities(near, as_bullet, 1.0)
 	var replaced = client._entities.get(id)
 	_t._check(
 		replaced != null and replaced != node and replaced is Projectile,
@@ -380,14 +380,14 @@ func _check_client_ids(client: Node, gold_type: int, bullet_type: int) -> void:
 
 
 func _check_puppet_pool(client: Node, bullet_type: int) -> void:
-	var bullet: Node = client._spawn(bullet_type)
-	client._despawn(bullet)
+	var bullet: Node = client._mirror._spawn(bullet_type)
+	client._mirror._despawn(bullet)
 	var pooled: bool = is_instance_valid(bullet) and not bullet.is_inside_tree()
-	var again: Node = client._spawn(bullet_type)
+	var again: Node = client._mirror._spawn(bullet_type)
 	_t._check(
 		pooled and again == bullet and bullet.is_inside_tree(),
 		"client reuses a pooled projectile puppet"
 	)
-	client._despawn(again)
+	client._mirror._despawn(again)
 	client._reset_battle_state()
 	_t._check(not is_instance_valid(bullet), "pooled puppets freed with the battle")

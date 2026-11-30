@@ -83,7 +83,7 @@ func fill(client: Node, main: Node, types: Dictionary) -> int:
 	var firsts := {}
 	for path in scenes:
 		var scene: PackedScene = scenes[path]
-		if not client._boss_present(scene):
+		if not client._mirror._boss_present(scene):
 			continue
 		_scenes[path] = scene
 		client._pose.layout_of(path)
@@ -135,7 +135,7 @@ static func _default_count(node: Node) -> int:
 
 
 # Into the tree once (its _ready runs as for a puppet the battle makes), then into main's pool the
-# way the game pools it, so BattleClient._spawn and FeedbackMirror.explode take it from there.
+# way the game pools it, so EntityMirror._spawn and FeedbackMirror.explode take it from there.
 static func _make(client: Node, main: Node, scene: PackedScene, node: Node) -> void:
 	var pool_id: int = scene.get_instance_id()
 	if not main._pool.has(pool_id):
@@ -145,7 +145,7 @@ static func _make(client: Node, main: Node, scene: PackedScene, node: Node) -> v
 		node.sound_played = true
 		node._hitbox.disable()
 	else:
-		client._container_for(node).add_child(node)
+		client._mirror._container_for(node).add_child(node)
 	node.pool_id = pool_id
 	node.set_meta(PREPARED_META, scene.resource_path)
 	PuppetEntity.puppetize(node)

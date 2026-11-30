@@ -17,7 +17,7 @@ func _init(tests: Node) -> void:
 # The client's die() frees the tree's Pivot (Pivot._on_Enemy_died), like the game. A reused
 # puppet gets its Pivot back as soon as the host's entity sends one.
 func test_pivot_restore(client: Node, tree: Node, host_pose: PoolRealArray):
-	client._despawn(tree)
+	client._mirror._despawn(tree)
 	yield(_t.get_tree(), "idle_frame")
 	yield(_t.get_tree(), "idle_frame")
 	_t._check(tree.get_node_or_null("Pivot") == null, "client die() freed the tree puppet's pivot")
@@ -29,7 +29,7 @@ func test_pivot_restore(client: Node, tree: Node, host_pose: PoolRealArray):
 		var scene = client._types[idx]
 		if scene is PackedScene and scene.resource_path == tree.filename:
 			type_idx = idx
-	var reused: Node = client._spawn(type_idx)
+	var reused: Node = client._mirror._spawn(type_idx)
 	_t._check(reused == tree, "tree puppet reused from the pool")
 	if reused != tree:
 		return

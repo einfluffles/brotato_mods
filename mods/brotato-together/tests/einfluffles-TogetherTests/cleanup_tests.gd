@@ -406,11 +406,11 @@ func _measure(host: Node, client: Node):
 		views.append(Snapshot.resolve(Snapshot.parse(msg[1]), cache))
 	parse_usec = OS.get_ticks_usec() - parse_usec
 	var spawn_usec := OS.get_ticks_usec()
-	client._apply_entities(views[0], views[1], 0.5)
+	client._mirror._apply_entities(views[0], views[1], 0.5)
 	spawn_usec = OS.get_ticks_usec() - spawn_usec
 	var frame_usec := OS.get_ticks_usec()
 	for i in range(1, 29):
-		client._apply_entities(views[i], views[i + 1], 0.5)
+		client._mirror._apply_entities(views[i], views[i + 1], 0.5)
 	frame_usec = OS.get_ticks_usec() - frame_usec
 	print(
 		(
@@ -428,12 +428,12 @@ func _measure(host: Node, client: Node):
 	empty["flags"] = PoolByteArray()
 	empty["poses"] = {}
 	empty.erase("index")
-	client._apply_entities(views[-1], empty, 1.0)
+	client._mirror._apply_entities(views[-1], empty, 1.0)
 	yield(tree.create_timer(2.5), "timeout")
 	var again: Dictionary = views[-1].duplicate()
 	again.erase("index")
 	var respawn_usec := OS.get_ticks_usec()
-	client._apply_entities(again, again, 1.0)
+	client._mirror._apply_entities(again, again, 1.0)
 	respawn_usec = OS.get_ticks_usec() - respawn_usec
 	print(
 		"  info: client respawns %d pooled puppets in %.1f ms (%.0f usec each)"

@@ -155,7 +155,7 @@ func run(together: Node):
 	ProgressData.settings.hp_bar_on_bosses = true
 
 	# An older host drops a dead goat from its snapshots: the puppet stays lying, as before.
-	client._despawn(cgoat)
+	client._mirror._despawn(cgoat)
 	t._check(
 		not cgoat.dead and cgoat.is_inside_tree(),
 		"a scapegoat that leaves the snapshots stays on the client (dead %s)" % cgoat.dead
@@ -166,7 +166,7 @@ func run(together: Node):
 # The destroyed egg's puppet comes back from main's pool for a new egg: no bar until its first
 # hit, no health of the last one.
 func _test_egg_reuse(client: Node, pooled: Node, egg_type: int) -> void:
-	var node = client._spawn(egg_type)
+	var node = client._mirror._spawn(egg_type)
 	t._check(node == pooled, "a new egg reuses the pooled puppet")
 	if node != pooled:
 		return
@@ -175,7 +175,7 @@ func _test_egg_reuse(client: Node, pooled: Node, egg_type: int) -> void:
 		"reused egg shows no bar and keeps no health (%s)" % _bar(node)
 	)
 	t._check(node.player_index == -1, "reused pet puppet drops die_visual's stand-in player")
-	client._despawn(node)
+	client._mirror._despawn(node)
 
 
 func _leave(client: Node, host: Node, bars_option: bool) -> void:
