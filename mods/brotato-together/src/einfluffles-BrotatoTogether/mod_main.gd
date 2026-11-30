@@ -98,6 +98,7 @@ func _ready() -> void:
 	transport = _add("net/steam_transport.gd", "Transport")
 	if not transport.setup("%s/p%s" % [MOD_ID, Protocol.VERSION]):
 		ModLoaderLog.error("Steam transport unavailable; brotato:together disabled", LOG_NAME)
+	_add("sync/scene_keep.gd", "SceneKeep").setup(transport)
 
 	session = _add("session/session.gd", "Session")
 	session.setup(transport)
