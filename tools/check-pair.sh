@@ -231,7 +231,7 @@ prepare_ref() {
     ref="$(last_release)" || return 1
     if [ -z "$ref" ]; then
       skip_why="no tag brotato-together/* has another protocol than this worktree's"
-      skip_why+=" (p$(protocol_of)); to run it: $variable=<tag of another protocol>"
+      skip_why+=" (p$(protocol_of)); to run it: $variable=<ref of another protocol>"
       return 3
     fi
   fi
@@ -427,9 +427,17 @@ took=$(($(date +%s) - started))
 ran=$((${#scenarios[@]} - skipped))
 skip_note=""
 [ "$skipped" = 0 ] || skip_note=", $skipped skipped"
+# The skips again after the last line, on stderr: a "| tail -1" still shows them.
+skip_warnings() {
+  for scenario in "${scenarios[@]}"; do
+    [ -z "${skipped_why[$scenario]:-}" ] || echo "warning: $scenario skipped: ${skipped_why[$scenario]}" >&2
+  done
+}
 if [ "$failed" -gt 0 ]; then
   echo "FAILED ($failed of $ran scenarios$skip_note, ${took} s)"
+  skip_warnings
   exit 1
 fi
 [ "${PAIR_KEEP:-0}" = 1 ] || [ -n "${PAIR_DIR:-}" ] || rm -rf "$work"
 echo "passed ($ran scenarios$skip_note, ${took} s)"
+skip_warnings
