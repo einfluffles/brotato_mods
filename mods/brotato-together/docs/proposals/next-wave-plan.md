@@ -454,9 +454,8 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
     remaining_ban_token) sets them on the `PlayerRunData` and skips the deserialize. No separate
     hot part.
   - Late join, resync and `peer_ready`: whole parts, as today.
-  - **Parse depth:** `JSON.parse` has no depth limit, so deeply nested text can crash a client
-    (stack overflow), on today's JSON wire as well. R4 stays on JSON, so it must guard the parse
-    depth before `JSON.parse`, or ship together with R5 (whose decoder has a depth limit).
+  - **Parse depth:** R4 stays on JSON, so it must bound the nesting depth of received text before
+    `JSON.parse`, or ship together with R5 (whose decoder has a depth limit).
   - `Protocol.VERSION` plus one, set at the last rebase.
 - **Acceptance** (replay tool, the maintainer's late-run saves with both DLCs and the three Cosmic
   mods, Docker): exact on every state under the oracle; shop later states at most 20 KB (today
