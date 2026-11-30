@@ -125,11 +125,12 @@ CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
   that side runs brotato:together of a git ref (`last_release`: the newest tag
   `brotato-together/*` whose protocol, `net/protocol.gd`'s `VERSION`, is not this worktree's;
   only such a build is turned away, and right after a release the newest tag has this worktree's
-  protocol). Without such a tag the scenario is skipped with an info line, not failed;
-  `tools/check-pair.sh --last-release` prints the tag. Its `src/` comes from `git archive` into
-  the run's folder (`refs/`; Git for Windows through WSL's interop when the checkout is a Windows
-  worktree) and is mounted with this worktree's dev mod over a second mount of the same game,
-  `/proj-ref`: nothing is copied.
+  protocol). Without such a tag the scenario is skipped, not failed, with a warning that names
+  the variable to set (`PAIR_CLIENT_REF`, below); `tools/check-pair.sh --last-release` prints the
+  tag. Its `src/` comes from `git archive` into the run's folder (`refs/`; Git for Windows through
+  WSL's interop when the checkout is a Windows worktree: the interop drains a Windows process's
+  stdin, so `git.exe` gets `/dev/null`) and is mounted with this worktree's dev mod over a second
+  mount of the same game, `/proj-ref`: nothing is copied.
   `PAIR_CLIENT_REF=<ref>` or `PAIR_HOST_REF=<ref>` replace the ref of such a scenario (the other
   direction: `PAIR_HOST_REF=brotato-together/2026-11-23-1930`).
 - `BT_LOCAL_SCENARIO`, `BT_LOCAL_RUN` and `BT_LOCAL_PEERS` make each game run its part of the
