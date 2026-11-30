@@ -7,9 +7,9 @@
 #
 # Every mod is loaded from a zip (--mods-path, the Workshop switched off as in tools/check.sh -p),
 # because a Workshop mod comes as one and zips and folders cannot be mixed in one game. Both DLCs
-# are made available by the dev mod (DlcBorrow, as for a client that borrows them). Saves from a
-# modded game need those mods too, or the game silently drops their items: -m takes a mod folder
-# (one with a manifest.json; zipped here) or a mod zip (a Workshop zip, copied). Unlike
+# are made available by the dev mod (replay_dlcs.gd: registered as the game does for owned DLCs).
+# Saves from a modded game need those mods too, or the game silently drops their items: -m takes a
+# mod folder (one with a manifest.json; zipped here) or a mod zip (a Workshop zip, copied). Unlike
 # tools/check.sh -p, the game runs without MALLOC_PERTURB_ and with glibc's tcache: both slow
 # every allocation and distort the parse and deserialize times this measures.
 #

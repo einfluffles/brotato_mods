@@ -16,10 +16,10 @@ extends Node
 #   REPLAY_LABEL      the report's name (default "replay"; the runners pass docker or game-engine)
 #   REPLAY_SEED       seed of the game's random numbers before each capture (default 1)
 
-const ReplayDlcs := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_dlcs.gd")
-const Sequences := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_sequences.gd")
-const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
-const Report := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_report.gd")
+# Its scripts are loaded in _run, never preloaded: they preload brotato:together's run state
+# files, and tools/check-pair.sh and play-local.ps1 load every dev mod next to an older release
+# of brotato:together that lacks them (a parse error there turns mods off at the next boot).
+const DIR := "res://mods-unpacked/einfluffles-RunStateReplay/"
 const PREFIX := "REPLAY: "
 
 var _out := ""
@@ -46,9 +46,13 @@ func _run() -> void:
 	var repeat := int(max(1, int(_env("REPLAY_REPEAT", "3"))))
 	var wanted := OS.get_environment("REPLAY_SEQUENCES")
 	var random_seed := int(_env("REPLAY_SEED", "1"))
-	var owned: Array = ReplayDlcs.own_all().ids
+	var replay_dlcs = load(DIR + "replay_dlcs.gd")
+	var sequences_script = load(DIR + "replay_sequences.gd")
+	var replay = load(DIR + "replay.gd")
+	var report = load(DIR + "replay_report.gd")
+	var owned: Array = replay_dlcs.own_all().ids
 	ItemService.init_unlocked_pool()  # the shop's pools with them
-	var sequences = Sequences.new(get_tree())
+	var sequences = sequences_script.new(get_tree())
 	sequences.notes.append(
 		"DLCs: %s%s"
 		% [
@@ -67,7 +71,7 @@ func _run() -> void:
 		captured.append(sequences.capture_saves(saves))
 	if _wants(wanted, "shop") or _wants(wanted, "levelup"):
 		seed(random_seed)
-		if Sequences.load_run(saves[-1].run).empty():
+		if sequences_script.load_run(saves[-1].run).empty():
 			_quit("%s: not loadable" % saves[-1].label, 1)
 			return
 		var shop = sequences.capture_shop()
@@ -81,10 +85,10 @@ func _run() -> void:
 	var results := []
 	for seq in captured:
 		print(PREFIX + "replaying %s (%d states, %d times)" % [seq.name, seq.steps.size(), repeat])
-		var result := {"name": seq.name, "rows": Replay.measure(seq, repeat)}
+		var result := {"name": seq.name, "rows": replay.measure(seq, repeat)}
 		results.append(result)
-		print(PREFIX + Report.line(result))
-	var text: String = Report.markdown(results, sequences.notes, label, repeat)
+		print(PREFIX + report.line(result))
+	var text: String = report.markdown(results, sequences.notes, label, repeat)
 	_write("report-%s.md" % label, text)
 	_write(
 		"report-%s.json" % label,
