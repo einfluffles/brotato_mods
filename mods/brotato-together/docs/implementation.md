@@ -1552,8 +1552,8 @@ Kozmik's hazards hit them without a telegraph.
   `custom_colors/`, `custom_constants/`, `custom_styles/`) for storage only once it is set, so
   such a name is taken when the `Control` lists it at all (Kozmik's countdown label sets a font
   and a colour; the same rule holds for runtime scenes). The rest is as for scenes. A template is
-  rebuilt once into a prototype out of the tree, whose `CPUParticles2D.amount` (at most 1024) and
-  `fixed_fps` (at most 60) and `Line2D.round_precision` (at most 32) are clamped. A rejected one
+  rebuilt once into a prototype out of the tree, after the template rules (allowlist, ranges,
+  finite values: [FX template rules](#fx-template-rules)), which the host runs too. A rejected one
   gets one warning and its nodes are not shown.
 - **Snapshots.** Every snapshot lists every mirrored node, in the order the host took them
   (parents before children), so a lost snapshot leaves nothing behind and needs no spawn or gone
@@ -1602,7 +1602,7 @@ Kozmik's hazards hit them without a telegraph.
 - **Logs** (at most 16 warnings per battle and side). Host: "A C made in code cannot go to
   clients: why", "A C made in code is too big for clients (N B)", "More than 256 FX nodes: the
   others are not mirrored", "More than 256 FX templates in a battle". Client: "Rejected the host's
-  FX template I: why".
+  FX template I: why". Both: "Dropped C.p from an FX template: why".
 - **Bandwidth.** 85 tweened sprites (scale and alpha change every snapshot, Kozmik's cap per
   helper) make 1050 B of FX section per snapshot (12.4 B per node), 30.8 KB/s per client at
   30 Hz, and 2637 B in the snapshot that spawns them all (suite `fx_mirror`, headless). Not yet
@@ -1621,7 +1621,42 @@ Kozmik's hazards hit them without a telegraph.
 
 #### FX template rules
 
-Suite `fx_rules` (`fx_rules_tests.gd`). To be written with the template allowlist.
+`sync/fx_rules.gd` (`RULES`, `check`, `build`, `host_check`), suite `fx_rules`
+(`fx_rules_tests.gd`). A host could freeze a client with one template: `CPUParticles2D.preprocess`
+1e9 simulates for ever when the node starts, and an `AnimatedSprite` whose `speed_scale` times its
+animation's speed is huge loops on frame steps too small to change the time left. So a template
+holds only what the rules allow, the same on both sides:
+
+- **Allowlist.** `RULES`: per engine class (the node's or inline resource's class, then the classes
+  it extends) property -> rule: any plain value, a range (int, float or `Vector2` per axis, the
+  value held to it), an enum (0 to n - 1), a resource (inline of given classes, or by a path with
+  given extensions; `<file>::<id>` by the file's), a shader parameter (plain or a texture by path)
+  or SpriteFrames' animations (frames by texture path, speed held). A theme override or shader
+  parameter goes by its prefix (`custom_colors/`, `shader_param/`). A property without a rule, or
+  whose value is outside it, is dropped from the template with one warning naming class and
+  property; the node still builds. An inline resource is described with every stored property, so
+  every stored property of the resource classes has a rule (a material's `next_pass` only empty).
+  Left out on purpose: `process_priority`, `unique_name_in_owner`, tooltips and focus paths, a
+  `Polygon2D`'s `polygons`, `bones` and `skeleton`.
+- **Ranges** (beyond the classes' own): particles `preprocess` 0 to 10 s, `speed_scale` 0 to 8,
+  `lifetime` 0.01 to 60 s, `fixed_fps` 0 to 60 (`amount` is a snapshot value, at most 1024);
+  `AnimatedSprite.speed_scale` 0 to 8 (Godot 3 takes none below 0); an animation's speed 0 to
+  120 frames per second; `Line2D.round_precision` 1 to 32; sprite and particle material frames 1 to
+  1024; sizes and offsets that only place what is drawn up to 4096.
+- **Finite.** A float that is not finite (also inside a `Vector2`, `Color`, `Rect2`, an array or a
+  pooled array, an inline resource or an animation) refuses the template. A property without a
+  rule is dropped first, whatever it holds.
+- **Same function.** `FxRules.build` (size, `check`, then `SceneDescription.rebuild_node`) is the
+  client's `_rebuild`. The host runs it once per node it describes (`host_check`, first line of
+  `FxHost._template_of`) and frees the node: a description a client would reject is not recorded
+  (the node and its FX children are not mirrored, one warning), and what goes out is the checked
+  description, without the dropped properties and with the values held. Cost on the headless test
+  game: about 230 us per described node next to 360 us for the describe; a template cache before
+  the describe saves both.
+- **Probes** (suite `fx_rules`): `preprocess` 1e9, an `AnimatedSprite` with `speed_scale` 1e30 and
+  an inline `SpriteFrames` at speed 1e30, and particles at every limit with 1024 of them, each
+  built, added to the tree and run 5 frames: 35, 35 and 52 ms (5 idle frames: 20 ms), under the
+  100 ms the suite allows. Before, the first two never returned.
 
 #### FX capture cost on the host
 

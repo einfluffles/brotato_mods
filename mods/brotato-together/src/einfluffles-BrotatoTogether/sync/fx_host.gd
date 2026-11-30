@@ -185,7 +185,7 @@ func _parent_ref(main: Node, parent: Node, live: Dictionary) -> Array:
 
 
 func _template_of(node: Node, new_template: FuncRef) -> int:
-	var description = _describe(node)
+	var description = FxRules.host_check(_describe(node), _skipped, _warned)
 	if description is String:
 		var why: String = description
 		_warn(why, "A %s made in code cannot go to clients: %s" % [node.get_class(), why])

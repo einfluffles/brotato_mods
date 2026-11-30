@@ -76,26 +76,12 @@ func define(idx, description) -> void:
 
 # The prototype of a template, or why not. What snapshots carry is never in a template.
 func _rebuild(description):
-	var size := var2bytes(description).size()
-	if size > FxRules.MAX_TEMPLATE_BYTES:
-		return "%d B" % size
-	if typeof(description) == TYPE_ARRAY and description.size() == 3:
-		var properties = description[1]
-		if typeof(properties) == TYPE_ARRAY:
-			for j in range(0, properties.size(), 2):
-				if typeof(properties[j]) == TYPE_STRING and _skipped.has(properties[j]):
-					return "the value %s" % properties[j]
-	var built = SceneDescription.new().rebuild_node(
-		description, FxRules.CLASSES, FxRules.RESOURCE_CLASSES
-	)
-	if built is CPUParticles2D:
-		built.fixed_fps = int(clamp(built.fixed_fps, 0, FxRules.MAX_FIXED_FPS))
-		built.amount = int(clamp(built.amount, 1, FxRules.MAX_AMOUNT))
-	if built is Line2D:
-		built.round_precision = int(clamp(built.round_precision, 1, FxRules.MAX_ROUND_PRECISION))
-	if built is Node:
-		built.set_meta(FX_META, true)
-	return built
+	var built = FxRules.build(description, _skipped, _warned)
+	if built is String:
+		return built
+	var node: Node = built[1]
+	node.set_meta(FX_META, true)
+	return node
 
 
 # Frees what this battle made and starts over. Nodes still listed are in the tree (a node that
