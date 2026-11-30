@@ -359,10 +359,14 @@ static func _checked(klass: String, properties: Array, resources: Array, skipped
 	if properties.size() % 2 != 0:
 		return "malformed properties"
 	var kept := []
+	var seen := {}
 	for j in range(0, properties.size(), 2):
 		var name = properties[j]
 		if typeof(name) != TYPE_STRING:
 			return "the property %s" % [name]
+		if seen.has(name):  # rebuild_node sets the last, the rules would read the first
+			return "the property %s twice" % name
+		seen[name] = true
 		if skipped.has(name):
 			return "the value %s" % name
 		var rule := rule_of(klass, name)
@@ -385,8 +389,11 @@ static func _checked(klass: String, properties: Array, resources: Array, skipped
 # A particle template's preprocess, held so that it cannot run again every frame (see
 # MIN_PREPROCESS_SPEED). properties: checked, so its values are plain and finite.
 static func _hold_preprocess(properties: Array, warned: Dictionary) -> void:
-	var at := properties.find("preprocess")
-	if at < 0 or at % 2 != 0:
+	var at := -1
+	for j in range(0, properties.size(), 2):  # names only: a value may be the string too
+		if properties[j] == "preprocess":
+			at = j
+	if at < 0:
 		return
 	var speed := float(_value_of(properties, "speed_scale", 1.0))
 	var lifetime := float(_value_of(properties, "lifetime", 1.0))

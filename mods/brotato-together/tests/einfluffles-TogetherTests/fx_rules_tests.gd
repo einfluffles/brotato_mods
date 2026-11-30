@@ -242,6 +242,34 @@ func _test_ranges() -> void:
 			got != null and is_equal_approx(got, held[label][1]),
 			"preprocess held to %s: %s (%s)" % [held[label][1], label, got]
 		)
+	# A name twice would pass the rules with its first value and be set with its last.
+	var twice := {
+		"lifetime 1 then 1/60": ["lifetime", 1.0, "fixed_fps", 60, "lifetime", 1.0 / 60],
+		"speed_scale 1 then 0": ["speed_scale", 1.0, "speed_scale", 0.0],
+		"fixed_fps 60 then 30": ["lifetime", 1.0 / 30, "fixed_fps", 60, "fixed_fps", 30],
+		"preprocess 0 then 10": ["preprocess", 0.0, "preprocess", 10.0],
+	}
+	for label in twice:
+		var props: Array = ["preprocess", 10.0] + twice[label]
+		if label.begins_with("preprocess"):
+			props = twice[label]
+		var checked = FxRules.check(["CPUParticles2D", props, []], FxRules.skipped(), {})
+		t._check(checked is String, "a property twice is refused: %s (%s)" % [label, checked])
+	# A value that is the string "preprocess" does not hide the name after it.
+	var hidden = FxRules.check(
+		["CPUParticles2D", ["angle", "preprocess", "preprocess", 10.0, "speed_scale", 0.0], []],
+		FxRules.skipped(),
+		{}
+	)
+	var hidden_value = null
+	if hidden is Array:
+		for j in range(0, hidden[1].size(), 2):
+			if hidden[1][j] == "preprocess":
+				hidden_value = hidden[1][j + 1]
+	t._check(
+		hidden is String or (typeof(hidden_value) == TYPE_REAL and hidden_value == 0.0),
+		"a string value named like preprocess does not hide it (%s)" % [hidden]
+	)
 	t._check(
 		FxRules.preprocess_for(6.0, 0, 42) == 6.0,
 		"Kozmik's ember layer (42 particles, preprocess 6 s) keeps its preprocess"
