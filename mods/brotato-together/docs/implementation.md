@@ -2405,6 +2405,39 @@ after two warm-up rounds.
 - `mod_main._enter_client_view` takes the previous scene out of the tree before the view becomes
   the current scene, like `change_scene` does.
 
+### Battle scene kept loaded
+
+`sync/scene_keep.gd`. Every wave, host and clients enter the battle with
+`change_scene("res://main.tscn")` (the host's game through `MenuData.game_scene`, the client in
+`BattleClient`). Between waves nothing holds `main.tscn`: a running scene's nodes do not reference
+the PackedScene they came from, so in the shop its sub-scenes and the resources only they use leave
+the `ResourceLoader` cache, which holds every resource only as long as something references it.
+Each wave then loaded them again, and that load also queued the first image of three 512x512
+`NoiseTexture`s (acid, fire and petrol puddle scenes), which the engine generates on the main thread
+in the same frame. Spike I1 measured the two at about 400 of the 600 to 800 ms of a wave's entry
+([wave start report](proposals/wave-start-and-panels.md)).
+
+- **The hold.** On the transport's `lobby_ready` (host and client) `SceneKeep` keeps
+  `load("res://main.tscn")`. Its scene state references every sub-scene, script, texture and sound,
+  which keep theirs, so `change_scene` gets the cached scene back at once and only instances it. A
+  second `lobby_ready` keeps the one hold. A mod that takes over `main.tscn`'s path still wins:
+  `change_scene` loads by path.
+- **Release.** `lobby_left` drops it, so a solo game afterwards loads the scene each wave as the game
+  does. A new lobby takes it again.
+- **Cost.** Taking it costs one scene load in the frame the lobby is ready (headless about 80 ms
+  plus 65 ms of deferred work; on players' machines about what one wave entry saves). Memory: the
+  scene's own resources stay during the shop and the menus of a session (about 5 MB of files; the
+  headless suite reads 640 resources and 25 MB static memory, from source scripts and without
+  textures; the real game's figure is not measured).
+- **Shared resources.** Resources of `main.tscn` the game changes during a wave now survive into the
+  next one. The ones found are set again in every `main._ready` (`_background`'s gradient colour,
+  the tile set's texture); styleboxes are `duplicate()`d before they change.
+- **Tests** (`wave_start`): taken on `lobby_ready`, released on `lobby_left`, none of main's 556
+  dependencies loaded again while held (294 without it), `change_scene` still enters a new
+  `main.tscn`, and after the lobby the scene loads as without one. It prints `load()`, its deferred
+  work and `instance()` with and without the hold (headless: 86, 66 and 63 ms without, 0, 0 and
+  55 ms with).
+
 ## 7. Screens
 
 ### The shared model: local view, decisions to the host

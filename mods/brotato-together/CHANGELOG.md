@@ -14,6 +14,8 @@ upload; three of them are marked where the upload may have differed.
   Kozmik's item effects, enemy hazards and zone events, and the stampede's warning arrow and line.
   Before, only the host saw them, and a client could be hit by a hazard it never saw. Kozmik's
   sounds now play on clients too. Host and clients need this update (protocol 36).
+- Online co-op: a wave starts faster, for the host and for clients: the battle screen stays loaded
+  for the whole session instead of loading again after every shop.
 
 ## 2026-11-29 19:32 UTC
 
