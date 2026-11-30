@@ -45,9 +45,11 @@ const PARENT_ENTITY := FxCodec.Parent.ENTITY
 const PARENT_FX := FxCodec.Parent.FX
 
 var templates := []  # idx -> description
-# For a host report (T1): live (records now), spawned (records made), describes (full ones),
-# dropped (reason -> {mod id -> nodes}: "cap", "parent", "describe", "size", "templates"; the mod
-# id from res://mods-unpacked/<id>/ of the node's script or texture, else "unknown").
+# For a host report (T1): live (records, set in each capture and when one leaves), spawned
+# (records made), describes (full ones), dropped (reason -> {mod id -> nodes}: "cap", "parent",
+# "describe", "size", "templates"; the mod id from res://mods-unpacked/<id>/ of the node's script
+# or texture, else of its nearest ancestor's script, else "unknown"). "parent" also counts the
+# game's own code-made nodes anywhere in the tree; classes outside FxRules.CLASSES never count.
 var counters := {"live": 0, "spawned": 0, "describes": 0, "dropped": {}}
 
 var _skipped := FxRules.skipped()  # names a template never holds
@@ -116,6 +118,7 @@ func _on_exiting(key: int) -> void:
 	if record != null:
 		_ids.erase(record[Rec.ID])
 		_records.erase(key)
+		counters.live = _records.size()
 
 
 # The snapshot's FX entries (FxCodec). live: the net ids of this snapshot's entities;
@@ -342,9 +345,10 @@ func _describe(node: Node):
 
 
 # What its description depends on, read without a property list: [class, script path, the raw
-# value of each name _sig_names gives]. Equal signatures make equal descriptions: inline
-# resources go by content and an inline resource seen twice by its first index, as describe_node
-# encodes them. null when it cannot stand for one (a resource inside itself, too deep).
+# value of each name _sig_names gives, and those names where they are not the class's]. Equal
+# signatures make equal descriptions: inline resources go by content and an inline resource seen
+# twice by its first index, as describe_node encodes them. null when it cannot stand for one (a
+# resource inside itself, too deep).
 func _signature(node: Node):
 	_sig_seen.clear()
 	_sig_inline = 0
@@ -355,15 +359,18 @@ func _signature(node: Node):
 		signature.append(node.get(name))
 	for name in names[1]:
 		signature.append(_sig_value(node.get(name), 0))
+	if names[2]:
+		signature.append_array([names[0], names[1]])
 	_sig_seen.clear()
 	return signature if _sig_ok else null
 
 
-# [plain names, deep names] (values that may hold resources, arrays or dictionaries): the names
-# a description of it can hold, a superset. The stored ones of its class, those its class hides
-# in some states (usage 0: CPUParticles2D's emission shape values) and a Control's theme
+# [plain names, deep names (values that may hold resources, arrays or dictionaries), named]: the
+# names a description of it can hold, a superset. The stored ones of its class, those its class
+# hides in some states (usage 0: CPUParticles2D's emission shape values) and a Control's theme
 # overrides (stored once set). A script with _get_property_list, or a resource that is not a
-# FIXED_RESOURCES one, gives its own stored names; with _get, all of them are deep.
+# FIXED_RESOURCES one, gives its own stored names; with _get, all of them are deep. named: the
+# names are not the class's alone (an own list, or a script), so the signature holds them too.
 func _sig_names(object: Object, node: bool) -> Array:
 	var script = object.get_script()
 	var klass := object.get_class()
@@ -372,7 +379,7 @@ func _sig_names(object: Object, node: bool) -> Array:
 		return cached
 	var own: bool = script != null and object.has_method("_get_property_list")
 	own = own or not node and (script != null or not klass in FIXED_RESOURCES)
-	var names := [[], []]
+	var names := [[], [], own or script != null]
 	var model: Object = _default_of(klass) if node and not own else object
 	for property in model.get_property_list():
 		var name: String = property.name
@@ -421,6 +428,8 @@ func _sig_value(value, depth: int):
 				content.append(value.get(name))
 			for name in names[1]:
 				content.append(_sig_value(value.get(name), depth + 1))
+			if names[2]:
+				content.append_array([names[0], names[1]])
 			_sig_seen[value] = _sig_inline
 			_sig_inline += 1
 			return content
@@ -443,21 +452,29 @@ static func _script_path(object: Object) -> String:
 	return script.resource_path if script is Script else ""
 
 
-# Not mirrored: counted by reason and mod (counters).
+# Not mirrored: counted by reason and mod (counters): the mod of its script or texture, else of
+# the nearest ancestor's script (Kozmik's helpers make script-less nodes under their own).
 func _drop(node: Node, reason: String) -> void:
-	var mod := "unknown"
-	var script = node.get_script()
 	var texture = node.get("texture")
-	for path in [
-		script.resource_path if script is Script else "",
-		texture.resource_path if texture is Texture else "",
-	]:
-		if path.begins_with(MODS_DIR) and path.find("/", MODS_DIR.length()) > 0:
-			mod = path.substr(MODS_DIR.length()).split("/")[0]
-			break
+	var mod := _mod_of(_script_path(node))
+	if mod == "":
+		mod = _mod_of(texture.resource_path if texture is Texture else "")
+	var up: Node = node.get_parent()
+	while mod == "" and up != null:
+		mod = _mod_of(_script_path(up))
+		up = up.get_parent()
+	if mod == "":
+		mod = "unknown"
 	var by_mod: Dictionary = counters.dropped.get(reason, {})
 	by_mod[mod] = by_mod.get(mod, 0) + 1
 	counters.dropped[reason] = by_mod
+
+
+# The <id> of a res://mods-unpacked/<id>/ path, else "".
+static func _mod_of(path: String) -> String:
+	if path.begins_with(MODS_DIR) and path.find("/", MODS_DIR.length()) > 0:
+		return path.substr(MODS_DIR.length()).split("/")[0]
+	return ""
 
 
 # Of its class, not of its script: read from the class's default node.

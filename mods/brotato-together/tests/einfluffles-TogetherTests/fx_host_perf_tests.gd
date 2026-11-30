@@ -25,15 +25,17 @@ const CAP_NODES := 40
 const STEADY_NODES := 85
 const MIN_SPEEDUP := 3.0
 const NOT_TRIED := ["unique_name_in_owner"]  # wants an owner
-# A Node2D whose script lists a stored property of its own: describe_node takes it.
+# A Node2D whose script lists a stored property of its own, named by `listed`: describe_node
+# takes it.
 const OWN_PROPERTY_SCRIPT := """extends Node2D
+var listed := "extra"
 var _extra := 1
 func _get_property_list():
-	return [{"name": "extra", "type": TYPE_INT, "usage": PROPERTY_USAGE_STORAGE}]
+	return [{"name": listed, "type": TYPE_INT, "usage": PROPERTY_USAGE_STORAGE}]
 func _get(property):
-	return _extra if property == "extra" else null
+	return _extra if property == listed else null
 func _set(property, value):
-	if property == "extra":
+	if property == listed:
 		_extra = value
 		return true
 	return false
@@ -308,6 +310,22 @@ func _deep_pairs() -> Array:
 	b.set_script(script)
 	b.set("extra", 2)
 	pairs.append(["a script's own stored property", a, b, true])
+	# Own property lists name their values: equal values under other names are other templates,
+	# whichever node comes first.
+	for order in ["", " (other order)"]:
+		a = Node2D.new()
+		a.set_script(script)
+		b = Node2D.new()
+		b.set_script(script)
+		b.set("listed", "other")
+		pairs.append(["a script's own property by another name" + order, a, b, true])
+		if order != "":
+			pairs[-1] = [pairs[-1][0], b, a, true]
+		a = _themed("font_color")
+		b = _themed("font_color_shadow")
+		pairs.append(["an inline theme's colour by another name" + order, a, b, true])
+		if order != "":
+			pairs[-1] = [pairs[-1][0], b, a, true]
 	a = Polygon2D.new()
 	a.polygons = [PoolIntArray([0, 1, 2])]
 	b = Polygon2D.new()
@@ -363,6 +381,15 @@ func _test_deep_values() -> void:
 	first.free()
 	second.free()
 	fx.stop()
+
+
+# A Label whose inline Theme sets one Label colour to red.
+static func _themed(colour_name: String) -> Label:
+	var theme := Theme.new()
+	theme.set_color(colour_name, "Label", Color.red)
+	var label := Label.new()
+	label.theme = theme
+	return label
 
 
 static func _material_sprite(blend: int) -> Sprite:
@@ -583,7 +610,9 @@ func _test_counters() -> void:
 	var hud := Sprite.new()
 	hud.texture = texture
 	layer.add_child(hud)
-	layer.add_child(HAZARD.new())
+	var hazard := HAZARD.new()
+	layer.add_child(hazard)
+	hazard.add_child(ColorRect.new())  # no script or texture: its ancestor's mod
 	var label := Label.new()
 	label.hint_tooltip = "user://x"  # no description takes it
 	_main.add_child(label)
@@ -593,14 +622,19 @@ func _test_counters() -> void:
 		_main.add_child(sprites[-1])
 	_drain(fx, 0)
 	sprites[0].free()
+	var live_at_once: int = fx.counters.live
 	_capture(fx, 50)
 	var parent: Dictionary = fx.counters.dropped.get("parent", {})
 	var describe: Dictionary = fx.counters.dropped.get("describe", {})
 	t._check(
-		parent.get(MOD_ID, 0) == 2,
-		"nodes under a parent clients lack count for the mod of their script or texture %s"
+		parent.get(MOD_ID, 0) == 3,
+		(
+			"nodes under a parent clients lack count for the mod of their script, texture or "
+			+ "nearest scripted ancestor %s"
+		)
 		% [fx.counters.dropped]
 	)
+	t._check(live_at_once == 2, "a record that leaves counts at once (%d live)" % live_at_once)
 	t._check(describe.get("unknown", 0) == 1, "a node no description takes counts by reason")
 	t._check(
 		fx.counters.spawned == 3 and fx.counters.live == 2 and fx.counters.describes == 2,

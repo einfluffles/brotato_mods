@@ -1700,24 +1700,34 @@ node in every snapshot cost most of the rest. `FxHost.capture` now:
   shader's parameters); one used twice goes by its first index and one inside itself gives no
   signature, as `describe_node` encodes them; a resource with a file goes by its path. A node
   script with `_get_property_list` gives its own stored names, one with `_get` has all its values
-  read deep. Equal signatures make equal descriptions, so a signature seen before takes its
+  read deep. Where the names are not the class's alone (an own property list, or a script), the
+  signature holds the names too, so equal values under other names (another theme colour,
+  another name a script lists) are another signature. Equal signatures make equal descriptions,
+  so a signature seen before takes its
   template (or the reason it has none) without a describe; another one is described and
   remembered (1024 per battle, then the cache starts again). Several signatures can name one
   template: templates are still keyed by their bytes. Floats compare as a Dictionary key does,
   so `-0.0` and `0.0` are one signature: such nodes share the first one's template.
-- **At most 16 describes a snapshot** (`MAX_DESCRIBES`). From there on new nodes wait in
-  `_pending` for the next snapshot, in the order they came, so a parent is taken before its
-  child. A pending node that leaves the tree before its turn is dropped (`tree_exiting`).
+- **At most 16 describes a snapshot** (`MAX_DESCRIBES`). From there on every new node waits in
+  `_pending` for the next snapshot, also one whose template is known, in the order they came,
+  so a parent is taken before its child. A pending node that leaves the tree before its turn is
+  dropped (`tree_exiting`).
 - **Values.** A record keeps its values raw, and a value is quantized only when its raw value
   changed. A value whose wire value has not changed for `REFRESH` (15) snapshots leaves the
   record's `ACTIVE` list and is read only in its node's refresh: a change of it goes out there (at
-  most 14 snapshots late), 3 times, and it is read in every snapshot again. A new node takes the
+  most 14 snapshots late), 3 times, and it is read in every snapshot again. So any value still
+  for half a second that then changes (a node made visible later, `emitting` turned on, a first
+  movement) can reach clients up to 14 snapshots (0.47 s) late. A new node takes the
   wire values of the last node born with its template where the raw values are equal.
 - **No ready peer, no capture** (`BattleHost._build_snapshot`): the FX section is empty and new
   nodes wait in `_pending`.
-- **Counters** (`FxHost.counters`, for a host report): `live`, `spawned`, `describes`, and
-  `dropped` by reason (`cap`, `parent`, `describe`, `size`, `templates`) and mod id (the
-  `res://mods-unpacked/<id>/` of the node's script or texture, else `unknown`).
+- **Counters** (`FxHost.counters`, for a host report): `live` (set in each capture and when a
+  record's node leaves), `spawned`, `describes`, and `dropped` by reason (`cap`, `parent`,
+  `describe`, `size`, `templates`) and mod id (the `res://mods-unpacked/<id>/` of the node's
+  script or texture, else of its nearest ancestor's script, else `unknown`). `parent` also
+  counts the game's own code-made nodes anywhere in the tree (`node_added` is tree-wide), and a
+  node of a class outside `CLASSES` is never taken, so it is never counted: unsupported classes
+  need another source.
 - **Measured** on the game's engine (`BrotatoLocal.exe`, a stub project, 85 sprites with an
   inline `CanvasItemMaterial`, scale and alpha changing in every snapshot; one machine under
   other load, old and new in one process): a new node whose template exists 28 us (was 205 us),
