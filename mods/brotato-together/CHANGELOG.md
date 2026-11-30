@@ -16,8 +16,9 @@ upload; three of them are marked where the upload may have differed.
   sounds now play on clients too. Host and clients need this update (protocol 36).
 - Online co-op: a wave starts faster, for the host and for clients: the battle screen stays loaded
   for the whole session instead of loading again after every shop.
-- Online co-op: a client's freeze at the start of a wave is shorter, mostly late in a run: the
-  enemies and effects it prepares for the wave now come over its first frames.
+- Online co-op: the freeze when a wave starts on a client no longer includes preparing the
+  wave's enemies and effects (up to about 0.2 s late in a run). They are now prepared during the
+  wave's first frames.
 
 ## 2026-11-29 19:32 UTC
 

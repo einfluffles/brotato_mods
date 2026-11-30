@@ -1364,25 +1364,43 @@ nodes another mod or the game makes in code during a wave have fx ids of their o
     `tools\check-window.ps1 -Suites wave_start` ([docs/testing.md](../../../docs/testing.md#with-real-graphics)).
   - **Over frames (W3):** making them all in the loading frame added "puppet setup" to the
     wave-entry stall: 25 to 179 ms in real sessions, growing over a run as more scenes reach their
-    counts (I1, [wave start report](proposals/wave-start-and-panels.md)). A fill now takes at most
-    8 frames: each makes an even share of what is left (the last one all of it) and goes on while
-    it has used less than 4 ms, so a small fill is done in one frame. Not a pure time budget: the
-    GPU wait above comes once per frame that instances particles, so a few big batches cost fewer
-    waits than many small ones, and 8 frames (about 130 ms at 60 fps) end before a wave's first
-    enemies come (a birth takes 1 s on the host). Measured headless (suite `battle_perf`, 200
-    nodes of 7 scenes, the most a fill makes; three runs): one frame 56 to 59 ms, over 8 frames
-    the worst 10 to 12 ms; a unit costs about 0.3 ms there, an effect a quarter of it. The real
-    sessions' 179 ms would be about 25 ms per frame instead of 179 ms in the stall; the 18 ms of a
-    local game-engine session fit in 2 to 4 frames.
-    - A spawn before the fill reaches its scene instances a fresh puppet, as without pools, and
-      the fill makes one fewer of that scene, so the battle ends up with as many as one frame made.
-    - The fill stops when its battle ends (`remember`, from the battle's state reset) or its scene
-      is gone or replaced (checked every frame before touching it); the instance kept to tell an
-      unseen scene's kind is freed. What was planned still counts for the next battle's counts.
-    - Its frames add to the client report's "puppet setup", and its log line names the frames and
-      the worst one. **Open:** validated headless only. In a real session the wave-entry
-      stall's "puppet setup" should drop to `_freeze` and the plan (a few ms), with no new slow
-      frames in the first second of a wave.
+    counts (I1, [wave start report](proposals/wave-start-and-panels.md)). A fill now starts in the
+    second frame after the loading one: `idle_frame` comes before `ClientReport._process`, so
+    nodes made in the first one would still count to the stall's report frame. It takes at most 8
+    frames: each makes an even share of what is left (the last one all of it) and goes on while it
+    has used less than 4 ms, so a small fill is done in one frame. Not a pure time budget: the GPU
+    wait above comes once per frame that instances particles, so a few big batches cost fewer waits
+    than many small ones, and 8 frames (about 130 ms at 60 fps) end before a wave's first enemies
+    come (a birth takes 1 s on the host).
+    - **Slow frames:** a fill could pay that wait in each of its frames where the old one paid it
+      once, inside the stall. So each frame measures the one before it: its whole time minus the
+      batch's nodes after the first (the first pays the wait when instancing does; else the wait
+      shows after the batch, in the draw). Over 50 ms (ClientReport's slow frame; a 30 fps frame
+      is 33 ms, a slow PC's wait reads as 57 to 100 ms, a fast PC's is about 3) and the next frame
+      makes the rest: at most two such frames. A PC under 20 fps always rushes this way.
+    - **Measured headless** (suite `battle_perf`, 200 nodes of 7 scenes, the most a fill makes;
+      four runs): one frame 56 to 60 ms; over 8 frames the worst 10 to 12 ms, about 60 to 70 ms in
+      all; rushed after the first frame (forced) 2 frames, the worst about 63 ms. A unit costs
+      about 0.3 ms there, an effect a quarter of it. Headless has no GPU wait. The real sessions'
+      179 ms of CPU would be about 22 ms in each of 8 frames, plus whatever wait each frame pays;
+      the 18 ms of a local game-engine session fit in 2 to 4 frames.
+    - A spawn or an explosion before the fill reaches its scene instances a fresh one, as without
+      pools (`EntityMirror` counts units in `_fresh`, `FeedbackMirror.fresh` explosions), and the
+      fill makes one fewer of that scene, so the battle ends up with as many as one frame made.
+    - The fill stops when its battle ends (`remember`, from the battle's state reset, also on a
+      second BATTLE_START) or its scene is gone or replaced without a BATTLE_END (checked every
+      frame before touching it); the instance kept to tell an unseen scene's kind is freed, also
+      when the `WarmPools` is dropped mid-fill. What was planned still counts for the next
+      battle's counts.
+    - **Open:** validated headless only; needs `tools\check-window.ps1 -Suites
+      battle_perf,wave_start` (real GPU waits) and a real session. In the host's log, the
+      ClientReport "entered main.tscn" stall line's "puppet setup" should drop to `_freeze` and
+      the plan (a few ms). The fill's later frames mark "puppet setup" in their own frames, which
+      reach the host only as a 10 s window's worst marks when that frame took 50 ms or more: so a
+      window whose worst frame names "puppet setup" in the first seconds of a wave is a fill frame
+      that paid a wait. The client's own log has the fill's line: "Prepared N puppets and effects
+      for the battle in F frames (worst W ms, T in all)", with "(rushed after a slow one)" when
+      the slow-frame rule cut it short.
 
 ### Scenes made at run time
 
