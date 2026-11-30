@@ -3742,8 +3742,9 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 
 `sync/host_report.gd`, one per `BattleHost`, writes the host's own telemetry into its log
 (`einfluffles-BrotatoTogether:HostReport`). Nothing goes over the wire. Its hooks in
-`BattleHost`: `begin` before `_build_snapshot`, `capture_fx` around `FxHost.capture`, `snapshot`
-after `var2bytes`, and `battle_end` in `_end_battle`.
+`BattleHost`: `watch` in `_watch_fx` (main's ready), `begin` before `_build_snapshot`,
+`capture_fx` around `FxHost.capture`, `snapshot` after `var2bytes` and before the send, and
+`battle_end` in `_end_battle`.
 
 - **Every 10 s of battle** (300 snapshots, paused time not counted) one line: build time average
   and worst (`_build_snapshot` plus `var2bytes`), of which the FX capture; bytes per snapshot
@@ -3752,19 +3753,28 @@ after `var2bytes`, and `battle_end` in `_end_battle`.
   battle's templates and types so far. At the battle's end the rest of the window gets a line too.
 - **At the battle's end** one line with the code-made visual nodes clients did not get, the 5
   largest by reason and mod id: `FxHost.counters.dropped` (`cap`, `parent`, `describe`, `size`,
-  `templates`) and the report's own `class <name>`. `FxHost` filters classes outside
-  `FxRules.CLASSES` before counting, so the report counts them itself: code-made `CanvasItem`s
-  entering `main`, `_gpe_container` or a player, through `child_entered_tree`. A tree-wide
-  `node_added` would cost about 1 us per node entering the tree, and the game's pooled containers
-  (effects, explosions, gold, entities) are filled many times a snapshot in a busy wave, so they
-  and nodes under entities are not watched. `parent` also counts the game's own code-made nodes
-  (a HUD sprite under a `CanvasLayer` is `parent (unknown)`).
+  `templates`) and the report's own `class <name>`.
+- **`class <name>`.** `FxHost` filters classes outside `FxRules.CLASSES` before counting, so the
+  report counts them itself, from main's ready on: code-made visual nodes (`CanvasItem`s that are
+  not `NOT_VISUAL`: collision shapes and areas, 2D audio players, `Position2D`, `RayCast2D`, paths,
+  visibility notifiers and the like) entering `main`, `_gpe_container` or a player, through
+  `child_entered_tree`, and the code-made nodes they hold as they enter (a hazard's particles and
+  light). A script can rename its node's class: one that is no engine class is `class other`.
+  Not counted: nodes added later to a code-made node already in the tree, nodes under entities,
+  and the other containers (`_effects`, `_explosions`, gold, consumables, entities, births, fire
+  puddles). A tree-wide `node_added` would cost every node entering the tree, and those pooled
+  containers are filled many times a snapshot in a busy wave. Acid and petrol puddles are pooled
+  into `_gpe_container`, a few a second.
+- **Baseline.** `parent` also counts the game's own code-made nodes anywhere in the tree, so every
+  vanilla battle ends with a line like "24 parent (unknown), 2 parent
+  (einfluffles-BrotatoTogether)". Subtract it when reading a real log.
 - **Nothing personal.** Numbers, engine class names, fixed reasons and mod ids. A mod id is the
-  folder of `res://mods-unpacked/<id>/` of the node's script or texture (`FxHost` also takes the
-  nearest scripted ancestor's), with letters, digits, `_`, `.` and `-` only, else `other`; a
-  node without one is `unknown`.
-- **Cost.** About 4.4 us per snapshot and 1 us per node entering a watched parent, measured
-  headless by the suite `host_report` (CPU time, a stub capture).
+  folder of `res://mods-unpacked/<id>/` of the node's script or texture, else of the nearest
+  code-made node above it in the walked subtree (`FxHost` takes the nearest scripted ancestor's),
+  with letters, digits, `_`, `.` and `-` only, else `other`; a node without one is `unknown`.
+- **Cost**, measured headless by the suite `host_report` (CPU time, a stub capture): about 4.5 us
+  per snapshot; per node entering a watched parent up to 0.5 us for a scene's node, 0.5 to 1 us
+  for one made in code of a mirrored class, 3 to 5 us for a counted one.
 
 **Traffic.** `Session.send_reliable` notes every message with its encoded size, per peer. Steam's
 queue is asked after every message of 4 KB or more, and after smaller ones at most once per 250 ms
