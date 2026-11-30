@@ -1081,7 +1081,53 @@ those small).
 
 #### Items by id
 
-`sync/run_gear_ids.gd` (not written yet).
+`sync/run_gear_ids.gd`, a library (not wired in yet; R4 uses it for the pipeline's `compact` and
+`expand` of `g<N>` and `s`). Most weapons and items of a run print the same JSON as the game's own
+resource of their id, so an entry of a gear part (`weapons`, `items`) or of the shop's offered and
+locked items (`[item, wave value]` per player) travels as:
+
+| Form | When |
+|---|---|
+| `[my_id]` | it prints the same JSON as the base of `my_id` |
+| `[my_id, set]` | these top-level fields differ from the base or are new (new ones follow the base's fields, in `set`'s order) |
+| `[my_id, set, removed]` | and these fields of the base are missing |
+| the dictionary | no resource has the id, the peer asked for the id in full, a non-String `my_id` or field name, fields in an order the forms above cannot give |
+| `[0, value]` | an entry that is an Array already (the game never makes one) |
+
+Strings and null pass unchanged. The patch is on top-level fields only: a cursed or mutated
+item's effects differ as a whole (every value scaled, effects replaced), so a deeper patch gains
+little. A field counts as the base's when `var2bytes` of both is equal or both print the same
+JSON: a run loaded from a save has floats where the resource has ints, which print alike.
+
+**The base** of an id is the resource of `ItemService` (items, then weapons, then characters),
+serialized after `EffectArgs` gave its effects their custom args. The items of a run share their
+effect objects with the resource (`Resource.duplicate` copies the effects list, not the effects),
+and `Effect.get_text` adds the custom args to the shared effect the first time a text is shown;
+settled up front, the base is the same whether a side has shown the text or not. Each side takes
+a base once per id and session and keeps it as a snapshot, so a later change of the resource
+changes nothing that side encodes or expands.
+
+**Different game data.** `base_hash(my_id)` is the hash of the base as a client parses it. The
+host announces it once per id and peer (`ids_in`, `hashes`); the client's `accept` keeps the ids
+whose own base hashes the same and returns the others (another mod version, a missing mod, a
+resource changed at run time), which the host then sends that peer in full (`full_ids` of
+`compact_part`). `expand_part` never expands an id it has not accepted: it returns
+`{value: null, need: [ids]}`, and a malformed entry `{value: null, error}`.
+
+**Caches.** One instance per side and session: bases, the host's encodings (keyed by `var2bytes`
+of the item, so a hit is an equal item, never a hash collision), the client's expansions and the
+accepted ids, each at most 8192 entries; `clear()` empties them. `expand_part` returns fresh
+copies (the game keeps references into what it deserializes, `ItemData.tags` for one).
+
+**Measured** on the user's late saves (Docker, both DLCs and the three Kozmik mods, the replay's
+three sequences, 30 states): exact under the oracle on every state; of 467 to 486 entries per
+state 215 to 222 are `[my_id]`, 121 to 130 cursed and 115 to 120 mutated entries are patched, 15
+to 17 others (a weapon with `dmg_dealt_last_wave`, items whose effects differ from the resource);
+gear and shop text 46 to 47% of the full text (713 to 749 KB to 331 to 353 KB). Host: 95 to 110
+ms for the first compact of a session (every base taken), 13 to 20 ms per full state after;
+client expand 10 to 13 ms per full state. The `run_gear_ids` suite rounds every weapon, item and
+character of `ItemService` with both DLCs (689) and a cursed copy of each that can be cursed
+(614) through print and parse, and the fixture run to an exact client state.
 
 #### Part encodings
 
