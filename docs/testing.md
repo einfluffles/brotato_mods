@@ -424,10 +424,14 @@ real game window instead (`powershell -ExecutionPolicy Bypass -File ...` if scri
   game's own one holds the real saves and logs.
 - `-Engine game` runs the game's own engine instead: `BrotatoLocal.exe` as
   [Play locally](#play-locally) copies it to `%LOCALAPPDATA%\brotato-modtools\play\engine` (run
-  `tools\play-local.ps1` once first), or the exe given with `-Godot`. Its game copy,
-  `reference-local` next to the other one, lacks the line `_custom_features="steam"` as
+  `tools\play-local.ps1` once first), or a copy of the engine under another name given with
+  `-Godot` (the installed `Brotato.exe` next to its `.pck` would run the real game and ignore the
+  copy; the script refuses it). Its game copy, `reference-local`, is a second full copy of the
+  game next to the other one (about 570 MB) and lacks the line `_custom_features="steam"` as
   `play-local.ps1`'s does: with it the game's engine would start through Steam. Use it for numbers
-  of the release build the players run (`-Suites late_load` for the entity load harness).
+  of the release build the players run (`-Suites late_load` for the entity load harness), not as
+  a correctness gate: a release build prints no `SCRIPT ERROR` line for a script error (it may
+  crash instead), and its stdout is buffered, so a crash or a timeout leaves no output.
 - `-Mod mods\<folder>` picks the mod (default brotato-together). Without `-Suites`, every line of
   its test mod's `shards.txt` runs in its own game process, one after the other, with the mods its
   `+<mod folder>` names (`tools\check-window.ps1 -Mod mods\brotato-trade` runs brotato:trade's

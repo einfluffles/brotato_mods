@@ -34,6 +34,7 @@ $Game = Join-Path $Cache $(if ($Engine -eq "game") { "reference-local" } else { 
 $UserDir = "BrotatoModTests"
 # Engine errors of every run that are not the mods': no Steam here, the logs deleted on purpose
 # (Invoke-Run), the engine's own reports at exit. Then errors the tests cause on purpose.
+# Matched as plain text, not as regular expressions.
 $KnownErrors = @(
     "No run state for the host's",  # menu_puppet_tests: a run screen without its run
     # non_finite_tests, upgrades_change, shop_gear_change, selection: a NaN or an unreadable run
@@ -43,7 +44,8 @@ $KnownErrors = @(
     "Can't open workshop folder",
     'Steam singleton not available',
     'Steam transport unavailable',
-    'Steam not logged on (steam id 0)',  # session_lifecycle: a fake Steam that is not logged on
+    'Steam not logged on (steam id 0)',  # session_lifecycle; the game's engine at every boot
+    'User class not found, Steam may not be initialized',  # the game's engine (-Engine game)
     'CrashReporter: Failed to find engine logs',
     'Condition "_first != nullptr" is true',
     'Resources still in use at exit',
@@ -58,11 +60,14 @@ if (-not (Test-Path (Join-Path $ModDir "tests"))) {
     Write-Error "$Mod has no tests/"
 }
 
-if ($Godot -eq "" -and $Engine -eq "game") {
-    $Godot = Join-Path $Cache "play\engine\BrotatoLocal.exe"
+if ($Engine -eq "game") {
+    if ($Godot -eq "") { $Godot = Join-Path $Cache "play\engine\BrotatoLocal.exe" }
     if (-not (Test-Path $Godot)) {
         Write-Error "no $($Godot): run tools\play-local.ps1 once (it copies it) or pass -Godot"
     }
+    # A .pck next to the engine (the installed Brotato.exe) is the real game: --path is ignored.
+    $pck = [IO.Path]::ChangeExtension($Godot, ".pck")
+    if (Test-Path $pck) { Write-Error "$pck exists: pass a copy of the engine under another name" }
 } elseif ($Godot -eq "") {
     $GodotDir = Join-Path $Cache "godot-$GodotVersion"
     $Godot = Join-Path $GodotDir "Godot_v$GodotVersion-stable_win64.exe"
@@ -169,7 +174,7 @@ function Invoke-Run([string]$RunSuites, [string[]]$Others) {
             $at = ($stderr[($i + 1)..($i + 2)] -join " ")
             if ($line -match "in base 'Nil'|set_locale" -or $at -match 'SteamPlatform') { continue }
         } elseif ($line -match '^ERROR: ') {
-            if ($KnownErrors | Where-Object { $line -match $_ }) { continue }
+            if ($KnownErrors | Where-Object { $line.Contains($_) }) { continue }
         } else {
             continue
         }
