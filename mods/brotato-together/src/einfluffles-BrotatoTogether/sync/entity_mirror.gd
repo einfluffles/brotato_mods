@@ -38,6 +38,7 @@ const KIND_ANIMATED := 8  # has an update_animation of its own (pets)
 const KIND_POSE := 16  # its scene has parts sync/pose.gd moves
 
 var _client: Node  # BattleClient
+# _entities, _last_positions and _despawned are BattleClient's too: clear them, never reassign.
 var _entities := {}  # net id -> node
 var _entity_types := {}  # net id -> type idx of its node
 var _entity_kinds := {}  # net id -> KIND_* bits of its node
@@ -79,6 +80,7 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 	Snapshot.index_of(from, 0)  # builds the index
 	var from_index: Dictionary = from.index
 	var max_jump: float = MAX_INTERP_SPEED * max(to.t - from.t, 1) / 1000.0
+	var pose = _client._pose
 	for i in ids.size():
 		var id := ids[i]
 		var node = _entities.get(id)
@@ -134,7 +136,7 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 			if not placed and kind & KIND_BIRTH:
 				PuppetEntity.start_birth(node, str(_client._type_data.get(types[i])))
 			if fresh:
-				_client._pose.spawned(node, _client._main)
+				pose.spawned(node, _client._main)
 		if kind & KIND_ANIMATED and not node.dead:
 			node.update_animation(position - last)
 		var bit: int = i * Snapshot.FLAG_BITS
@@ -152,7 +154,7 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 		if node.visible == hidden:
 			node.visible = not hidden
 		if kind & KIND_POSE:  # also without values: the host's parts are gone then
-			_client._pose.apply(node, from_poses.get(j, _no_pose), poses.get(i, _no_pose), alpha)
+			pose.apply(node, from_poses.get(j, _no_pose), poses.get(i, _no_pose), alpha)
 	if not new_to:
 		return
 	var alive := {}

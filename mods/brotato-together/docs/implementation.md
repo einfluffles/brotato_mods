@@ -1317,7 +1317,8 @@ nodes another mod or the game makes in code during a wave have fx ids of their o
 - **Records.** The host keeps `[net id, type idx, kind bits, node, quantized x / y, still count]`
   per mirrored node (`BattleHost._record`), the client the kind bits of each puppet
   (`EntityMirror._kind_of`, `sync/entity_mirror.gd`). The per-snapshot and per-frame loops read
-  those records and do not ask every node what it is. A record is dropped when its node leaves the tree or is respawned.
+  those records and do not ask every node what it is. A record is dropped when its node leaves the
+  tree or is respawned.
 - **Client.** A puppet that did not move is not moved. An entity that moves faster than 6000 px/s is
   snapped, not interpolated. An id that comes back with another type is respawned. Puppets of
   non-Entity scenes (projectiles, gold, consumables) are pooled per type like the game's Entity

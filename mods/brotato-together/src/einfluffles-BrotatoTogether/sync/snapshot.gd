@@ -306,6 +306,7 @@ static func _sprite_moved(weapons: PoolRealArray, k: int) -> bool:
 	)
 
 
+# Wire primitives, copied as they are into sync/snapshot_events.gd: change both together.
 static func _put_position(buf: StreamPeerBuffer, position: Vector2) -> void:
 	buf.put_16(_quantize(position.x, POS_SCALE))
 	buf.put_16(_quantize(position.y, POS_SCALE))
