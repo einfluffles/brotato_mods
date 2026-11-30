@@ -31,17 +31,24 @@ const EFFECTS := {
 const MAX_PER_TYPE := 40
 const MAX_TOTAL := 200
 # A fill takes at most MAX_FRAMES frames and makes for at least FRAME_USEC in each, so a small one
-# is done in one frame (docs: Prepared puppets).
+# is done in one frame. After a frame that took SLOW_FRAME_USEC outside its nodes (a GPU wait on a
+# slow PC: 57 to 100 ms; a 30 fps frame: 33), the next one makes the rest (docs: Prepared
+# puppets).
 const MAX_FRAMES := 8
 const FRAME_USEC := 4000
+const SLOW_FRAME_USEC := 50000
 
 # Scene path -> how many to make (0: none). Kept across battles.
 var needed := {}
 var last_fresh := {}  # the last battle's instanced ones per scene path
 var max_frames := MAX_FRAMES
 var frame_usec := FRAME_USEC
-var frames := 0  # of the last fill
-var worst_frame_usec := 0  # of the last fill
+var slow_usec := SLOW_FRAME_USEC
+# Of the last fill:
+var frames := 0
+var worst_frame_usec := 0
+var spent_usec := 0
+var hurried := false  # a slow frame: the rest in the next one
 var _prepared := {}  # this battle: scene path -> to make here
 var _taken := {}  # this battle: scene path -> made here and used
 var _fresh := {}  # this battle: scene path -> instanced in it (none left in the pool)
@@ -50,7 +57,8 @@ var _queue := []  # [PackedScene, effect name or ""]: one node each
 var _next := 0
 var _firsts := {}  # scene path -> the instance that told an unseen scene's kind
 var _made := {}  # this fill: scene path -> made
-var _spent_usec := 0
+var _last_idle_usec := 0  # 0: the fill's first idle frame is still to come
+var _last_rest_usec := 0  # the last batch without its first node
 var _tree: SceneTree = null  # filling
 var _client: Node = null
 var _main: Node = null
@@ -98,7 +106,8 @@ func fill(client: Node, main: Node, types: Dictionary) -> int:
 	stop()
 	frames = 0
 	worst_frame_usec = 0
-	_spent_usec = 0
+	spent_usec = 0
+	hurried = false
 	var scenes := {}  # path -> PackedScene, each once (a scene can have several type indices)
 	for idx in types:
 		var scene = types[idx]
@@ -147,6 +156,13 @@ func fill(client: Node, main: Node, types: Dictionary) -> int:
 	return _queue.size()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:  # dropped mid-fill
+		for path in _firsts:
+			if is_instance_valid(_firsts[path]):
+				_firsts[path].free()
+
+
 func filling() -> bool:
 	return _tree != null
 
@@ -161,6 +177,8 @@ func stop() -> void:
 	_made = {}
 	_queue = []
 	_next = 0
+	_last_idle_usec = 0
+	_last_rest_usec = 0
 	if _tree != null and _tree.is_connected("idle_frame", self, "_on_idle_frame"):
 		_tree.disconnect("idle_frame", self, "_on_idle_frame")
 	_tree = null
@@ -170,7 +188,8 @@ func stop() -> void:
 
 
 # One frame of the fill: an even share of what is left (the last frame all of it), and more while
-# the frame has used less than frame_usec.
+# the frame has used less than frame_usec. Not in the frame right after the loading one: this
+# signal comes before ClientReport's _process, so that frame still counts to the stall.
 func _on_idle_frame() -> void:
 	if not (
 		is_instance_valid(_client) and is_instance_valid(_main) and _main.is_inside_tree()
@@ -179,16 +198,27 @@ func _on_idle_frame() -> void:
 		stop()  # the battle ended or its scene went
 		return
 	var started := OS.get_ticks_usec()
+	var previous := _last_idle_usec
+	_last_idle_usec = started
+	if previous == 0:
+		return
+	# The first node of a frame pays the GPU wait if instancing does; else it shows after the batch.
+	if frames > 0 and started - previous - _last_rest_usec > slow_usec:
+		hurried = true
 	var rest := _queue.size() - _next
-	var quota := int(ceil(float(rest) / max(1, max_frames - frames)))
+	var quota := rest if hurried else int(ceil(float(rest) / max(1, max_frames - frames)))
+	var first_usec := -1
 	while _next < _queue.size():
 		_step(_queue[_next])
 		_next += 1
+		if first_usec < 0:
+			first_usec = OS.get_ticks_usec() - started
 		quota -= 1
 		if quota <= 0 and OS.get_ticks_usec() - started >= frame_usec:
 			break
 	var usec := OS.get_ticks_usec() - started
-	_spent_usec += usec
+	_last_rest_usec = usec - first_usec
+	spent_usec += usec
 	worst_frame_usec = int(max(worst_frame_usec, usec))
 	frames += 1
 	ClientReport.mark(ClientReport.Mark.PUPPET_SETUP, usec)
@@ -198,8 +228,11 @@ func _on_idle_frame() -> void:
 	stop()
 	ModLoaderLog.info(
 		(
-			"Prepared %d puppets and effects for the battle in %d frames (%.1f ms, worst %.1f)"
-			% [count, frames, _spent_usec / 1000.0, worst_frame_usec / 1000.0]
+			"Prepared %d puppets and effects for the battle in %d frames%s (worst %.1f ms, %.1f in all)"
+			% [
+				count, frames, " (rushed after a slow one)" if hurried else "",
+				worst_frame_usec / 1000.0, spent_usec / 1000.0
+			]
 		),
 		LOG_NAME
 	)
@@ -211,7 +244,8 @@ func _step(entry: Array) -> void:
 		_make_effect(_main, scene)
 		return
 	var path := scene.resource_path
-	if _made[path] + _fresh.get(path, 0) >= _prepared[path]:
+	var fresh: int = _fresh.get(path, 0) + _client._feedback.fresh.get(path, 0)  # units, explosions
+	if _made[path] + fresh >= _prepared[path]:
 		return  # the battle instanced them before the fill got here
 	var node: Node = _firsts[path] if _firsts.has(path) else scene.instance()
 	_firsts.erase(path)

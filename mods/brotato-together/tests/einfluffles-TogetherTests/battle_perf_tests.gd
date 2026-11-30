@@ -179,15 +179,14 @@ func test_battle(together: Node):
 	var used: int = warm._taken.get(unit_path, 0) + warm._fresh.get(unit_path, 0)
 	var needed := int(max(used, warm._prepared.get(unit_path, 0) / 2))
 	var cut = _slow_fill(client, unit_path)
-	yield(_t.get_tree(), "idle_frame")
-	yield(_t.get_tree(), "idle_frame")
+	for _i in 3:
+		yield(_t.get_tree(), "idle_frame")
 	var first: Node = cut._firsts.get(unit_path)
 	_check_puppet_pool(client, bullet_type)  # ends with the battle's state reset
 	yield(_t.get_tree(), "idle_frame")
 	yield(_t.get_tree(), "idle_frame")
 	_t._check(
-		cut.frames >= 1 and not cut.filling() and cut._queue.empty() and first != null
-		and not is_instance_valid(first),
+		cut.frames >= 1 and _stopped(cut) and first != null and not is_instance_valid(first),
 		"a fill stops when its battle ends (after %d frames), its spare instance freed" % cut.frames
 	)
 	_t._check(
@@ -195,6 +194,7 @@ func test_battle(together: Node):
 		"what the battle used (%d %s) is what the next one makes" % [needed, unit_path.get_file()]
 	)
 	client.set_process(true)
+	yield(_check_restarts(client, start), "completed")
 	client._leave_battle()
 	Puppet.set_active(false)
 	host.set_process(true)
@@ -437,34 +437,46 @@ func _check_fill_frames(client: Node, unit_path: String):
 		if client._warm.needed[path] > 0:
 			needed[path] = client._warm.MAX_PER_TYPE
 			types[types.size()] = client._warm._scenes[path]
-	var runs := []
-	for max_frames in [1, client._warm.MAX_FRAMES]:
+	var runs := []  # one frame; over frames; every frame slow (the rest after the first)
+	for limits in [[1, 1000000], [client._warm.MAX_FRAMES, 1000000], [client._warm.MAX_FRAMES, 0]]:
 		var before := _pool_sizes(main)
 		var warm = client.WarmPools.new()
 		warm.needed = needed.duplicate()
-		warm.max_frames = max_frames
+		warm.max_frames = limits[0]
+		warm.slow_usec = limits[1]
 		var started := OS.get_ticks_usec()
 		var count: int = warm.fill(client, main, types)
 		var plan_usec := OS.get_ticks_usec() - started
 		yield(_filled(warm), "completed")
-		runs.append([count, warm.frames, warm.worst_frame_usec, plan_usec, _added(main, before)])
+		runs.append(
+			[
+				count, warm.frames, warm.worst_frame_usec, warm.spent_usec, plan_usec,
+				_added(main, before), warm.hurried
+			]
+		)
 	print(
 		(
 			"  info: warm pools, %d nodes of %d scenes: one frame %.1f ms; over %d frames the"
-			+ " worst %.1f ms; decided in the loading frame in %.1f ms"
+			+ " worst %.1f ms, %.1f in all; rushed after a slow frame: %d frames, the worst %.1f"
+			+ " ms; decided in the loading frame in %.1f ms"
 		)
 		% [
 			runs[1][0], needed.size(), runs[0][2] / 1000.0, runs[1][1], runs[1][2] / 1000.0,
-			runs[1][3] / 1000.0
+			runs[1][3] / 1000.0, runs[2][1], runs[2][2] / 1000.0, runs[1][4] / 1000.0
 		]
 	)
 	_t._check(
 		runs[0][1] == 1 and runs[1][1] > 1 and runs[1][1] <= client._warm.MAX_FRAMES
-		and runs[0][0] == runs[1][0] and runs[0][4].hash() == runs[1][4].hash(),
+		and runs[0][0] == runs[1][0] and runs[0][5].hash() == runs[1][5].hash()
+		and not runs[1][6],
 		(
 			"over %d frames the pools get what one frame made (%d nodes, %d pools)"
-			% [runs[1][1], runs[1][0], runs[1][4].size()]
+			% [runs[1][1], runs[1][0], runs[1][5].size()]
 		)
+	)
+	_t._check(
+		runs[2][1] == 2 and runs[2][6] and runs[2][5].hash() == runs[0][5].hash(),
+		"after a slow frame the next one makes the rest (%d frames)" % runs[2][1]
 	)
 	var unit: PackedScene = load(unit_path)
 	var idx := -1
@@ -474,22 +486,31 @@ func _check_fill_frames(client: Node, unit_path: String):
 	var pool_id := unit.get_instance_id()
 	var kept: Array = main._pool[pool_id]
 	main._pool[pool_id] = []
+	var explosion: PackedScene = load(EXPLOSION)
+	var explosions: int = _pool_sizes(main).get(explosion.get_instance_id(), 0)
 	var saved = client._warm
 	var early = client.WarmPools.new()
-	early.needed = {unit_path: client._warm.ENEMIES}
+	early.needed = {unit_path: client._warm.ENEMIES, EXPLOSION: client._warm.EXPLOSIONS}
 	client._warm = early
-	early.fill(client, main, {0: unit})
+	early.fill(client, main, {0: unit, 1: explosion})
 	var spawned: Node = client._mirror._spawn(idx)
+	client._feedback.fresh[EXPLOSION] = 1  # as FeedbackMirror.explode counts one
 	var fresh_ok: bool = (
 		spawned != null and spawned.is_inside_tree() and not spawned.has_meta(early.PREPARED_META)
 		and early._fresh.get(unit_path) == 1
 	)
 	yield(_filled(early), "completed")
 	client._warm = saved
+	client._feedback.fresh.erase(EXPLOSION)
 	var made: int = main._pool[pool_id].size()
+	var exploded: int = main._pool[explosion.get_instance_id()].size() - explosions
 	_t._check(
-		fresh_ok and made == client._warm.ENEMIES - 1,
-		"a spawn before the fill gets to its scene is a fresh puppet; the fill makes %d" % made
+		fresh_ok and made == client._warm.ENEMIES - 1 and exploded == client._warm.EXPLOSIONS - 1,
+		(
+			"a spawn or explosion before the fill gets to its scene is fresh; the fill makes %d"
+			+ " units, %d explosions"
+		)
+		% [made, exploded]
 	)
 	client._mirror._despawn(spawned)
 	for node in main._pool[pool_id]:
@@ -497,16 +518,60 @@ func _check_fill_frames(client: Node, unit_path: String):
 	main._pool[pool_id] = kept
 	var cut = _slow_fill(client, unit_path)
 	var first: Node = cut._firsts.get(unit_path)
-	yield(_t.get_tree(), "idle_frame")
-	yield(_t.get_tree(), "idle_frame")
+	for _i in 3:
+		yield(_t.get_tree(), "idle_frame")
 	cut.remember()
 	_t._check(
-		cut.frames >= 1 and not cut.filling() and first != null and not is_instance_valid(first)
+		cut.frames >= 1 and _stopped(cut) and first != null and not is_instance_valid(first)
 		and cut.needed.get(unit_path) == client._warm.ENEMIES / 2,
 		"remember() mid-fill stops it, frees its spare instance, halves its plan (%s)"
 		% [cut.needed.get(unit_path)]
 	)
+	cut = _slow_fill(client, unit_path)
+	first = cut._firsts.get(unit_path)
+	cut = null
+	_t._check(
+		first != null and not is_instance_valid(first), "a fill dropped mid-way frees its spare"
+	)
 	_restore_pools(main, sizes)
+
+
+func _stopped(warm) -> bool:
+	return (
+		not warm.filling() and warm._queue.empty() and warm._firsts.empty()
+		and not _t.get_tree().is_connected("idle_frame", warm, "_on_idle_frame")
+	)
+
+
+# A second BATTLE_START during a fill, then a scene that replaces the battle's without a
+# BATTLE_END: each stops the fill before it touches the old scene. One node per frame here.
+func _check_restarts(client: Node, start: Dictionary):
+	var tree := _t.get_tree()
+	var warm = client._warm
+	warm.frame_usec = 0
+	warm.max_frames = 1000
+	var second := start.duplicate()
+	second["battle_id"] = start.battle_id + 1
+	client._on_battle_start(second)
+	yield(client, "battle_entered")
+	yield(tree, "idle_frame")
+	var filling: bool = warm.filling()
+	var third := start.duplicate()
+	third["battle_id"] = start.battle_id + 2
+	client._on_battle_start(third)
+	_t._check(filling and _stopped(warm), "a second BATTLE_START stops the running fill")
+	yield(client, "battle_entered")
+	yield(tree, "idle_frame")
+	filling = warm.filling()
+	tree.change_scene(RunData.get_shop_scene_path())
+	for _i in 3:
+		yield(tree, "idle_frame")
+	_t._check(
+		filling and _stopped(warm) and not client.is_in_battle(),
+		"a scene that replaces the battle's without a BATTLE_END stops its fill"
+	)
+	warm.frame_usec = warm.FRAME_USEC
+	warm.max_frames = warm.MAX_FRAMES
 
 
 func _pool_sizes(main: Node) -> Dictionary:
