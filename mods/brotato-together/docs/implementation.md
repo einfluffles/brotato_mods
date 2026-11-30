@@ -3239,7 +3239,7 @@ later changes may have moved it.
 | The same with the damage numbers carried over and sent twice: 180 / 400 enemies, per client; events per snapshot (median) and snapshot size (median) with 400; the commit before in the same container | 43.2 / 80.3 KB/s, 24 events, 2808 B; 43.5 / 78.7 KB/s, 14 events, 2700 B | 2026-11-22, 5bc2d0e | `late_load_tests.gd` |
 | The same with 180 enemies in a real window on the dev machine: host frames, client frames (mean / max) | 4.3 / 16 ms, 2.8 / 6.7 ms | 2026-11-21, e6f9bc2 | `tools\check-window.ps1 -Suites late_load` |
 | The 400-enemy crowd again, in the harness that replaced the 180 case: snapshot size, headless / game engine | 2671 to 2688 B / 2716 to 2734 B (3 packets) | 2026-11-30, c5d1e57 | `late_load_tests.gd` |
-| Late endless mix of the 2026-11-29 sessions, 420 / 800 / 1300 entities, on the game's engine (`BrotatoLocal.exe`, a window): resting share, projectile share; snapshot size (mean) and packets; host build per snapshot (mean / p95); client mirror per frame (mean / p95); client parse per snapshot | 16 / 8 / 5 %, 43 / 70 / 81 %; 2.6 / 5.0 / 8.1 KB, 3.0 / 5.0 / 7.1; 3.3 / 4.2, 5.6 / 6.9, 9.0 / 11.0 ms; 1.1 / 1.6, 1.8 / 3.5, 3.3 / 8.3 ms; 0.6 / 1.1 / 1.9 ms | 2026-11-30, c5d1e57 | `late_load_tests.gd`, two runs |
+| Late endless mix of the 2026-11-29 sessions, 420 / 800 / 1300 entities, on the game's engine (`BrotatoLocal.exe`, a window): resting share, projectile share; snapshot size (mean) and packets; host build per snapshot (mean / p95); client mirror per frame (mean / p95); client parse per snapshot | 16 / 8 / 5 %, 43 / 70 / 81 %; 2.6 / 5.0 / 8.1 KB, 3.0 / 5.0 / 7.1; 3.3 / 4.2, 5.6 / 6.7, 8.9 / 10.5 ms; 1.1 / 1.8, 1.8 / 3.6, 3.2 / 7.5 ms; 0.6 / 1.3 / 1.9 ms | 2026-11-30, c5d1e57 | `late_load_tests.gd`, second of two runs (the first within about 2 %) |
 | The same headless (the suite alone): snapshot size and packets; host build (mean / p95); client mirror (mean / p95); parse; snapshots a second | 2.6 / 5.1 / 8.3 KB, 3.0 / 5.0 / 7.2; 4.0 / 4.5, 7.3 / 8.5, 11.2 / 12.5 ms; 1.9 / 3.1, 3.0 / 5.6, 4.8 / 9.5 ms; 0.8 / 1.4 / 2.3 ms; 26 / 13 / 12 | 2026-11-30, c5d1e57 | `late_load_tests.gd` |
 
 The purchase is not small on the wire in the test runs because every test player carries nearly
@@ -3256,9 +3256,10 @@ packet loses a snapshot, which the render delay rides out. The replay's first fr
 whole crowd at once (150 to 760 ms headless), as only a client that joins mid-wave sees. With 400
 enemies it is the host's game itself that slows down.
 
-The late endless waves of real sessions are not 400 enemies: clients counted up to 1171 to 1275
-entities (2026-11-29, two players, waves 41 to 48), but the game caps enemies (`EntitySpawner`:
-151 to 158 for two players in those waves) and gold (`MAX_GOLDS`, 50). The rest is projectiles,
+The late endless waves of real sessions are not 400 enemies: clients counted window peaks of up to
+1199 and 1275 entities (2026-11-29, two players, wave 41) and 1009 to 1171 (three players, waves 42
+to 48), but the game caps enemies (`EntitySpawner`: 151 for two players in wave 41, 170 to 177 for
+three in waves 42 to 48) and gold (`MAX_GOLDS`, 50). The rest is projectiles,
 mostly the players' (the damage meter's biggest hits came from projectile items and turrets). So
 `late_load_tests.gd` also plays that mix at 420, 800 and 1300 entities: enemies at the cap, gold at
 the cap, 6 turrets and 14 landmines (a guess: not logged), and synthetic projectiles for the rest,
@@ -3267,8 +3268,12 @@ by one snapshot interval per snapshot, so the share of new projectiles in a snap
 host at 30 snapshots a second even when the headless host is slower. The bytes grow with the
 projectiles, as nearly all of them move: at 1300 entities a snapshot is 8 KB in 7 packets and the
 host builds it in 9 ms on the game's engine. The client mirror there (3.3 ms per frame on average)
-is what the real clients reported at 1009 to 1199 entities (2.3 to 3.7 ms), which suggests the
-mix is close.
+is consistent with what the real clients reported in windows that peaked at 1009 to 1199 entities
+(2.3 to 3.7 ms on average), though those peaks are 10 s window peaks, not a sustained load, so
+the real cost per entity is probably higher. Not every late run has that many: a third run
+(two players, waves 38 to 45) peaked at 136 to 220 entities. The game's own bullets fly faster
+and shorter (about 0.13 to 0.35 s for a pistol) than the synthetic ones, so the id churn here is a
+lower bound.
 
 ### Findings from real sessions
 

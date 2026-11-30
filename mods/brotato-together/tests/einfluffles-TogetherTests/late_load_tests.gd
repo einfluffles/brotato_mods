@@ -10,22 +10,29 @@ extends Reference
 #   entities, 2.7 KB a snapshot, docs/implementation.md section 12). It checks that the harness
 #   still measures what it did then.
 # - "mix <n>": n entities in the mix of the late endless waves of the real sessions of 2026-11-29
-#   (two players, waves 41 to 48, peaks of 1171 to 1275 entities on clients): enemies at the
-#   game's cap, gold at the game's cap, a few turrets and landmines, and projectiles for the rest.
-#   Most of a late wave is projectiles: the cap holds enemies and gold, the projectiles grow.
+#   (a two-player run to wave 41 with peaks of 1199 and 1275 entities on clients, a three-player
+#   run in waves 42 to 48 with peaks of 1009 to 1171): enemies at the game's cap, gold at the
+#   game's cap, a few turrets and landmines, and projectiles for the rest. In those runs most of
+#   a late wave was projectiles: the cap holds enemies and gold, the projectiles grow. Not every
+#   late run is like that: a third, two-player run in waves 38 to 45 peaked at 136 to 220. The
+#   peaks are 10 s window peaks, not a sustained load.
 #
 # The mix, from those logs and the game's code:
 # - enemies: EntitySpawner's cap, max_enemies * (1 + (players - 1) / 8), with endless waves'
-#   max_enemies 100 * (1.25 + wave_index * 0.01) (ZoneService): 151 to 158 for two players in
-#   waves 41 to 48. ENEMY_CAP. Pistols kill them and they are topped up, as kills of 20 to 40 a
-#   second (the session's damage meter) keep spawns going.
+#   max_enemies 100 * (1.25 + wave_index * 0.01) (ZoneService): 151 for two players in wave 41,
+#   170 to 177 for three in waves 42 to 48. ENEMY_CAP lies between; this harness (three players,
+#   wave 30) holds 165 to 167. Bytes per moving entity do not depend on its kind. Pistols kill
+#   them and they are topped up, as kills of 20 to 40 a second (the session's damage meter) keep
+#   spawns going.
 # - gold: main.gd's MAX_GOLDS (more gold boosts a lying one), reached at that kill rate. It rests.
 # - turrets and landmines: the damage meter's biggest hits came from turret items and landmines
 #   among others. Their count is not logged: TURRETS and LANDMINES are a guess. They rest.
 # - projectiles: the rest. The biggest hits were mostly the players' projectile items (ammosaurus,
 #   alien eyes, rocket turrets, potato thrower, ghost scepter), so SHOT_SHARE of them are the
 #   players', the others enemy bullets. Each flies straight and is pooled after its lifetime, like
-#   the game's (new net ids all the time); their speed and lifetime are a guess too.
+#   the game's (new net ids all the time); their speed and lifetime are a guess too. The game's
+#   own bullets are faster and shorter-lived (projectile_speed 3000, lifetime max_range / speed:
+#   about 0.13 to 0.35 s for a pistol), so the id churn here is a lower bound.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
