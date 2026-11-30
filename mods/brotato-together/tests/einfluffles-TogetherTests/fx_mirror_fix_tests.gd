@@ -7,7 +7,7 @@ extends Reference
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
-const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_mirror.gd")
+const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
 const WARNING_HOLDER := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/fixtures/fx_warning_holder.gd"
 )
