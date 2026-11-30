@@ -1,13 +1,15 @@
 extends Reference
 # Suite fx_template_path: the paths production uses for FX templates, through the real host and
 # client. The host, on a recording session (StateStreamTests.FakeSession): its entry hook watches
-# main from its ready, so a node made in the first physics frame is mirrored; a new template goes
-# out once to every ready peer; a late BATTLE_START is followed by every template; a wrapped fx id
-# skips ids alive and those of the last snapshot, then reuses a free one. The client, through
-# BattleClient._on_message and _on_snapshot: templates of another battle or from another peer are
-# ignored, those of the late join are defined and used, a reused fx id replaces its node and drops
-# its values, a pooled puppet's FX child is freed and made again, an older snapshot changes
-# nothing newer, and a template that comes while the next start is queued is defined when it runs.
+# main from its ready, so a node made in a physics frame before _start_battle is mirrored; a new
+# template goes out once to every ready peer; a late BATTLE_START is followed by every template; a
+# wrapped fx id skips ids alive and those of the last snapshot, then reuses a free one. The
+# client, through BattleClient._on_message and _on_snapshot: templates of another battle or from
+# another peer are ignored, those of the late join are defined and used, sent again they keep
+# their prototypes, a reused fx id replaces its node and drops its values, a pooled puppet's FX
+# child is freed and made again, an older snapshot changes nothing newer, a template that comes
+# after the snapshot naming its node builds that node, and a template that comes while the next
+# start is queued is defined when it runs.
 
 const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
@@ -30,6 +32,7 @@ const WRAP := 65535  # FxHost._new_id's last id: the next one is 1 again
 const NEWER_ID := 900  # fx ids of the hand-made snapshots, unused by the host
 const KEPT_ID := 901
 const QUEUED_ID := 950
+const LATE_ID := 960
 const AGE_MSEC := 1000  # every snapshot this old when it comes
 const RENDER_WAIT_MSEC := 3000
 const LOAD_TIMEOUT_MSEC := 20000
@@ -91,7 +94,7 @@ func _host_side(host: Node):
 	yield(tree, "physics_frame")
 	var early := _sprite(TEX)
 	early.centered = false  # a template of its own
-	main.add_child(early)  # in the first physics frame: before _start_battle
+	main.add_child(early)  # in a physics frame before _start_battle
 	early.position = Vector2(100, 100)
 	host._start_battle(main)
 	var msgs := {}
@@ -100,7 +103,8 @@ func _host_side(host: Node):
 	var listed = _listed(msgs.a).get(early_id)
 	t._check(
 		early_id > 0 and listed != null and listed[1] != null,
-		"ready hook: a node made in main's first physics frame is mirrored (fx id %d)" % early_id
+		"ready hook: a node made in a physics frame before _start_battle is mirrored (fx id %d)"
+		% early_id
 	)
 
 	var gold: Node = yield(_spawn_gold(main), "completed")
@@ -281,6 +285,7 @@ func _client_side(client: Node, h: Dictionary):
 		"FX_TEMPLATE through BattleClient._on_message defines each template as the host's class"
 		+ " (%d of %d)" % [protos.size(), h.templates.size()]
 	)
+	_test_resync(client, h)
 	yield(_feed(client, h.msgs.a), "completed")
 	yield(_feed(client, h.msgs.b), "completed")
 	var c := _client_nodes(client, h.ids)
@@ -298,6 +303,7 @@ func _client_side(client: Node, h: Dictionary):
 	yield(_test_pooled(client, h, gold), "completed")
 	yield(tree.create_timer(0.1), "timeout")  # the next snapshots are newer than all before
 	yield(_test_out_of_order(client, h), "completed")
+	yield(_test_template_after_snapshot(client, h), "completed")
 	yield(_test_queued_start(client, h), "completed")
 
 
@@ -366,7 +372,8 @@ func _test_pooled(client: Node, h: Dictionary, held):
 	)
 
 
-# A newer snapshot, then an older one, then one without values: the older changes nothing.
+# A newer snapshot, then an older one, then one without values: the older changes nothing. This
+# proves FxClient.resolve as BattleClient._on_snapshot calls it, not the order of its buffer.
 func _test_out_of_order(client: Node, h: Dictionary):
 	var battle: int = h.battle_id
 	var at := OS.get_ticks_msec() - AGE_MSEC
@@ -399,6 +406,46 @@ func _test_out_of_order(client: Node, h: Dictionary):
 		c.newer is Label and c.newer.text == "new" and c.newer.get_parent() == client._main
 		and c.kept is Label and c.kept.text == "kept",
 		"out of order: the client shows the newer values"
+	)
+
+
+# A resync (a peer_ready of this client mid-battle) sends every template again: each index keeps
+# the prototype it has, none is built twice.
+func _test_resync(client: Node, h: Dictionary) -> void:
+	var protos: Dictionary = client._fx._prototypes
+	var built := {}  # idx -> instance id of its prototype
+	for idx in protos:
+		built[idx] = protos[idx].get_instance_id() if protos[idx] != null else 0
+	for body in h.late:
+		_deliver(client, HOST, body)
+	var same: bool = not built.empty() and protos.size() == built.size()
+	for idx in built:
+		var proto = protos.get(idx)
+		same = same and proto != null and proto.get_instance_id() == built[idx]
+	t._check(same, "resync: templates sent again keep their prototypes (%d)" % built.size())
+
+
+# A snapshot names a node whose template has not come yet: it is built once the template comes,
+# without another snapshot.
+func _test_template_after_snapshot(client: Node, h: Dictionary):
+	yield(t.get_tree().create_timer(0.1), "timeout")  # newer than the snapshots before
+	var idx: int = h.templates.size()  # an index the host has not used
+	var spawn := [idx, FxCodec.Parent.MAIN, 0]
+	var at := OS.get_ticks_msec() - AGE_MSEC
+	client._on_snapshot(_view(h.msgs.f, h.battle_id, at, [[LATE_ID, spawn, {"text": "late"}]]))
+	yield(_render(client), "completed")
+	t._check(
+		_client_nodes(client, {"late": LATE_ID}).late == null,
+		"template after its snapshot: the listed node waits for it"
+	)
+	var data = h.templates[h.t_label]
+	_deliver(client, HOST, {"battle_id": h.battle_id, "idx": idx, "data": data})
+	for _i in 3:
+		yield(t.get_tree(), "idle_frame")
+	var node = _client_nodes(client, {"late": LATE_ID}).late
+	t._check(
+		node is Label and node.text == "late" and node.get_parent() == client._main,
+		"template after its snapshot: the node is built once it comes, with the same snapshot"
 	)
 
 

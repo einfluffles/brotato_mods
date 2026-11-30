@@ -1538,8 +1538,8 @@ through the stub's transport); the client gets `FX_TEMPLATE` through `_on_messag
 stub, encoded and decoded as `Protocol` does, and snapshots through `_on_snapshot`.
 
 - **Ready hook.** With a ready peer between battles, `_on_node_added` hooks main's `ready`: the
-  host watches before `_start_battle`, and a sprite made in the first physics frame is in the
-  first snapshot with its spawn data.
+  host watches before `_start_battle`, and a sprite made in a physics frame before
+  `_start_battle` is in the first snapshot with its spawn data.
 - **Broadcast.** The snapshot that finds new nodes sends one `FX_TEMPLATE` per new template to the
   ready peer, with this battle's id, in index order, the data as the host keeps it; two labels
   share one; the next snapshot sends none.
@@ -1550,6 +1550,8 @@ stub, encoded and decoded as `Protocol` does, and snapshots through `_on_snapsho
   as the host's class).
 - **Defined and used.** The late join's templates, delivered through `_on_message`, define every
   index as the host's class, and the client builds the listed nodes from them.
+- **Resync.** The same templates delivered again (as after a resync's `BATTLE_START`) keep each
+  index's prototype instance: none is rebuilt or leaked.
 - **Reused fx id.** After a wrap (`_next_id` set to 65535) the host skips an id that is alive but
   not listed (an FX child of an entity that left one capture) and one the last snapshot listed,
   then reuses the freed first node's id for a label. The client, which lost the snapshot without
@@ -1559,8 +1561,13 @@ stub, encoded and decoded as `Protocol` does, and snapshots through `_on_snapsho
   dropped and freed with it, and the next frame (the same snapshot) takes the same puppet back
   from the pool and makes the child again, once.
 - **Out of order.** A newer snapshot, an older one with another spawn, value and a missing node,
-  then one with ids only: the newer spawn and values stay, the node the older one does not list
-  is kept, and the client shows the newer values.
+  then one with ids only, all through `_on_snapshot`: the newer spawn and values stay, the node
+  the older one does not list is kept, and the client shows the newer values. This proves
+  `FxClient.resolve` as `_on_snapshot` calls it, not the order of `_on_snapshot`'s buffer.
+- **Template after its snapshot.** A snapshot names a node of an index not defined yet: nothing
+  is built; the template then comes, and the node is built from it without another snapshot.
+  The `_missing = true` in `define` is not what makes this work: `apply` keeps `_missing` set
+  while any listed node fails to spawn, so disabling that line changes nothing a test can see.
 - **Queued start.** A `BATTLE_START` that comes while another battle's scene loads is queued; a
   template of the loading battle is defined at once, one of the queued battle waits with it, one
   of a third battle is dropped. When the queued start runs, its template is defined (and the
@@ -1568,10 +1575,10 @@ stub, encoded and decoded as `Protocol` does, and snapshots through `_on_snapsho
 
 Each case fails when its code path is disabled: checked by hand with one mutation per path
 (the `FX_TEMPLATE` branch of `_on_message`, its host check, the battle check and the queued
-branch of `FxClient.take`, `define_all` in `_adopt_start`, `_on_fx_template`, the resend in
-`_send_battle_start`, the `ready` hook, `_missing` and `queue_free` in `_on_node_exiting`, the
-three time guards and the reset on a new spawn in `FxClient.resolve`, the drop on a new spawn in
-`apply`, and both skips in `FxHost._new_id`).
+branch of `FxClient.take`, `define_all` in `_adopt_start`, the once-per-index guard in `define`,
+`_on_fx_template`, the resend in `_send_battle_start`, the `ready` hook, `_missing` and
+`queue_free` in `_on_node_exiting`, the three time guards and the reset on a new spawn in
+`FxClient.resolve`, the drop on a new spawn in `apply`, and both skips in `FxHost._new_id`).
 
 ### Puppets
 
