@@ -570,8 +570,10 @@ func _block_remote_buttons(block: bool) -> void:
 	input_sync.blocked_buttons = all & ~(1 << VirtualDevices.PAUSE_INDEX) if block else 0
 
 
-# A state that came before the puppet scene was ready is applied now, not a frame later.
+# A state that came before the puppet scene was ready is applied now, not a frame later. Until
+# the panels show, their gear rows are built during the wave (sync/gear_prebuild.gd).
 func _on_battle_entered() -> void:
+	UpgradesGear.prebuild(battle_client._main.get("_coop_upgrades_ui"))
 	state_stream.retry()
 
 
@@ -805,17 +807,14 @@ func _on_own_panel_changed(ui: Node, container: Node, kind: String, on_weapon :=
 		return
 	if not _local_active:
 		_local_active = true
-		ModLoaderLog.info(
-			"Own level-up panel runs here (player %d, %s)" % [container.player_index, kind], LOG_NAME
-		)
 		# main._on_EndWaveTimer_timeout does this on the host; it never runs on a puppet.
-		Utils.set_process_input_where_defined(ui, true)
+		UpgradesGear.enable_input(ui)
 		if input_sync != null:
-			input_sync.set_local_device(
-				DEVICE_OWNER,
-				CoopService.get_remapped_player_device(container.player_index),
-				"own panel shows %s" % kind
-			)
+			# This and the device's lines are written next frame: each costs 2 to 3 ms on Windows.
+			var line := "Own level-up panel runs here (player %d, %s)" % [container.player_index, kind]
+			input_sync.info_later(line, LOG_NAME)
+			var device: int = CoopService.get_remapped_player_device(container.player_index)
+			input_sync.set_local_device(DEVICE_OWNER, device, "own panel shows %s" % kind)
 		if focus_sync != null:
 			focus_sync.set_local_emulator(DEVICE_OWNER, container.focus_emulator)
 		if is_instance_valid(_local_panel):

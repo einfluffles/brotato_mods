@@ -71,6 +71,7 @@ var _local_claims := []
 var _menu_buttons = null
 var _menu_presses = PressCounter.new()
 var _stick_device := -1  # the slot device _drive_local_stick drove last (-1: none)
+var _late_lines := []  # [text, log name] for the next frame (info_later)
 
 # host: steam_id -> {seq, last_msec, released, buttons: RemoteButtons, queue: [[seq, move]...],
 # applied, ack, move, dropped_to, and for the log: filled, caught_up, dropped, dropped_moving,
@@ -138,8 +139,29 @@ func set_local_device(owner: String, device: int, reason := "") -> void:
 		_local_claims.append([owner, device])
 	if old != device:
 		var what: String = "takes device %d" % device if device >= 0 else "gives up device %d" % old
-		ModLoaderLog.info("Local device: %s %s (%s)" % [owner, what, reason], LOG_NAME)
+		info_later("Local device: %s %s (%s)" % [owner, what, reason])
 	_apply_local_claims("%s: %s" % [owner, reason])
+
+
+# A Mod Loader line opens and closes the log file (2 to 3 ms on Windows), too much for the frame
+# that starts a screen: written at the start of the next frame, in order.
+func info_later(text: String, log_name := LOG_NAME) -> void:
+	_late_lines.append([text, log_name])
+	if not is_inside_tree():
+		_write_late_lines()
+	elif not get_tree().is_connected("idle_frame", self, "_write_late_lines"):
+		get_tree().connect("idle_frame", self, "_write_late_lines", [], CONNECT_ONESHOT)
+
+
+func _write_late_lines() -> void:
+	var lines := _late_lines
+	_late_lines = []
+	for line in lines:
+		ModLoaderLog.info(line[0], line[1])
+
+
+func _exit_tree() -> void:
+	_write_late_lines()
 
 
 func local_device() -> int:
@@ -170,7 +192,7 @@ func _apply_local_claims(why: String) -> void:
 		_local_buttons.blocked = 1 << VirtualDevices.PAUSE_INDEX
 	last_local_change = why
 	var live: String = "device %d" % device if device >= 0 else "nothing"
-	ModLoaderLog.info("Local buttons drive %s (%s)" % [live, why], LOG_NAME)
+	info_later("Local buttons drive %s (%s)" % [live, why])
 
 
 # This client's own Esc menu is open (sync/pause_control.gd): the local buttons drive its slot
