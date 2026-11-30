@@ -821,6 +821,7 @@ func _test_host(host: Node):
 	yield(tree, "idle_frame")
 	var main := tree.current_scene
 	host._start_battle(main)
+	host.session._add_peer(-7).ready = true  # FX capture needs one (BattleHost._build_snapshot)
 	var rejected := Line2D.new()
 	rejected.sharp_limit = NAN
 	main.add_child(rejected)
@@ -876,6 +877,7 @@ func _test_host(host: Node):
 	t._check(templates.size() == count, "rejected nodes make no template")
 	for node in made:
 		node.free()
+	host.session.peers.erase(-7)
 	host._end_battle()
 	host.set_process(true)
 

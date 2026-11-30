@@ -98,6 +98,31 @@ static func _bytes(description) -> PoolByteArray:
 	return var2bytes(description) if not description is String else PoolByteArray()
 
 
+# What _template_of stores for a node (FxRules.host_check of its description), as bytes, or why
+# it stores none.
+static func _stored(fx: FxHost, node: Node):
+	var checked = FxRules.host_check(fx._describe(node), fx._skipped, fx._warned)
+	return checked if checked is String else var2bytes(checked)
+
+
+# Two nodes' templates agree with what _template_of stores: one template exactly when the stored
+# descriptions are equal, none where none is stored.
+func _consistent(fx: FxHost, a: Node, b: Node) -> bool:
+	var stored_a = _stored(fx, a)
+	var stored_b = _stored(fx, b)
+	var template_a := _template(fx, a)
+	var template_b := _template(fx, b)
+	if stored_a is String or stored_b is String:
+		return (template_a < 0) == (stored_a is String) and (template_b < 0) == (stored_b is String)
+	return template_a >= 0 and template_b >= 0 and (template_a == template_b) == (stored_a == stored_b)
+
+
+# Their signatures are one cache key (null: no signature, never cached).
+static func _same_signature(fx: FxHost, a: Node, b: Node) -> bool:
+	var signature_a = fx._signature(a)
+	return signature_a != null and {signature_a: true}.has(fx._signature(b))
+
+
 # The nodes a test makes for a class: as new, and in each state that stores other names.
 static func _variants(klass: String) -> Array:
 	var count := 1
@@ -220,10 +245,10 @@ func _test_one_property() -> void:
 				var same_description := (
 					_bytes(fx._describe(pair[1])) == _bytes(fx._describe(pair[2]))
 				)
-				var same_template: bool = _template(fx, pair[1]) == _template(fx, pair[2])
+				var same_signature := _same_signature(fx, pair[1], pair[2])
 				if not same_description:
 					differ += 1
-				if same_template != same_description or _template(fx, pair[2]) < 0:
+				if same_signature and not same_description or not _consistent(fx, pair[1], pair[2]):
 					wrong.append("%s(%d).%s" % [klass, variant, pair[0]])
 			var before: int = fx.counters.describes
 			var thirds := []
@@ -245,7 +270,10 @@ func _test_one_property() -> void:
 			fx.stop()
 	t._check(
 		wrong.empty(),
-		"nodes that differ in one stored value share a template only with equal descriptions %s"
+		(
+			"nodes that differ in one stored value: other descriptions, other signatures; one "
+			+ "template exactly when the stored descriptions are equal %s"
+		)
 		% [wrong]
 	)
 	t._check(differ > 100, "%d of %d one-value pairs have descriptions of their own" % [differ, pairs])
@@ -355,12 +383,15 @@ func _test_deep_values() -> void:
 		var a: Node = pair[1]
 		var b: Node = pair[2]
 		var differ: bool = _bytes(fx._describe(a)) != _bytes(fx._describe(b))
-		var apart: bool = _template(fx, a) != _template(fx, b)
 		var expected: bool = differ if pair[3] == null else pair[3]
-		var text := "templates of their own" if expected else "one template"
+		var text := "signatures of their own" if expected else "one signature"
 		t._check(
-			differ == expected and apart == differ and _template(fx, b) >= 0,
-			"%s: %s" % [pair[0], text if pair[3] != null else "one template if equal"]
+			(
+				differ == expected
+				and not (differ and _same_signature(fx, a, b))
+				and _consistent(fx, a, b)
+			),
+			"%s: %s" % [pair[0], text if pair[3] != null else "one signature if equal"]
 		)
 		a.free()
 		b.free()

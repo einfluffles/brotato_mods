@@ -1723,21 +1723,25 @@ node in every snapshot cost most of the rest. `FxHost.capture` now:
   nodes wait in `_pending`.
 - **Counters** (`FxHost.counters`, for a host report): `live` (set in each capture and when a
   record's node leaves), `spawned`, `describes`, and `dropped` by reason (`cap`, `parent`,
-  `describe`, `size`, `templates`) and mod id (the `res://mods-unpacked/<id>/` of the node's
+  `describe`: no description or the client rules refuse it, `size`, `templates`) and mod id (the `res://mods-unpacked/<id>/` of the node's
   script or texture, else of its nearest ancestor's script, else `unknown`). `parent` also
   counts the game's own code-made nodes anywhere in the tree (`node_added` is tree-wide), and a
   node of a class outside `CLASSES` is never taken, so it is never counted: unsupported classes
   need another source.
 - **Measured** on the game's engine (`BrotatoLocal.exe`, a stub project, 85 sprites with an
   inline `CanvasItemMaterial`, scale and alpha changing in every snapshot; one machine under
-  other load, old and new in one process): a new node whose template exists 28 us (was 205 us),
-  the snapshots 1 to 30 after their spawn 0.52 ms each (was 1.4 ms), snapshots 31 to 60 0.39 ms
-  (was 1.4 ms), 200 sprites made in one frame 4.9 ms in the worst snapshot (was 40 ms). The wire
-  is unchanged (suite `fx_mirror`'s bandwidth case: 1050 B per snapshot either way). The suite
-  checks the costs relative to each other (a node with a known template at most a third of a
-  describe), every stored name of each class against `_sig_names`, one-value pairs of every
-  class and variant (templates equal exactly when descriptions are), inline resources, the cap,
-  pending nodes freed or moved, a quiet value's change, the counters and the ready-peer rule.
+  other load, old and new in one process, both with the template rules' `host_check`, which
+  makes a describe cost about 350 us): a new node whose template exists 30 us (was 350 us), the
+  snapshots 1 to 30 after their spawn 0.52 ms each (was 1.4 ms), snapshots 31 to 60 0.40 ms (was
+  1.4 ms), 200 sprites of one template made in one frame 5.0 ms in the worst snapshot (was
+  71 ms), 200 of their own templates 7.1 ms (16 describes). A signature hit skips `host_check`,
+  a pure function of the description. The wire is unchanged (suite `fx_mirror`'s bandwidth
+  case: 1050 B per snapshot either way). The suite checks the costs relative to each other (a
+  node with a known template at most a third of a describe), every stored name of each class
+  against `_sig_names`, one-value pairs of every class and variant (other descriptions, other
+  signatures; one template exactly when what `_template_of` stores is equal), inline resources,
+  the cap, pending nodes freed or moved, a quiet value's change, the counters and the ready-peer
+  rule.
 
 #### FX apply cost on a client
 
