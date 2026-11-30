@@ -39,6 +39,7 @@ func run(together: Node):
 	yield(tree, "idle_frame")
 	var main := tree.current_scene
 	host._start_battle(main)
+	host.session._add_peer(-7).ready = true  # FX capture needs one (BattleHost._build_snapshot)
 	var spawner = main.get("_entity_spawner")
 	var enemies := []
 	for i in 3:
@@ -74,6 +75,7 @@ func run(together: Node):
 		else:
 			start.fx[idx] = description
 	var net_ids := [enemies[0].get_meta(host.NET_ID_META), enemies[1].get_meta(host.NET_ID_META)]
+	host.session.peers.erase(-7)
 	host._end_battle()
 
 	client._on_battle_start(start)

@@ -52,6 +52,7 @@ func run(together: Node):
 	var before_watch := _sprite(TEX)  # made before the mirror watches: the client made its own
 	main.add_child(before_watch)
 	host._start_battle(main)
+	host.session._add_peer(-7).ready = true  # FX capture needs one (BattleHost._build_snapshot)
 	var spawner = main.get("_entity_spawner")
 	var enemy: Node = t._spawn_on_host(spawner, ENEMY, EntityType.ENEMY, Vector2(600, 400))
 	enemy.propagate_call("set_physics_process", [false])
@@ -102,6 +103,7 @@ func run(together: Node):
 	for idx in host._fx.templates.size():
 		start.fx[idx] = bytes2var(var2bytes(host._fx.templates[idx]), false)
 	var enemy_id: int = enemy.get_meta(host.NET_ID_META)
+	host.session.peers.erase(-7)
 	host._end_battle()
 	t._check(
 		not tree.is_connected("node_added", host._fx, "_on_node_added"),

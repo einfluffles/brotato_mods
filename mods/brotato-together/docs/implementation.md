@@ -1685,7 +1685,49 @@ holds only what the rules allow, the same on both sides:
 
 #### FX capture cost on the host
 
-Suite `fx_host_perf` (`fx_host_perf_tests.gd`). To be written with the capture changes.
+Suite `fx_host_perf` (`fx_host_perf_tests.gd`). A describe reads the node's property list twice
+(about 50 us each) and costs about 200 us a node; reading and quantizing every value of every
+node in every snapshot cost most of the rest. `FxHost.capture` now:
+
+- **Signature before describe.** A new node first gets a signature (`_signature`): its class,
+  script path and the raw value of every name a description of it can hold, read by name
+  (`_sig_names`, kept per class or script). Those are the stored names of a new node of its class,
+  the ones its class hides in some states (usage 0: `CPUParticles2D`'s emission shape values) and
+  a `Control`'s theme overrides (listed always, stored once set), without the values snapshots
+  carry, the transforms and what only names the node. Inline resources go by content, read by the
+  names of their class for `CanvasItemMaterial`, `Curve`, `Gradient` and `SpriteFrames`, by their
+  own property list for any other class or one with a script (a `ShaderMaterial` lists its
+  shader's parameters); one used twice goes by its first index and one inside itself gives no
+  signature, as `describe_node` encodes them; a resource with a file goes by its path. A node
+  script with `_get_property_list` gives its own stored names, one with `_get` has all its values
+  read deep. Equal signatures make equal descriptions, so a signature seen before takes its
+  template (or the reason it has none) without a describe; another one is described and
+  remembered (1024 per battle, then the cache starts again). Several signatures can name one
+  template: templates are still keyed by their bytes. Floats compare as a Dictionary key does,
+  so `-0.0` and `0.0` are one signature: such nodes share the first one's template.
+- **At most 16 describes a snapshot** (`MAX_DESCRIBES`). From there on new nodes wait in
+  `_pending` for the next snapshot, in the order they came, so a parent is taken before its
+  child. A pending node that leaves the tree before its turn is dropped (`tree_exiting`).
+- **Values.** A record keeps its values raw, and a value is quantized only when its raw value
+  changed. A value whose wire value has not changed for `REFRESH` (15) snapshots leaves the
+  record's `ACTIVE` list and is read only in its node's refresh: a change of it goes out there (at
+  most 14 snapshots late), 3 times, and it is read in every snapshot again. A new node takes the
+  wire values of the last node born with its template where the raw values are equal.
+- **No ready peer, no capture** (`BattleHost._build_snapshot`): the FX section is empty and new
+  nodes wait in `_pending`.
+- **Counters** (`FxHost.counters`, for a host report): `live`, `spawned`, `describes`, and
+  `dropped` by reason (`cap`, `parent`, `describe`, `size`, `templates`) and mod id (the
+  `res://mods-unpacked/<id>/` of the node's script or texture, else `unknown`).
+- **Measured** on the game's engine (`BrotatoLocal.exe`, a stub project, 85 sprites with an
+  inline `CanvasItemMaterial`, scale and alpha changing in every snapshot; one machine under
+  other load, old and new in one process): a new node whose template exists 28 us (was 205 us),
+  the snapshots 1 to 30 after their spawn 0.52 ms each (was 1.4 ms), snapshots 31 to 60 0.39 ms
+  (was 1.4 ms), 200 sprites made in one frame 4.9 ms in the worst snapshot (was 40 ms). The wire
+  is unchanged (suite `fx_mirror`'s bandwidth case: 1050 B per snapshot either way). The suite
+  checks the costs relative to each other (a node with a known template at most a third of a
+  describe), every stored name of each class against `_sig_names`, one-value pairs of every
+  class and variant (templates equal exactly when descriptions are), inline resources, the cap,
+  pending nodes freed or moved, a quiet value's change, the counters and the ready-peer rule.
 
 #### FX apply cost on a client
 

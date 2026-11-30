@@ -518,8 +518,16 @@ func _build_snapshot() -> Array:
 	view.types = types
 	view.positions = positions
 	view.flags = Snapshot.pack_flags(flags)
-	view["fx"] = _fx.capture(
-		_main, live, _snapshot_count, funcref(self, "_type_idx"), funcref(self, "_on_fx_template")
+	# Nobody to send it to: new FX nodes wait in FxHost's pending list.
+	var fx_wanted := false
+	for steam_id in session.peers:
+		fx_wanted = fx_wanted or session.peers[steam_id].ready
+	view["fx"] = (
+		_fx.capture(
+			_main, live, _snapshot_count, funcref(self, "_type_idx"), funcref(self, "_on_fx_template")
+		)
+		if fx_wanted
+		else []
 	)
 	_feedback.capture(_main, _events, _snapshot_count, funcref(self, "_type_idx"))
 	_numbers.offer(_events, _snapshot_count)
