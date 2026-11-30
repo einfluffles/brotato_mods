@@ -1107,27 +1107,40 @@ settled up front, the base is the same whether a side has shown the text or not.
 a base once per id and session and keeps it as a snapshot, so a later change of the resource
 changes nothing that side encodes or expands.
 
-**Different game data.** `base_hash(my_id)` is the hash of the base as a client parses it. The
-host announces it once per id and peer (`ids_in`, `hashes`); the client's `accept` keeps the ids
-whose own base hashes the same and returns the others (another mod version, a missing mod, a
-resource changed at run time), which the host then sends that peer in full (`full_ids` of
+**Different game data.** `base_check(my_id)` is `[hash, size]` of `var2bytes` of the base as a
+client parses it (`var2bytes` tells null from false and 0.0 from -0.0, which `hash()` of the parsed
+base does not; a platform that prints a float otherwise parses another base, and the check sees
+it). The host announces it once per id and peer (`ids_in`, `checks`); the client's `accept` keeps
+the ids whose own base checks the same and returns the others (another mod version, a missing
+mod, a resource changed at run time), which the host then sends that peer in full (`full_ids` of
 `compact_part`). `expand_part` never expands an id it has not accepted: it returns
-`{value: null, need: [ids]}`, and a malformed entry `{value: null, error}`.
+`{value: null, need: [ids]}`, and a malformed entry `{value: null, error}`. Ids are looked up in
+an index of `ItemService`'s lists built once per instance; `accept` refuses the ids past 8192 in
+one call without looking them up, and the caller caps the ids per announcement.
 
 **Caches.** One instance per side and session: bases, the host's encodings (keyed by `var2bytes`
 of the item, so a hit is an equal item, never a hash collision), the client's expansions and the
-accepted ids, each at most 8192 entries; `clear()` empties them. `expand_part` returns fresh
-copies (the game keeps references into what it deserializes, `ItemData.tags` for one).
+accepted ids, each at most 8192 entries, the encodings and expansions also at most 16 MB of keys;
+`clear()` empties them. What `expand_part` returns shares nothing with the decoded part or the
+caches (entries by id, full entries, `[0, value]`, the part's other fields and the shop's wave
+values are all copies): the game keeps references into what it deserializes (`ItemData.tags` for
+one), and the caller may keep the decoded part as a patch base. A container nested more than 64
+levels deep in an entry or a part's other field is malformed: `var2bytes` fails past 1024 levels
+(a script error in a debug build, its error text as the result in a release build), `hash()` and
+`duplicate()` past 100.
 
 **Measured** on the user's late saves (Docker, both DLCs and the three Kozmik mods, the replay's
 three sequences, 30 states): exact under the oracle on every state; of 467 to 486 entries per
 state 215 to 222 are `[my_id]`, 121 to 130 cursed and 115 to 120 mutated entries are patched, 15
 to 17 others (a weapon with `dmg_dealt_last_wave`, items whose effects differ from the resource);
-gear and shop text 46 to 47% of the full text (713 to 749 KB to 331 to 353 KB). Host: 95 to 110
-ms for the first compact of a session (every base taken), 13 to 20 ms per full state after;
-client expand 10 to 13 ms per full state. The `run_gear_ids` suite rounds every weapon, item and
-character of `ItemService` with both DLCs (689) and a cursed copy of each that can be cursed
-(614) through print and parse, and the fixture run to an exact client state.
+gear and shop text 46 to 47% of the full text (713 to 749 KB to 331 to 353 KB). Host: 91 to 98 ms
+for the first compact of a session (every base taken), 14 to 18 ms per full state after (about
+30 us per entry even when cached: skip unchanged parts). Client: the first `accept` 47 to 50 ms
+(every base taken; in the replay the host had settled the shared effects already), later ones 2
+to 3 ms; expand 14 to 20 ms per full state (the copies and the depth check). The `run_gear_ids`
+suite rounds every weapon, item and character of `ItemService` with both DLCs (689) and a cursed
+copy of each that can be cursed (614) through print and parse, and the fixture run to an exact
+client state.
 
 #### Part encodings
 
