@@ -998,7 +998,60 @@ The stages that come next each have a section below; until their code lands they
 
 #### Patches
 
-`sync/run_diff.gd` (not written yet).
+`sync/run_diff.gd`, a library that nothing calls yet (R4 sends parts as patches, R5 diffs
+key-shaped data). `diff(old, new, mode)` gives the patch from old to new (null when they are
+equal), `apply(base, patch, mode)` the patched copy of base (null when the patch does not fit),
+`try_apply` the same as `[value]` or `[]` (a patch can make a value null), `top_keys(patch)` the
+top-level keys a dictionary patch touches (for R4's hot values). Ported from PoC 1's
+`poc_diff.gd` (`docs/proposals/run-state-delta-poc.md` on the branch `poc/run-state-delta`).
+
+| Node | Meaning |
+|---|---|
+| `["=", value]` | the value replaced |
+| `["d", {key: node}, [removed]]` | a dictionary: these keys patched, or added at the end in this order; these removed |
+| `["a", [[index, node], ...]]` | an array of unchanged size: these elements patched |
+| `["x", start, deleted, [values]]` | an array splice (an append is `["x", size, 0, [...]]`) |
+
+**Modes.** The caller picks one, the same for `diff` and `apply`:
+
+- `AS_JSON`: values as their JSON text has them. An int equals a float of its value, NaN equals
+  NaN, -0.0 equals 0.0, a key is its name (`str(key)`). A dictionary with both 1 and "1" (the
+  game's `active_sets` after a deserialize) counts as `JSON.parse` reads its text: the later value
+  at the earlier place. Patch keys are names. For the client's parsed copy of a part and the
+  host's parse of its own text (R4).
+- `STRICT`: types and bits. 1 is not 1.0, -0.0 is not 0.0, a key is itself (1 and "1" are two
+  keys); NaN equals NaN. Patch keys are the keys. For data that travels with `var2bytes` (R5).
+
+In both, the order of a dictionary's keys counts, because R4's client checks `hash()` of its
+patched copy and Godot's dictionary hash follows the order. A patched dictionary keeps base's
+keys in place, appends the added ones and drops the removed ones. When that does not give new's
+order (a key moved, or removed and added again), the patch replaces the dictionary whole.
+Arrays of equal size are patched element by element. An array whose size changed gets one
+splice between the longest common prefix and suffix, with no longest-common-subsequence search,
+so a move or changes at both ends send everything in between. A pool array is replaced whole.
+
+**Equal hashes are confirmed.** `diff` skips an unchanged subtree by `hash()` and then compares
+`var2bytes` of both, all in native code. The PoC trusted the hash. Godot's `hash()` does not
+tell `true` from 1 or `null` from 0, and it collides on small values: on the suite's random
+pairs, hash alone missed a change in 2 of 4000 (the suite prints such pairs). The same blind spot
+applies to a client's check by `hash()` of a patched part: it cannot see a wrong patch that leaves
+`null` where 0 belongs. Parsed JSON has no ints, so this matters little for R4. For R5 it does.
+
+**From the network.** `apply` never changes base. It copies only the containers on patched paths
+and shares every other subtree with base, and the values of `=` nodes with the patch. It returns
+null, without a script error, for: a node of another shape or tag, an index that is not an
+integral number in range (JSON gives floats: 3.0 is index 3), a splice with a negative start or
+count or one past the end, a dictionary patch for an array (or the reverse, or for a scalar), a
+key to remove that base lacks or that is also patched, a key that is not a name in `AS_JSON`,
+nodes nested deeper than 64, or more than 100000 nodes. `diff` stays inside those limits. At
+depth 64 it replaces the value, and past 100000 nodes it replaces the whole value.
+
+**Cost** (`run_diff` suite, `tools/check.sh` container): one changed leaf in a 400 KB `g` part
+gives a patch of 101 B of text (280 B as `var2bytes`). The diff takes about 12 ms in either mode,
+mostly hashing and `var2bytes` of the unchanged items. Applying it takes under 0.1 ms. Over the
+fixture run's shop and level-up sequences, about 480 KB of changed parts become about 80 KB of
+patches. Most of that is shop buys, where a whole new item is spliced in (R2's items by id make
+those small).
 
 #### Items by id
 
