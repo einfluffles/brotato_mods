@@ -1,13 +1,37 @@
 extends Reference
-# Suite late_load: a crowded late wave (three players with six pistols each, CROWDS of enemies
-# chasing them, a bullet hell) played by the real game on the host and replayed on a client in
-# real time.
+# Suite late_load: crowded late waves played by the real game on the host (three players with six
+# pistols each, enemies chasing them, a bullet hell) and replayed on a client in real time.
 # Prints what the snapshots cost on the wire and on both sides, past the first frames (they
 # instance the whole crowd at once, as when joining mid-wave). Headless there is no rendering,
 # and the times are always this machine's, so compare them with each other.
+#
+# Cases:
+# - "crowd 400": 400 enemies alive, nothing else added: the case recorded on 2026-11-21 (420
+#   entities, 2.7 KB a snapshot, docs/implementation.md section 12). It checks that the harness
+#   still measures what it did then.
+# - "mix <n>": n entities in the mix of the late endless waves of the real sessions of 2026-11-29
+#   (two players, waves 41 to 48, peaks of 1171 to 1275 entities on clients): enemies at the
+#   game's cap, gold at the game's cap, a few turrets and landmines, and projectiles for the rest.
+#   Most of a late wave is projectiles: the cap holds enemies and gold, the projectiles grow.
+#
+# The mix, from those logs and the game's code:
+# - enemies: EntitySpawner's cap, max_enemies * (1 + (players - 1) / 8), with endless waves'
+#   max_enemies 100 * (1.25 + wave_index * 0.01) (ZoneService): 151 to 158 for two players in
+#   waves 41 to 48. ENEMY_CAP. Pistols kill them and they are topped up, as kills of 20 to 40 a
+#   second (the session's damage meter) keep spawns going.
+# - gold: main.gd's MAX_GOLDS (more gold boosts a lying one), reached at that kill rate. It rests.
+# - turrets and landmines: the damage meter's biggest hits came from turret items and landmines
+#   among others. Their count is not logged: TURRETS and LANDMINES are a guess. They rest.
+# - projectiles: the rest. The biggest hits were mostly the players' projectile items (ammosaurus,
+#   alien eyes, rocket turrets, potato thrower, ghost scepter), so SHOT_SHARE of them are the
+#   players', the others enemy bullets. Each flies straight and is pooled after its lifetime, like
+#   the game's (new net ids all the time); their speed and lifetime are a guess too.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
+const PuppetEntity := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/puppet_entity.gd"
+)
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
@@ -15,14 +39,37 @@ const SnapshotTests := preload("res://mods-unpacked/einfluffles-TogetherTests/sn
 const PLAYERS := 3
 const WEAPONS := 6
 const WAVE := 30
-const CROWDS := [180, 400]  # enemies alive: the cap of endless wave 30 for 3 players, and more
+const CROWD := 400  # enemies alive in the recorded case
+const RECORDED_BYTES := 2700  # its snapshot size on 2026-11-21 (e6f9bc2)
+const MIXES := [420, 800, 1300]  # entities
+const ENEMY_CAP := 155
+const GOLD_CAP := 50
+const TURRETS := 6
+const LANDMINES := 14
+const SHOT_SHARE := 0.75  # of the projectiles, the players'
 const ENEMY := "res://entities/units/enemies/crash_zone/basic/baby_alien/baby_alien.tscn"
+const TURRET := "res://entities/structures/turret/turret.tscn"
+const TURRET_EFFECT := "res://items/all/00_base_game/turret/turret_effect_1.tres"
+const LANDMINE := "res://entities/structures/landmine/landmine.tscn"
+const LANDMINE_EFFECT := "res://items/all/00_base_game/landmines/landmines_effect_1.tres"
+const SHOTS := [  # [scene, player's, speed px/s, lifetime s]
+	["res://projectiles/bullet/bullet_projectile.tscn", true, Vector2(1000, 2000), Vector2(.3, .8)],
+	[
+		"res://items/all/00_base_game/alien_eyes/alien_eye_projectile.tscn",
+		true, Vector2(400, 600), Vector2(1.0, 2.0)
+	],
+	["res://projectiles/bullet_enemy/enemy_projectile.tscn", false, Vector2(300, 600), Vector2(1, 3)],
+]
 const BULLET_HELL := "res://projectiles/bullet_hells/BulletHell_Top_2.tscn"
 const RECORD_MSEC := 5000
 const SETTLE_MSEC := 1500  # the crowd closes in and the bullets come before recording
 const PACKET_BYTES := 1200  # about what one UDP packet of Steam's carries
+const SNAPSHOT_HZ := 30
 
 var _t: Node
+var _shots := []  # flying synthetic projectiles: [node, velocity, usec to pool it at]
+var _spare := {}  # scene index -> pooled synthetic projectiles (out of the tree)
+var _scenes := []
 
 
 func _init(test_mod: Node) -> void:
@@ -31,53 +78,92 @@ func _init(test_mod: Node) -> void:
 
 func run(together: Node):
 	_build()
+	for shot in SHOTS:
+		_scenes.append(load(shot[0]))
 	var host: Node = together.battle_host
 	host.set_process(false)  # driven by hand: no Steam session, so it would end the battle
 	var saved_hells: Array = ZoneService.bullets_hell
 	ZoneService.bullets_hell = [load(BULLET_HELL)]  # also for the client's scene
-	var replayed := true
-	for crowd in CROWDS:
-		var recording: Dictionary = yield(_record(host, crowd), "completed")
-		var frames: Array = yield(
+	var cases := [{"name": "crowd %d" % CROWD, "enemies": CROWD, "entities": 0}]
+	for entities in MIXES:
+		cases.append({"name": "mix %d" % entities, "enemies": ENEMY_CAP, "entities": entities})
+	var results := []
+	for spec in cases:
+		var recording: Dictionary = yield(_record(host, spec), "completed")
+		var client: Dictionary = yield(
 			_replay(together.battle_client, together.client_report, recording), "completed"
 		)
-		replayed = replayed and not recording.snapshots.empty() and not frames.empty()
+		var result: Dictionary = recording.result
+		result.merge(client)
+		results.append(result)
 	ZoneService.bullets_hell = saved_hells
 	Puppet.set_active(false)
 	host.set_process(true)
 	RunData.invulnerable = false
 	RunData.players_data[0].effects[Keys.bullet_hell_event_hash] = 0
 	RunData.constant_projectile = 0
+	_print_summary(results)
+	var replayed := true
+	for result in results:
+		replayed = replayed and result.snapshots > 0 and result.frames > 0
 	_t._check(replayed, "the crowded waves are recorded and replayed")
+	var bytes: float = results[0].bytes
+	_t._check(
+		abs(bytes - RECORDED_BYTES) <= RECORDED_BYTES * 0.1,
+		"the crowd of %d costs %d B a snapshot as recorded (%d B, within 10%%)"
+		% [CROWD, bytes, RECORDED_BYTES]
+	)
+	for result in results.slice(1, results.size() - 1):
+		_t._check(
+			result.entities >= result.target * 0.85,
+			"%s: the host has %d entities on average" % [result.name, result.entities]
+		)
 
 
-# The host's snapshots of a wave with `crowd` enemies alive (topped up as the pistols kill them).
-func _record(host: Node, crowd: int):
+# The host's snapshots of a wave with spec.enemies alive (topped up as the pistols kill them)
+# and, for a mix, gold, turrets, landmines and projectiles up to spec.entities.
+func _record(host: Node, spec: Dictionary):
 	var tree: SceneTree = _t.get_tree()
 	tree.change_scene("res://main.tscn")
 	yield(tree, "idle_frame")
 	yield(tree, "idle_frame")
 	var main: Node = tree.current_scene
 	host._start_battle(main)
-	_top_up(main, crowd)
-	yield(tree.create_timer(SETTLE_MSEC / 1000.0), "timeout")
+	if spec.entities > 0:
+		var center := _center(ZoneService.get_current_zone_rect())
+		for i in TURRETS:
+			var at := center + Vector2(320, 0).rotated(i * TAU / TURRETS)
+			_t._spawn_on_host(
+				main._entity_spawner, TURRET, EntityType.STRUCTURE, at, load(TURRET_EFFECT)
+			)
+	_top_up(main, spec)
 	var snapshots := []
 	var build_usec := []
 	var frames := []  # the host's whole frames
+	var harness := []  # of which the top-ups and flights of this suite, per snapshot
+	var mix := {"enemies": [], "projectiles": [], "gold": [], "structures": []}
 	var t0 := OS.get_ticks_usec()
 	var last := t0
 	var due := t0
-	while last - t0 < RECORD_MSEC * 1000:
+	while last - t0 < (SETTLE_MSEC + RECORD_MSEC) * 1000:
 		yield(tree, "idle_frame")
 		var now := OS.get_ticks_usec()
-		frames.append(now - last)
+		var recording := now - t0 >= SETTLE_MSEC * 1000
+		if recording:
+			frames.append(now - last)
 		last = now
 		if now < due:
 			continue
-		due = max(due + 1000000 / 30, now)
-		_top_up(main, crowd)
+		due = max(due + 1000000 / SNAPSHOT_HZ, now)
+		_fly()
+		_top_up(main, spec)
+		if not recording:
+			continue
+		harness.append(OS.get_ticks_usec() - now)
+		_count(main, mix)
+		var started := OS.get_ticks_usec()
 		var message: Array = host._build_snapshot()
-		build_usec.append(OS.get_ticks_usec() - now)
+		build_usec.append(OS.get_ticks_usec() - started)
 		snapshots.append(bytes2var(var2bytes(message), false))
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
 	start.types = {}
@@ -85,17 +171,144 @@ func _record(host: Node, crowd: int):
 		start.types[host._types[path]] = path
 	start.you = 1
 	host._end_battle()
-	_print_wire(crowd, snapshots, build_usec)
-	print("  info:   host frames: %s ms" % _spread(frames, 1000.0))
-	return {"start": start, "snapshots": snapshots}
+	_pool_all()
+	var result := _print_wire(spec, snapshots, build_usec)
+	for kind in mix:
+		result[kind] = _mean(mix[kind])
+	print(
+		"  info:   host has %.0f enemies, %.0f projectiles, %.0f gold, %.0f structures"
+		% [result.enemies, result.projectiles, result.gold, result.structures]
+	)
+	print(
+		"  info:   host frames: %s ms; this suite's top-ups and flights: %s ms a snapshot"
+		% [_spread(frames, 1000.0), _spread(harness, 1000.0)]
+	)
+	result.build = _mean(build_usec) / 1000.0
+	result.build_p95 = _percentile(build_usec, 0.95) / 1000.0
+	return {"start": start, "snapshots": snapshots, "result": result}
 
 
-func _top_up(main: Node, crowd: int) -> void:
+func _top_up(main: Node, spec: Dictionary) -> void:
 	var zone: Rect2 = ZoneService.get_current_zone_rect()
 	var spawner = main._entity_spawner
-	for _i in crowd - spawner.enemies.size():
+	for _i in spec.enemies - spawner.enemies.size():
 		var at := zone.position + Vector2(randf() * zone.size.x, randf() * zone.size.y)
 		_t._spawn_on_host(spawner, ENEMY, EntityType.ENEMY, at)
+	if spec.entities <= 0:
+		return
+	var golds: int = main._active_golds.size()
+	if golds < GOLD_CAP:
+		main.spawn_gold(GOLD_CAP - golds, _center(zone), int(zone.size.x / 2))
+	var structures: int = spawner.structures.size()
+	for _i in TURRETS + LANDMINES - structures:
+		var at := zone.position + Vector2(randf() * zone.size.x, randf() * zone.size.y)
+		_t._spawn_on_host(spawner, LANDMINE, EntityType.STRUCTURE, at, load(LANDMINE_EFFECT))
+	var others: int = spawner.enemies.size() + golds + structures + spawner.bosses.size()
+	var projectiles := _projectiles(main)
+	for _i in spec.entities - others - projectiles:
+		_shoot(main, zone)
+
+
+func _projectiles(main: Node) -> int:
+	var count := 0
+	for container in [main._player_projectiles, main._enemy_projectiles]:
+		if is_instance_valid(container):
+			for child in container.get_children():
+				count += 1 if child is Projectile else 0
+	return count
+
+
+static func _center(rect: Rect2) -> Vector2:
+	return rect.position + rect.size / 2.0
+
+
+# A synthetic projectile: a pooled or new one of SHOTS, puppetized (no physics, it hits
+# nothing), flying straight from a player (the players') or an enemy (the others), part of its
+# lifetime already gone, so a top-up does not make them all live and die together.
+func _shoot(main: Node, zone: Rect2) -> void:
+	var player_shot := randf() < SHOT_SHARE
+	var kinds := []
+	for i in SHOTS.size():
+		if SHOTS[i][1] == player_shot:
+			kinds.append(i)
+	var kind: int = kinds[randi() % kinds.size()]
+	var shot: Array = SHOTS[kind]
+	var spare: Array = _spare.get(kind, [])
+	var node: Node2D = spare.pop_back() if not spare.empty() else null
+	if node == null:
+		node = _scenes[kind].instance()
+		node.set_meta("late_load_kind", kind)
+	var container: Node = main._player_projectiles if player_shot else main._enemy_projectiles
+	if not is_instance_valid(container):
+		node.free()
+		return
+	container.add_child(node)
+	PuppetEntity.puppetize(node)
+	var players: Array = main._players
+	var enemies: Array = main._entity_spawner.enemies
+	var from := _center(zone)
+	if player_shot and not players.empty():
+		from = players[randi() % players.size()].global_position
+	elif not enemies.empty():
+		from = enemies[randi() % enemies.size()].global_position
+	var direction := Vector2.RIGHT.rotated(randf() * TAU)
+	var velocity := direction * rand_range(shot[2].x, shot[2].y)
+	var lifetime := rand_range(shot[3].x, shot[3].y)
+	var ticks: int = max(1, round(lifetime * SNAPSHOT_HZ))
+	var age := randi() % ticks
+	node.global_position = from + velocity * age / SNAPSHOT_HZ
+	node.rotation = direction.angle()
+	_shots.append([node, velocity / SNAPSHOT_HZ, ticks - age])
+
+
+# Moves the synthetic projectiles by one snapshot interval, whatever the time between two
+# snapshots here (headless, the game itself makes the host's frames far longer than a real
+# host's): the projectiles that are new or gone in a snapshot are those of a host at
+# SNAPSHOT_HZ. Pools those at the end of their lifetime or out of the zone, as the game pools its
+# projectiles (out of the tree).
+func _fly() -> void:
+	var zone: Rect2 = ZoneService.get_current_zone_rect().grow(200)
+	var flying := []
+	for shot in _shots:
+		var node: Node2D = shot[0]
+		if not is_instance_valid(node):
+			continue
+		node.global_position += shot[1]
+		shot[2] -= 1
+		if shot[2] > 0 and zone.has_point(node.global_position):
+			flying.append(shot)
+		else:
+			_pool(node)
+	_shots = flying
+
+
+func _pool(node: Node2D) -> void:
+	var parent := node.get_parent()
+	if parent != null:
+		parent.remove_child(node)
+	var kind: int = node.get_meta("late_load_kind")
+	if not _spare.has(kind):
+		_spare[kind] = []
+	_spare[kind].append(node)
+
+
+func _pool_all() -> void:
+	for shot in _shots:
+		if is_instance_valid(shot[0]):
+			_pool(shot[0])
+	_shots = []
+	for kind in _spare:
+		for node in _spare[kind]:
+			node.free()
+	_spare = {}
+
+
+func _count(main: Node, mix: Dictionary) -> void:
+	var spawner = main._entity_spawner
+	mix.enemies.append(spawner.enemies.size() + spawner.bosses.size())
+	mix.projectiles.append(_projectiles(main))
+	mix.gold.append(main._active_golds.size())
+	mix.structures.append(spawner.structures.size())
 
 
 func _build() -> void:
@@ -117,7 +330,7 @@ func _build() -> void:
 	RunData.players_data[0].effects[Keys.bullet_hell_event_hash] = 1
 
 
-func _print_wire(crowd: int, snapshots: Array, build_usec: Array) -> void:
+func _print_wire(spec: Dictionary, snapshots: Array, build_usec: Array) -> Dictionary:
 	var sizes := []
 	var entities := []
 	var moving := []
@@ -142,21 +355,32 @@ func _print_wire(crowd: int, snapshots: Array, build_usec: Array) -> void:
 	for size in sizes:
 		over += 1 if size > PACKET_BYTES else 0
 		packets += int(ceil(size / float(PACKET_BYTES)))
+	var count: int = max(1, sizes.size())
 	print(
 		(
-			"  info: %d enemies: %d snapshots of %s entities (%s moving, %s posed, %s angles,"
+			"  info: %s: %d snapshots of %s entities (%s moving, %s posed, %s angles,"
 			+ " %s events): %s B, %.1f KB/s per client; %d over %d B, %.1f packets each"
 		)
 		% [
-			crowd, sizes.size(), _spread(entities), _spread(moving), _spread(poses),
+			spec.name, sizes.size(), _spread(entities), _spread(moving), _spread(poses),
 			_spread(angles), _spread(events), _spread(sizes), _mean(sizes) * 30.0 / 1024.0, over,
-			PACKET_BYTES, packets / float(sizes.size())
+			PACKET_BYTES, packets / float(count)
 		]
 	)
 	print("  info:   host builds a snapshot in %s ms" % _spread(build_usec, 1000.0))
+	return {
+		"name": spec.name,
+		"target": spec.entities if spec.entities > 0 else spec.enemies,
+		"snapshots": sizes.size(),
+		"entities": _mean(entities),
+		"resting": 1.0 - _mean(moving) / max(1.0, _mean(entities)),
+		"bytes": _mean(sizes),
+		"bytes_p95": _percentile(sizes, 0.95),
+		"packets": packets / float(count),
+	}
 
 
-# The recording on the client, in real time; returns the mirror's usec per frame.
+# The recording on the client, in real time; returns the client's costs.
 func _replay(client: Node, report: Node, recording: Dictionary):
 	var tree: SceneTree = _t.get_tree()
 	var snapshots: Array = recording.snapshots
@@ -209,18 +433,49 @@ func _replay(client: Node, report: Node, recording: Dictionary):
 	for i in phases.size():
 		var per_frame: float = phases[i] / 1000.0 / max(1, frames.size() - 2)
 		parts.append("%s %.2f" % [ClientReport.PHASE_NAMES[i], per_frame])
+	var steady: Array = frames.slice(2, frames.size() - 1) if frames.size() > 3 else frames
 	print(
 		(
 			"  info:   client mirrors %d entities in %s ms per frame (%d frames; %s), takes a"
 			+ " snapshot in %s ms after parsing it in %s ms"
 		)
 		% [
-			entities, _spread(frames.slice(2, frames.size() - 1), 1000.0), frames.size(),
-			PoolStringArray(parts).join(", "), _spread(taking, 1000.0), _spread(parse, 1000.0)
+			entities, _spread(steady, 1000.0), frames.size(), PoolStringArray(parts).join(", "),
+			_spread(taking, 1000.0), _spread(parse, 1000.0)
 		]
 	)
 	print("  info:   client frames: %s ms" % _spread(whole.slice(2, whole.size() - 1), 1000.0))
-	return frames
+	return {
+		"frames": frames.size(),
+		"mirror": _mean(steady) / 1000.0,
+		"mirror_p95": _percentile(steady, 0.95) / 1000.0,
+		"take": _mean(taking) / 1000.0,
+		"parse": _mean(parse) / 1000.0,
+	}
+
+
+# One table row per case, as docs/implementation.md section 12 records them. Snapshots a second:
+# how many the host built (at most SNAPSHOT_HZ; fewer when the game's own frames are long), at
+# that rate the client replays them.
+func _print_summary(results: Array) -> void:
+	print(
+		"  info: late load | case | entities | resting | projectiles | bytes mean / p95 | packets"
+		+ " | host build mean / p95 ms | snapshots a second | client mirror mean / p95 ms per"
+		+ " frame | take ms | parse ms"
+	)
+	for r in results:
+		print(
+			(
+				"  info: late load | %s | %.0f | %.0f%% | %.0f%% | %.0f / %d | %.1f | %.2f / %.2f"
+				+ " | %.1f | %.2f / %.2f | %.2f | %.2f"
+			)
+			% [
+				r.name, r.entities, r.resting * 100.0,
+				r.projectiles * 100.0 / max(1.0, r.entities), r.bytes, r.bytes_p95, r.packets,
+				r.build, r.build_p95, r.snapshots * 1000.0 / RECORD_MSEC, r.mirror, r.mirror_p95,
+				r.take, r.parse
+			]
+		)
 
 
 # "mean / 95th percentile / max"
@@ -229,10 +484,18 @@ static func _spread(values: Array, scale := 1.0) -> String:
 		return "-"
 	var sorted := values.duplicate()
 	sorted.sort()
-	var p95 = sorted[int(floor((sorted.size() - 1) * 0.95))]
+	var p95 = _percentile(values, 0.95)
 	if scale == 1.0:
 		return "%d / %d / %d" % [round(_mean(values)), p95, sorted[-1]]
 	return "%.2f / %.2f / %.2f" % [_mean(values) / scale, p95 / scale, sorted[-1] / scale]
+
+
+static func _percentile(values: Array, share: float):
+	if values.empty():
+		return 0
+	var sorted := values.duplicate()
+	sorted.sort()
+	return sorted[int(floor((sorted.size() - 1) * share))]
 
 
 static func _mean(values: Array) -> float:
