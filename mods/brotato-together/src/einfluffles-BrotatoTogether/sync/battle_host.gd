@@ -33,6 +33,7 @@ const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/p
 const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_host.gd")
+const HostReport := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/host_report.gd")
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:BattleHost"
 const BATTLE_SCENE := "res://main.tscn"
@@ -90,6 +91,7 @@ var _looks = Looks.new()
 var _facing = Facing.new()
 var _battle_scene = BattleScene.new()  # weapons at wave start, sent speeds
 var _fx = FxHost.new()  # code-made visual nodes (watching from main's ready)
+var _report = HostReport.new()  # telemetry lines in the host's log
 var _run_cache = RunCache.new("battle")  # the run of the BATTLE_START being sent, in parts
 var _entry_id := 0  # the battle scene whose entry _run_cache holds the run of (0: none)
 
@@ -143,8 +145,10 @@ func _physics_process(delta: float) -> void:
 	if _accumulator < 1.0 / SNAPSHOT_HZ:
 		return
 	_accumulator = fmod(_accumulator, 1.0 / SNAPSHOT_HZ)
+	_report.begin(_main)
 	var bytes := var2bytes(_build_snapshot())
 	snapshot_bytes = bytes.size()
+	_report.snapshot(snapshot_bytes, _records.size(), _fx, _types.size())
 	for steam_id in session.peers:
 		if session.peers[steam_id].ready:
 			session.transport.send(steam_id, session.transport.CHANNEL_UNRELIABLE, bytes)
@@ -250,6 +254,7 @@ func _watch_fx(main: Node) -> void:
 # Nothing of a wave outlives it: endless runs play a hundred of them.
 func _end_battle() -> void:
 	ModLoaderLog.info("Battle %s ended" % _battle_id, LOG_NAME)
+	_report.battle_end(_fx)
 	_main = null
 	_battle_live = false
 	_watch_entry()
@@ -523,8 +528,9 @@ func _build_snapshot() -> Array:
 	for steam_id in session.peers:
 		fx_wanted = fx_wanted or session.peers[steam_id].ready
 	view["fx"] = (
-		_fx.capture(
-			_main, live, _snapshot_count, funcref(self, "_type_idx"), funcref(self, "_on_fx_template")
+		_report.capture_fx(
+			_fx, _main, live, _snapshot_count, funcref(self, "_type_idx"),
+			funcref(self, "_on_fx_template")
 		)
 		if fx_wanted
 		else []
