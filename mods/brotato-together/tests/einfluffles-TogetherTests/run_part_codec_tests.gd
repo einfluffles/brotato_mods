@@ -151,6 +151,13 @@ func _test_host_unchanged(data: Dictionary) -> void:
 		),
 		"key_shape: nested keys as Strings, values keep their types"
 	)
+	# Another mod's top-level "effects" in a run state: its players are still shaped.
+	var odd_state := {"effects": {7: 1}, "players_data": [player.duplicate(true)]}
+	var shaped_state: Dictionary = RunPartCodec.key_shape(odd_state)
+	_t._check(
+		shaped_state.players_data[0].effects.has("1") and shaped_state.effects.has(7),
+		"key_shape: a run state with a top-level effects still shapes its players"
+	)
 
 
 # The fixture has nothing JSON would change beyond what key_shape handles; a Vector2, a pool

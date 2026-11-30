@@ -16,9 +16,15 @@ extends Reference
 # own dictionaries) or casts its keys (tracked_item_effects: Utils.convert_dictionary_to_hash;
 # time_shifter_wave_mapping: int(wave)).
 #
-# decode never trusts its input: the declared size is capped (RunStateCodec.is_payload), objects
-# are off (an object comes back as an EncodedObjectAsID at most, never instantiated), nesting
-# deeper than the engine's 1024 levels fails, and only a Dictionary or an Array is a value.
+# What decode guarantees: no script error, nothing instantiated, the size capped, a bounded depth.
+# The declared size is capped (RunStateCodec.is_payload), objects are off (an object comes back as
+# an EncodedObjectAsID at most, never instantiated), and only a Dictionary or an Array is a value.
+# Nesting deeper than the engine's 1024 levels fails in BIN_KEYS only: JSON.parse has no depth
+# limit, and a few hundred thousand "[" overflow the stack (a crash, today on the JSON wire too).
+# Not guaranteed, in either format: time. Crafted input can make the engine's decoders quadratic
+# (dictionary keys that collide in their hash, a huge pool array of empty strings in BIN_KEYS,
+# colliding string keys in JSON) and hang a client for seconds to minutes within the size cap. An
+# accepted risk from a hostile host for now, recorded for R5.
 # bytes2var itself is not used on received bytes: on bad bytes it is a script error that ends the
 # calling function in a debug build and returns the error message as a String in the game's
 # release build. StreamPeerBuffer.get_var runs the same decoder and returns null in both.
@@ -109,19 +115,20 @@ static func _from_binary(bytes: PoolByteArray):
 # value with string keys where the game's deserializer needs them: in a player's dictionary (one
 # with a Dictionary "effects" or "active_sets": a "p<N>" part, or an element of a run state's
 # players_data) those two fields with every key str(), nested dictionaries included. Anything
-# else is value itself; copies are shallow except along the changed fields.
+# else is value itself; copies are shallow except along the changed fields. A run state (a
+# players_data Array) is checked first: another mod's top-level "effects" must not make it a player.
 static func key_shape(value):
 	if typeof(value) != TYPE_DICTIONARY:
 		return value
-	if _is_player(value):
+	var players = value.get("players_data")
+	if typeof(players) != TYPE_ARRAY:
+		if not _is_player(value):
+			return value
 		var player: Dictionary = value.duplicate()
 		for field in SHAPED_FIELDS:
 			if typeof(player.get(field)) == TYPE_DICTIONARY:
 				player[field] = string_keys(player[field])
 		return player
-	var players = value.get("players_data")
-	if typeof(players) != TYPE_ARRAY:
-		return value
 	var state: Dictionary = value.duplicate()
 	var shaped := []
 	shaped.resize(players.size())

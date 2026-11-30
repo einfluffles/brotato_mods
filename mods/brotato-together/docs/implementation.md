@@ -1029,10 +1029,16 @@ returns a Dictionary or an Array, or null.
   (items, weapons, effects) or has its keys cast by the game (`tracked_item_effects` through
   `Utils.convert_dictionary_to_hash`, `time_shifter_wave_mapping` through `int()`). Everything else
   keeps its type: ints stay ints, floats keep every digit, NaN and inf stay (JSON sends 0).
-- **Decode never trusts its input.** The declared size is capped (`RunStateCodec.is_payload`,
-  8 MB) and must match the decompressed bytes; objects are off (an object comes back as an
-  `EncodedObjectAsID` at most, and a top-level one is refused); the engine stops at 1024 levels of
-  nesting; only a Dictionary or an Array is a value. `bytes2var` is not used on received bytes: on
+- **What decode guarantees:** no script error, nothing instantiated, the size capped. The declared
+  size is capped (`RunStateCodec.is_payload`, 8 MB) and must match the decompressed bytes; objects
+  are off (an object comes back as an `EncodedObjectAsID` at most, and a top-level one is
+  refused); bin_keys stops at 1024 levels of nesting; only a Dictionary or an Array is a value.
+  `JSON.parse` has no depth limit: a few hundred thousand `[` overflow the stack and crash the
+  client, on today's JSON wire too. Not guaranteed in either format is time: crafted input
+  (dictionary keys that collide in their hash, a huge pool array of empty strings in bin_keys,
+  colliding string keys in JSON) makes the engine's decoders quadratic and can hang a client for
+  seconds to minutes within the size cap. That is an accepted risk from a hostile host for now,
+  recorded for R5. `bytes2var` is not used on received bytes: on
   bad bytes it is a script error that ends the calling function in a debug build and returns the
   error text as a String in the release build. `StreamPeerBuffer.get_var` runs the same decoder
   behind a 32-bit length and returns null in both (0.1 ms for a full state).
