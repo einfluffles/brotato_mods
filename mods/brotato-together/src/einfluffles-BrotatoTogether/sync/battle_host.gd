@@ -249,6 +249,7 @@ func _watch_fx(main: Node) -> void:
 	_fx.stop()
 	_fx = FxHost.new()
 	_fx.watch(main)
+	_report.watch(main)
 
 
 # Nothing of a wave outlives it: endless runs play a hundred of them.

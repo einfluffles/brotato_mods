@@ -6,10 +6,13 @@ extends Reference
 # <id> of res://mods-unpacked/<id>/, plain characters only).
 #
 # FxHost.counters never sees classes outside FxRules.CLASSES, so the report counts those itself
-# ("class <name>"): code-made CanvasItems that enter main, WATCHED or a player (where Kozmik puts
-# its hazards and auras), from the battle's first snapshot on. Each node entering one costs about
-# 1 us, so not a tree-wide node_added, and not the game's pooled containers (entities, births,
-# gold, consumables, puddles, effects, explosions), which a busy wave fills many times a snapshot.
+# ("class <name>"): code-made visual nodes (CanvasItems, not NOT_VISUAL) that enter main, WATCHED
+# or a player (where Kozmik puts its hazards and auras) from main's ready on, with the code-made
+# nodes they hold as they enter. Each node entering one costs 0.5 to 1 us, so no tree-wide
+# node_added, and none of the game's other pooled containers (entities, births, gold,
+# consumables, fire puddles, effects, explosions), which a busy wave fills many times a snapshot.
+# Not counted: what is added later to a code-made node, nodes under entities or in those
+# containers.
 
 enum Stat { BUILD, FX, BYTES, PACKETS, ENTITIES, FX_LIVE }
 
@@ -18,7 +21,29 @@ const LOG_NAME := "einfluffles-BrotatoTogether:HostReport"
 const SNAPSHOT_HZ := 30  # BattleHost.SNAPSHOT_HZ
 const LINE_SEC := 10
 const SNAPSHOTS_PER_LINE := LINE_SEC * SNAPSHOT_HZ
-const WATCHED := ["_gpe_container"]  # main's containers
+const WATCHED := ["_gpe_container"]  # main's; also acid and petrol puddles, a few a second
+# Drawing nothing of their own; a code-made one is still walked for what it holds.
+const NOT_VISUAL := [
+	"AudioStreamPlayer2D",
+	"Bone2D",
+	"Camera2D",
+	"CollisionObject2D",
+	"CollisionPolygon2D",
+	"CollisionShape2D",
+	"Joint2D",
+	"Listener2D",
+	"Navigation2D",
+	"NavigationPolygonInstance",
+	"Path2D",
+	"PathFollow2D",
+	"Position2D",
+	"RayCast2D",
+	"RemoteTransform2D",
+	"Skeleton2D",
+	"VisibilityNotifier2D",
+	"YSort",
+]
+const MAX_WALK := 256  # nodes of one code-made subtree
 const PACKET_BYTES := 1200
 const TOP := 5
 const MODS_DIR := "res://mods-unpacked/"
@@ -30,6 +55,7 @@ var last_lines := []  # of the last log call (tests)
 var _main_id := 0  # the battle's main, 0: no battle
 var _watched := []  # nodes whose child_entered_tree is connected
 var _unsupported := {}  # "class <name>" -> {mod id -> nodes}
+var _visual := {}  # class -> whether it draws (not NOT_VISUAL)
 var _snapshots := 0  # of this battle
 var _n := 0  # snapshots in the window
 var _sum := []  # Stat -> sum over the window
@@ -46,11 +72,18 @@ func _init() -> void:
 	_new_window()
 
 
-# Before a snapshot is built. A main not seen yet starts the report over.
-func begin(main: Node) -> void:
+# From main's ready (BattleHost._watch_fx). A main not seen yet starts the report over.
+func watch(main: Node) -> void:
 	if main.get_instance_id() != _main_id:
 		_stop()
-		_watch(main)
+		_main_id = main.get_instance_id()
+	_watch(main)
+
+
+# Before a snapshot is built. The first one also watches players made after main's ready.
+func begin(main: Node) -> void:
+	if _snapshots == 0 or main.get_instance_id() != _main_id:
+		watch(main)
 	_fx_usec = 0
 	_started = _now()
 
@@ -87,13 +120,12 @@ func snapshot(bytes: int, entities: int, fx, types: int) -> void:
 
 # The battle is over: the rest of the window and what was not mirrored.
 func battle_end(fx) -> void:
-	if _main_id == 0:
-		return
-	var lines := []
-	if _n > 0:
-		lines.append(_window_line(fx.counters))
-	lines.append(_end_line(fx.counters.dropped))
-	_log(lines)
+	if _snapshots > 0:
+		var lines := []
+		if _n > 0:
+			lines.append(_window_line(fx.counters))
+		lines.append(_end_line(fx.counters.dropped))
+		_log(lines)
 	_stop()
 
 
@@ -117,8 +149,8 @@ func _now() -> int:
 	return OS.get_ticks_usec()
 
 
+# Connects the parents not connected yet.
 func _watch(main: Node) -> void:
-	_main_id = main.get_instance_id()
 	var parents := [main]
 	for name in WATCHED:
 		parents.append(main.get(name))
@@ -126,9 +158,10 @@ func _watch(main: Node) -> void:
 	if players is Array:
 		parents += players
 	for parent in parents:
-		if parent is Node and is_instance_valid(parent):
-			parent.connect("child_entered_tree", self, "_on_child_entered")
-			_watched.append(parent)
+		if not is_instance_valid(parent) or not parent is Node or parent in _watched:
+			continue
+		parent.connect("child_entered_tree", self, "_on_child_entered")
+		_watched.append(parent)
 
 
 func _stop() -> void:
@@ -148,22 +181,67 @@ func _stop() -> void:
 	_new_window()
 
 
-# The checks FxHost._on_node_added makes, for the classes it leaves out. Its parent is main, a
-# container or a player, whose scripts may be other mods' extensions: only its own script or
-# texture names a mod.
+# The checks FxHost._on_node_added makes, for the classes it leaves out.
 func _on_child_entered(node: Node) -> void:
-	if node.filename != "" or node.owner != null or not node is CanvasItem:
+	if node.filename != "" or node.owner != null:
 		return
-	var klass := node.get_class()
-	if klass in FxRules.CLASSES:
+	if node.get_child_count() > 0:
+		_walk(node)
+	elif node is CanvasItem and not node.get_class() in FxRules.CLASSES:
+		_count(node, "unknown")
+
+
+# A code-made node with the code-made nodes it holds. The mod is a node's own script or texture,
+# else that of the nearest one above it in the subtree: the watched parents' scripts may be other
+# mods' extensions (main, player).
+func _walk(root: Node) -> void:
+	var stack := [[root, "unknown"]]
+	var walked := 0
+	while not stack.empty() and walked < MAX_WALK:
+		var entry: Array = stack.pop_back()
+		var node: Node = entry[0]
+		walked += 1
+		_count(node, entry[1])
+		if node.get_child_count() == 0:
+			continue
+		var mod := _own_mod(node)
+		mod = entry[1] if mod == "unknown" else mod
+		for child in node.get_children():
+			if child.filename == "" and child.owner == null:
+				stack.append([child, mod])
+
+
+# above: the mod of the subtree above it
+func _count(node: Node, above: String) -> void:
+	if not node is CanvasItem:
 		return
-	var texture = node.get("texture")
-	var mod := mod_id(_script_path(node))
-	if mod == "unknown" and texture is Texture:
-		mod = mod_id(texture.resource_path)
+	var klass := str(node.get_class())  # a script can override it
+	klass = klass if ClassDB.class_exists(klass) else "other"
+	if klass in FxRules.CLASSES or not _draws(klass):
+		return
+	var mod := _own_mod(node)
+	mod = above if mod == "unknown" else mod
 	var by_mod: Dictionary = _unsupported.get("class " + klass, {})
 	by_mod[mod] = by_mod.get(mod, 0) + 1
 	_unsupported["class " + klass] = by_mod
+
+
+func _draws(klass: String) -> bool:
+	var draws = _visual.get(klass)
+	if draws == null:
+		draws = true
+		for base in NOT_VISUAL:
+			draws = draws and not ClassDB.is_parent_class(klass, base)
+		_visual[klass] = draws
+	return draws
+
+
+static func _own_mod(node: Node) -> String:
+	var mod := mod_id(_script_path(node))
+	var texture = node.get("texture")
+	if mod == "unknown" and texture is Texture:
+		mod = mod_id(texture.resource_path)
+	return mod
 
 
 func _window_line(counters: Dictionary) -> String:

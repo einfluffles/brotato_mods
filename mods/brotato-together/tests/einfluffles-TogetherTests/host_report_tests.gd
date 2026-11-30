@@ -4,12 +4,16 @@ extends Reference
 # report costs per snapshot.
 
 const HostReport := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/host_report.gd")
+const HAZARD := preload("res://mods-unpacked/einfluffles-TogetherTests/fixtures/fx_hazard.gd")
 const ENEMY := "res://entities/units/enemies/crash_zone/basic/baby_alien/baby_alien.tscn"
 const TEX := "res://particles/sprites/particle_10.png"
 const MOD_ID := "einfluffles-TogetherTests"
 const MOD_TEXTURE := "res://mods-unpacked/einfluffles-TogetherTests/host_report.png"
 const PEER := 76561198000000042  # made up; sends to it go nowhere without Steam
 const PEER_NAME := "Report Tester"
+const PROBE := -1  # a key of BattleHost._live_ids that only the last snapshot's has
+# A script that names its node's class itself.
+const ODD_CLASS := "extends Panel\n\n\nfunc get_class():\n\treturn \"Player 76561198000000042\"\n"
 const ENEMIES := 4
 const STEPS := 400  # a full window and a partial one
 const COST_SNAPSHOTS := 900
@@ -21,16 +25,42 @@ var t: Node
 var _texture: Texture  # of the test mod (MOD_TEXTURE)
 
 
-# Its clock moves by the scripted steps, one per call.
+# Its clock moves by the scripted steps, one per call. Notes where in BattleHost._physics_process
+# begin and snapshot run: before _build_snapshot (the last snapshot's _live_ids), before the send.
 class ScriptedReport extends "res://mods-unpacked/einfluffles-BrotatoTogether/sync/host_report.gd":
 	var steps := []
 	var calls := 0
 	var usec := 0
+	var host: Node = null
+	var steam = null  # StubSteam
+	var probe := 0
+	var at_begin := []  # whether the last snapshot's _live_ids were there
+	var at_snapshot := []  # snapshots sent
 
 	func _now() -> int:
 		usec += steps[calls] if calls < steps.size() else 1
 		calls += 1
 		return usec
+
+	func begin(main: Node) -> void:
+		at_begin.append(host._live_ids.has(probe))
+		.begin(main)
+
+	func snapshot(bytes: int, entities: int, fx, types: int) -> void:
+		at_snapshot.append(steam.snapshots)
+		.snapshot(bytes, entities, fx, types)
+
+
+# GodotSteam's send, counting snapshots.
+class StubSteam:
+	extends Reference
+	var snapshots := 0
+
+	# gdlint: disable=function-name
+	func sendMessageToUser(_steam_id, _data, _flags, channel) -> int:
+		snapshots += 1 if channel == 1 else 0  # SteamTransport.CHANNEL_UNRELIABLE
+		return 1
+	# gdlint: enable=function-name
 
 
 class StubFx:
@@ -122,22 +152,30 @@ func _test_battle(together: Node):
 		enemies.append(enemy)
 	var lobby: int = transport.lobby_id
 	var host_id: int = transport.host_id
+	var steam = transport.steam
 	transport.lobby_id = 99
 	transport.host_id = transport.local_id  # this game is the host
 	session._add_peer(PEER).ready = true
 	session.peers[PEER].name = PEER_NAME
-	host._watch_fx(main)  # without the game's own code-made nodes of main's ready
-	_texture = _mod_texture()
 	var report := ScriptedReport.new()
+	report.host = host
+	report.steam = StubSteam.new()
+	report.probe = PROBE
+	transport.steam = report.steam
+	host._report._stop()
 	host._report = report
+	host._watch_fx(main)  # as at main's ready, without the game's own nodes of it
+	_texture = _mod_texture()
+	main.add_child(Panel.new())  # a mod's add_child deferred in its _ready: before any snapshot
 	var types: int = host._types.size()
 	for path in [TEX, ENEMY]:
 		types += 0 if host._types.has(path) else 1
 
-	var own := []  # the test's mirrored sprites
+	var own := []  # the test's mirrored nodes
 	var window := Window.new()
 	var lines := []
 	var entities := []
+	host._live_ids[PROBE] = true
 	for step in STEPS:
 		var fx_usec: int = 100 + step * 37 % 500
 		var rest: int = 300 + step * 91 % 2000
@@ -147,24 +185,45 @@ func _test_battle(together: Node):
 		var bytes: int = host.snapshot_bytes
 		var packets: int = int(ceil(bytes / 1200.0))
 		var live: int = host._live_ids.size()
+		host._live_ids[PROBE] = true
 		entities.append(live)
 		window.add([40 + fx_usec + rest, fx_usec, bytes, packets, live, own.size()])
 		if step == HostReport.SNAPSHOTS_PER_LINE - 1:
 			lines = report.last_lines
-			var expected := _line(10, window, 5, 3, 2, types)
+			var expected := _line(10, window, 6, 4, 3, types)
 			t._check(lines == [expected], "after 10 s a line:\n%s\n%s" % [lines, [expected]])
 			window = Window.new()
 	t._check(
 		entities.min() == ENEMIES and entities.max() == ENEMIES,
 		"the snapshots held the test's enemies (%d to %d)" % [entities.min(), entities.max()]
 	)
+	t._check(
+		not false in report.at_begin and report.at_snapshot == range(STEPS),
+		"the build is timed from before _build_snapshot to before the send"
+	)
+	var unsupported := []
+	for reason in report._unsupported:
+		for mod in report._unsupported[reason]:
+			unsupported.append("%s (%s) %d" % [reason, mod, report._unsupported[reason][mod]])
+	unsupported.sort()
+	var counted := [
+		"class Light2D (%s) 1" % MOD_ID, "class NinePatchRect (%s) 1" % MOD_ID,
+		"class Panel (unknown) 2", "class Particles2D (%s) 1" % MOD_ID,
+		"class ProgressBar (unknown) 1", "class TextureRect (%s) 1" % MOD_ID,
+		"class other (unknown) 1",
+	]
+	t._check(
+		unsupported == counted,
+		"visual classes FxHost leaves out are counted, in subtrees too, non-visual ones not:\n%s"
+		% [unsupported]
+	)
 	host._end_battle()
 	var end := (
-		"Battle end: 9 code-made visual nodes not mirrored: 3 parent (%s), 2 class Panel (unknown)"
-		+ ", 1 class NinePatchRect (%s), 1 class ProgressBar (unknown), 1 class TextureRect (%s)"
-		+ "; 1 more in 1 other kinds"
+		"Battle end: 12 code-made visual nodes not mirrored: 3 parent (%s), 2 class Panel (unknown)"
+		+ ", 1 class Light2D (%s), 1 class NinePatchRect (%s), 1 class Particles2D (%s)"
+		+ "; 4 more in 4 other kinds"
 	)
-	var expected := [_line(13, window, 1, 0, 2, types), end % [MOD_ID, MOD_ID, MOD_ID]]
+	var expected := [_line(13, window, 1, 0, 3, types), end % [MOD_ID, MOD_ID, MOD_ID, MOD_ID]]
 	t._check(
 		report.last_lines == expected,
 		"at the battle's end the rest of the window and what was not mirrored:\n%s\n%s"
@@ -172,12 +231,13 @@ func _test_battle(together: Node):
 	)
 	var personal := []
 	for line in lines + report.last_lines:
-		for text in [str(PEER), PEER_NAME, "/", "res:", "user:"]:
+		for text in [str(PEER), PEER_NAME, "/", "res:", "user:", "Player"]:
 			if text in line:
 				personal.append(text)
 	t._check(personal.empty(), "no Steam id, name or path in the lines %s" % [personal])
 	t._check(report._watched.empty(), "the report lets go of the battle's nodes")
 	session.peers.erase(PEER)
+	transport.steam = steam
 	transport.lobby_id = lobby
 	transport.host_id = host_id
 	host._report = HostReport.new()
@@ -186,10 +246,11 @@ func _test_battle(together: Node):
 	_texture = null
 
 
-# What the battle's code-made nodes do, by step. Counted by the test: spawns 3 + 2 + 1, describes
-# 1 + 1 + 1 (the Label's fails), templates 2; not mirrored: 3 parent, 2 Panel, 1 each of
-# TextureRect, NinePatchRect, ProgressBar and describe. Panels under an enemy and in the pooled
-# effects container are not seen (HostReport.WATCHED).
+# What the battle's code-made nodes do, by step. Counted by the test: spawns 3 + 1 + 2 + 1,
+# describes 1 + 1 + 1 + 1 (the Label's fails), templates 3 (sprites, hazard, offset sprites);
+# not mirrored: 3 parent, 1 describe and the classes in _test_battle's list. Not seen: non-visual
+# nodes, Panels under an enemy, in the pooled effects container (HostReport.WATCHED) and added to
+# a code-made node already in the tree.
 func _script(step: int, main: Node, enemy: Node, own: Array) -> void:
 	match step:
 		0:
@@ -198,7 +259,12 @@ func _script(step: int, main: Node, enemy: Node, own: Array) -> void:
 				own[-1].texture = load(TEX)
 				main.add_child(own[-1])
 		10:
-			main.add_child(Timer.new())  # not visual
+			main.add_child(Timer.new())
+			var area := Area2D.new()
+			area.add_child(CollisionShape2D.new())
+			main.add_child(area)
+			for node in [AudioStreamPlayer2D.new(), Position2D.new(), RayCast2D.new()]:
+				main.add_child(node)
 			var layer := CanvasLayer.new()
 			main.add_child(layer)
 			for _i in 3:
@@ -209,7 +275,6 @@ func _script(step: int, main: Node, enemy: Node, own: Array) -> void:
 			label.hint_tooltip = "user://x"  # no description takes it
 			main.add_child(label)
 			main.add_child(Panel.new())
-			main.add_child(Panel.new())
 			enemy.add_child(Panel.new())
 			var rect := TextureRect.new()
 			rect.texture = _texture
@@ -219,6 +284,20 @@ func _script(step: int, main: Node, enemy: Node, own: Array) -> void:
 			main.get("_gpe_container").add_child(patch)
 			main.get("_effects").add_child(Panel.new())
 			main.get("_players")[0].add_child(ProgressBar.new())
+			var odd := GDScript.new()
+			odd.source_code = ODD_CLASS
+			odd.reload()
+			var named := Panel.new()
+			named.set_script(odd)
+			main.add_child(named)
+			var hazard: Node2D = HAZARD.new()  # the test mod's script
+			hazard.add_child(Particles2D.new())  # its mod
+			var light := Light2D.new()
+			light.texture = _texture
+			hazard.add_child(light)
+			main.add_child(hazard)
+			hazard.add_child(TextureRect.new())  # later
+			own.append(hazard)
 		100:
 			for _i in 2:
 				own.append(Sprite.new())
@@ -261,17 +340,24 @@ func _line(sec: int, w: Window, spawned: int, described: int, templates: int, ty
 
 
 # The report's own work per snapshot (a stub FxHost whose capture does nothing, its own time taken
-# off) and per node entering a watched parent. CPU time, of each side the fastest of a few rounds.
+# off) and per node entering a watched parent: a scene's (most of them), one made in code of a
+# class FxHost takes, one counted. CPU time, of each side the fastest of a few rounds.
 func _test_cost() -> void:
 	var main := Node2D.new()
 	t.get_tree().root.add_child(main)
 	var fx := StubFx.new()
 	var live := {}
 	var type_idx := funcref(self, "_test_cost")
-	var fastest := [INF, INF, INF, INF]  # stub alone, with the report; nodes alone, watched
-	var nodes := []
+	var fastest := [INF, INF]  # stub alone, with the report
+	var kinds := [[], [], []]
 	for _i in COST_NODES:
-		nodes.append(Sprite.new())
+		kinds[0].append(Sprite.new())
+		kinds[0][-1].filename = "res://x.tscn"
+		kinds[1].append(Sprite.new())
+		kinds[2].append(Panel.new())
+	var per_node := [INF, INF, INF]
+	for nodes in kinds:
+		_add_remove(main, nodes)  # the first time a node enters the tree costs more
 	for _round in COST_ROUNDS:
 		var report := HostReport.new()
 		var started: int = t._cpu_usec()
@@ -285,21 +371,26 @@ func _test_cost() -> void:
 			report.snapshot(5000, 400, fx, 30)
 		fastest[1] = min(fastest[1], t._cpu_usec() - started)
 		report._stop()
-		fastest[2] = min(fastest[2], _add_remove(main, nodes))
-		report.begin(main)
-		fastest[3] = min(fastest[3], _add_remove(main, nodes))
-		report._stop()
+		for k in kinds.size():
+			var bare := _add_remove(main, kinds[k])
+			report.watch(main)
+			var watched := _add_remove(main, kinds[k])
+			report._stop()
+			per_node[k] = min(per_node[k], (watched - bare) / float(COST_NODES))
 	main.free()
-	for node in nodes:
-		node.free()
+	for nodes in kinds:
+		for node in nodes:
+			node.free()
 	var per_snapshot: float = (fastest[1] - fastest[0]) / float(COST_SNAPSHOTS)
-	var per_node: float = (fastest[3] - fastest[2]) / float(COST_NODES)
 	t._check(
 		per_snapshot < MAX_COST_USEC,
 		"the report costs under %.0f usec per snapshot (%.1f)" % [MAX_COST_USEC, per_snapshot]
 	)
-	var text := "  info: host report: %.1f usec per snapshot, %.2f usec per node entering main,"
-	print(text % [per_snapshot, per_node] + " a container or a player")
+	var text := (
+		"  info: host report: %.1f usec per snapshot; per node entering a watched parent %.2f usec"
+		+ " (a scene's), %.2f (made in code, mirrored), %.2f (counted)"
+	)
+	print(text % ([per_snapshot] + per_node))
 
 
 func _add_remove(main: Node, nodes: Array) -> int:
