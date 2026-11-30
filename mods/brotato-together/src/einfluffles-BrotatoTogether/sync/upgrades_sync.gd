@@ -63,8 +63,8 @@ var focus_sync: Node = null
 var input_sync: Node = null
 var last_intent := {}  # client: the last decision sent
 var run_cache = RunCache.new("upgrades")  # host: the run state, serialized on change
-var run_sender = null  # host: RunParts.Sender, shared with ShopSync
-var run_store = null  # client: RunParts.Store, shared with ShopSync
+var run_sender = null  # host: RunSender (sync/run_sender.gd), shared with ShopSync
+var run_store = null  # client: RunStore (sync/run_store.gd), shared with ShopSync
 
 var _seq_ui_id := 0  # instance id of the UpgradesUI the revisions belong to
 var _seqs := []  # per player: bumped whenever the panel shows something new
@@ -72,7 +72,7 @@ var _seq_keys := []
 # Intents that came while the host was paused: [UpgradesUI instance id, player, msg], applied in
 # order once it resumes (see host_apply_intent).
 var _held := []
-var _view_bytes := 0  # the last body without its run (RunParts.Sender's counters)
+var _view_bytes := 0  # the last body without its run (RunSender's counters)
 var _mod_kinds := {}  # other mods' intent kinds: kind -> [target, method]
 # player -> [UpgradesUI instance id, its client's open menu (PopupView), its cursor target, its
 # client's steam id], kept on the host's copy until an intent of that player changes the panel or

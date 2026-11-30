@@ -7,6 +7,9 @@ const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
 const VirtualDevices := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/virtual_devices.gd"
 )
@@ -17,7 +20,7 @@ const StateStream := preload(
 const MARGINS := [MARGIN_LEFT, MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM]
 
 var _t: Node = null
-var _parts := {}  # key -> RunParts.entry of the last _with_run
+var _parts := {}  # key -> RunPipeline.entry of the last _with_run
 
 
 func run(t: Node, panels: Node, main: Node, msg: Dictionary):
@@ -288,7 +291,7 @@ func _with_run(msg: Dictionary, other_page := 1) -> Dictionary:
 		var text := JSON.print(parts[key])
 		var part = _parts.get(key)
 		if part == null or part.text != text:
-			part = RunParts.entry(parts[key], hash(parts[key]), text)
+			part = RunPipeline.entry(parts[key], hash(parts[key]), text)
 			_parts[key] = part
 		run.ids[key] = part.id
 		run.parts[key] = {"size": part.size, "data": part.data}

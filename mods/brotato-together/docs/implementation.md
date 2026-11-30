@@ -830,7 +830,7 @@ after changed cursors: those wait for it (see [State stream](#state-stream)). Ev
 named so that the order does not matter for it: a gear element by its item, which resolves to
 nothing (the body stays pending) while the client's rows lack it, and the shop's item controls are
 the same nodes before and after a shop state. Shop and upgrades never overtake each other for a
-peer, because both go through one `RunParts.Sender` record.
+peer, because both go through one `RunSender` record.
 
 When the section closes, the host logs one line per client that was held, for example "Shop state
 held 3 times for X, longest 2001 ms (Steam's queue over 24 KB)".
@@ -850,7 +850,7 @@ Three things the game does not do by itself:
   43), so the client loses the whole text. The
   game can make them (a stat divided by a stat gain of 0, for example), and its own save file has
   the same problem. Every JSON text the host sends goes through `FiniteJson.to_text`: the run
-  parts (`RunCache.refresh`, `RunParts.entry`), `RunStateCodec.encode_json` (battle start, menus)
+  parts (`RunCache.refresh`, `RunPipeline.encode`), `RunStateCodec.encode_json` (battle start, menus)
   and a crate item's JSON. It looks for such a value in the printed text with two `find` calls (a
   bare token after `:`, `,` or `[`; one inside a string such as "banana" is none). Only on a hit
   it walks the value, replaces each NaN or infinite float with 0 in a copy, logs a warning per
@@ -897,8 +897,9 @@ The cache keeps text and ints only. It is dropped when its screen closes and on 
 
 ### Run state in parts
 
-`sync/run_parts.gd`. A run change sends only the parts of the run that changed, and only to peers
-that lack them.
+`sync/run_parts.gd` (the parts), `sync/run_sender.gd` (host), `sync/run_store.gd` (client),
+`sync/run_pipeline.gd` (the stages between them, see [Run state pipeline](#run-state-pipeline)). A
+run change sends only the parts of the run that changed, and only to peers that lack them.
 
 - **Split.** `RunParts.split` cuts the serialized dictionary into `c` (everything but
   `players_data`, which is replaced by its size), the parts of their own of `RunParts.OWN_PARTS`,
@@ -910,10 +911,10 @@ that lack them.
   changes, and `t` `tracked_item_effects`, which items count in the shop and pets during the
   battle under the level-up panels. Both are always there (`{}` when the run has none of their
   keys). A part's id is `[hash(), length of its JSON text]`. `join` is the inverse; it and
-  `state_for` put `s` and `t` back through `Store.put_back` and give no run at all when one is
+  `state_for` put `s` and `t` back through `RunParts.put_back` and give no run at all when one is
   missing, so that no shop item or tracked value is dropped silently.
 - **Host.** After a serialization `RunCache.refresh` splits and hashes each part. Only a part whose
-  hash changed is printed and compressed. One `RunParts.Sender` (created in `mod_main.gd`, shared by
+  hash changed is printed and compressed. One `RunSender` (created in `mod_main.gd`, shared by
   `ShopSync`, `UpgradesSync` and `BattleHost`) records per peer the ids it was last sent.
   `state_body` offers the cache, `state_patch` puts in the parts whose id differs from that peer's
   record (`run_for`), and `state_sent` commits them. A run in which nothing differs goes as `{}`.
@@ -921,7 +922,7 @@ that lack them.
   `peer_removed` and on `lobby_left`, so a resync, a late joiner and a failed reliable send all get
   every part. `forget` is idempotent per idle frame, because a commit between the two providers'
   `peer_ready` calls must survive (signal order).
-- **Client.** One `RunParts.Store` for all sections. `accept_state` keeps the compressed parts by key
+- **Client.** One `RunStore` for all sections. `accept_state` keeps the compressed parts by key
   and id (the last two versions of each key) and fills in the ids of a `{}` run. A body that names a
   part the client has neither stored nor been sent logs a warning, asks the host for a resync and
   applies nothing. `state_for(ids)` decompresses and parses only parts it has not parsed. It runs
@@ -932,12 +933,12 @@ that lack them.
 - **Unreadable part.** A stored part whose JSON does not parse (a host without `FiniteJson`) is
   marked as such: one warning with its key, id and the parse error, and it is never parsed again.
   A resync would not help (the host sends the same text), so the sections keep the run they have,
-  as if it had not changed (`Store.has_unreadable`): the level-up panels and an open shop apply
+  as if it had not changed (`RunStore.has_unreadable`): the level-up panels and an open shop apply
   the rest of the body. A shop that is still to be entered has no run to keep and drops the body
   as before. An end-of-run screen whose run (`RunStateCodec`) does not parse shows the client's
   own run state when it has the host's players (`MenuPuppet._keeps_run`). Until 2026-11-23 the
   panels then showed nothing at all.
-- **Kept items** (`Store._kept_items`, issue #110). A changed player keeps the item objects of its
+- **Kept items** (`RunStore._kept_items`, issue #110). A changed player keeps the item objects of its
   previous `PlayerRunData` whose dictionary in the `g` part hashes the same (all of them when only
   `p<p>` moved); only the others go through `deserialize_run_state`. A crate item then deserializes
   one item instead of ~250. Weapons are always deserialized (few, and the player's effects are
@@ -955,7 +956,69 @@ with nearly every shop state.
 
 When the shop or the panels close, the host logs one line per screen, for example "Shop 40: 28
 states, 20 with run parts (501.9 KB: c 11, g0 5, ...), 8 view only (5.3 KB), largest 110.5 KB"
-(`Sender.close`).
+(`RunSender.close`).
+
+### Run state pipeline
+
+`sync/run_pipeline.gd`. The way of a run part from the host's serializer to a client's
+deserializer, one function per stage, so that each later change replaces one stage. Until
+2026-11-30 the stages were inline in `RunParts` (`entry`, `pack_all`), `RunCache.refresh` and
+`RunParts.Store._raw`; the split changed no byte and no behaviour.
+
+| Side | Stage | Today | Caller |
+|---|---|---|---|
+| host | `split(data)` | `RunParts.split` | `RunCache.update`, `pack_all` |
+| host | `compact(key, part)` | the part itself | `RunCache.update`, `pack_all` |
+| host | `encode(key, part)` | `FiniteJson.to_text` | `RunCache.update`, `entry` |
+| host | `id(part_hash, encoded)` | `[hash(part), length of the text]` | `entry` |
+| host | `entry(part, hash, text)` | `{hash, id, size, data, text}`, zstd once | `RunCache.update` |
+| client | `decode(size, data)` | zstd, `JSON.parse`: `[value, ""]` or `[null, why]` | `RunStore._raw` |
+| client | `expand(key, raw)` | the part itself | `RunStore._raw` |
+| client | `join(parts)` | `RunParts.join` | the replay's parts check |
+
+`RunCache.update(data)` is `refresh`'s part loop on its own, after the game's serialize: the run
+state replay calls it with captured states. `RunStore.state_for` joins only the players whose
+parts changed (`RunParts.put_back`, `RunParts.merge`) and keeps the others.
+
+**Measuring it.** The dev mod `dev/einfluffles-RunStateReplay` replays run states captured from
+real saves (wave to wave, the real co-op shop, the level-up panels) through `RunCache`,
+`RunSender` and `RunStore` and reports bytes, host and client times and exactness per state
+([Run state replay](../../../docs/testing.md#run-state-replay)). Exact means equal under the
+oracle (`run_oracle.gd`): the host's serialized state deserialized and serialized again as a
+client's game would, against the client's state serialized again, compared as parsed structures.
+Text cannot be compared: after a deserialize the game keeps int keys next to the string keys of
+`active_sets`, and `JSON.print` prints such a key twice. The `run_oracle` suite runs the oracle and
+both screen sequences on a fixture run with both DLCs, a cursed item, a mutated item, a weapon with
+`dmg_dealt_last_wave` and another mod's item with a field of its own (`run_fixture.gd`).
+
+Measured on the user's saves (endless wave 40 to 41, 2 players, Kozmik-CosmicPotato and both
+DLCs), Docker, stock Godot 3.6: see [Measurements](#12-measurements-and-session-findings).
+
+The stages that come next each have a section below; until their code lands they are empty.
+
+#### Patches
+
+`sync/run_diff.gd` (not written yet).
+
+#### Items by id
+
+`sync/run_gear_ids.gd` (not written yet).
+
+#### Part encodings
+
+`sync/run_part_codec.gd` (not written yet).
+
+#### Patches on the wire
+
+(not written yet)
+
+#### bin_keys on the wire
+
+(not written yet)
+
+#### Partial apply on a client
+
+`sync/run_apply.gd` (not written yet).
 
 ## 6. Battle
 
@@ -997,7 +1060,7 @@ Other details:
 
 ### Run state at battle start
 
-The run in `BATTLE_START` goes through the shared `RunParts.Sender`, with a `RunCache` of its own.
+The run in `BATTLE_START` goes through the shared `RunSender`, with a `RunCache` of its own.
 It is sent directly, not through the stream: `_send_battle_start` offers the cache, puts in
 `run_for(peer)` and commits at once.
 
@@ -3139,13 +3202,17 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 | "Reliable burst to ..." | `net/traffic.gd` | one message above 32 KB or more than 64 KB queued after a send, at most one per peer in 5 s | which message filled the queue |
 | snapshot / input gap | `sync/stream_gaps.gd` | a stream stops for 200 ms or more, at most one line per 5 s per stream | see below |
 | "Input from ...: N missing input(s) filled in ..." | `InputSync` | after a client's gap, at most one per 5 s per client | inputs filled in from redundancy, steps caught up, steps dropped and how many of them moved |
-| "Shop state held ...", "Shop 40: 28 states ..." | state stream, `RunParts.Sender` | when the screen closes | see [State stream](#5-state-stream-and-run-state) |
+| "Shop state held ...", "Shop 40: 28 states ..." | state stream, `RunSender` | when the screen closes | see [State stream](#5-state-stream-and-run-state) |
 | "... run state changed without a change of its fingerprint ..." | `RunCache` | a safety net hit | a gap in the fingerprint, with the paths |
 | "nan at p1.effects.stat_luck sent as 0 ..." | `sync/finite_json.gd` | host: a NaN or infinite number in a sent text, at most once a minute per path, 3 lines and a summary per print | which value of the run state the game made non-finite, see [Run state serialization](#run-state-serialization) |
-| "Run part p1 [...] is not readable: ..." | `RunParts.Store` | client: once per stored part | a part whose JSON does not parse; the run state stays as it was |
+| "Run part p1 [...] is not readable: ..." | `RunStore` | client: once per stored part | a part whose JSON does not parse; the run state stays as it was |
 | "Client X entered ...", "Client X frames ...", "Client X corrections ..." | `sync/client_report.gd` | see below | a client's timings in the host's log |
 | "Wave N damage: total ..." | `DamageMeter` | once per wave, at the wave's last measurement, on the machine that runs the wave | the meter's totals against the health the enemies lost, per player rows, biggest hit and kills, see [Damage meter](#damage-meter) |
 | "Sending the scene ...", "The scene ... cannot go to clients: why", "The scene ... is too big for clients ...", "Loaded the host's scene ...", "The host's scene ... is loaded here already", "Rejected the host's scene ...: why", "The host's scenes reached a session's limit ..." | `sync/runtime_scenes.gd` | host and client: once per scene path and session, the limit once per session | a scene another mod made in memory, its size, why the host did not send it, and why a client did not take it, see [Scenes made at run time](#scenes-made-at-run-time) |
+
+### Host report
+
+`sync/host_report.gd` (not written yet).
 
 **Traffic.** `Session.send_reliable` notes every message with its encoded size, per peer. Steam's
 queue is asked after every message of 4 KB or more, and after smaller ones at most once per 250 ms
@@ -3231,6 +3298,7 @@ later changes may have moved it.
 | The same for a reroll (weapons pointed at new objects only), of which shop panels | 15 to 17 / 17 to 23 ms, 5.5 to 6.5 / 5.7 to 9.4 ms | 2026-11-22, d5db093 | `shop_gear_change_tests.gd` |
 | Host, a client's crate item to its answer sent (late 2 / 4): applying the intent, the stream's check (serializing the run) | 29 / 37 ms: 5.7 / 5.4, 23 / 31 ms | 2026-11-21, 0d1ccb3 | `upgrades_change_tests.gd` |
 | Effect custom args per serialization (late 2 / 4) | 2.4 / 3.0 ms | 2026-11-17, cc3f561 | recorded with the commit |
+| Run state replay, PoC 1's saves (endless wave 40 to 41, 2 players, Kozmik-CosmicPotato, both DLCs), per sequence after its first state: bytes, host ms, client ms (parse, deserialize); Docker, then the game's engine with the three Cosmic mods | wave to wave 162.7 KB, 90.5, 128.1 (56.0, 72.4); shop 223.7 KB, 116.5, 170.7 (68.1, 102.3); level-up 87.1 KB, 42.0, 91.6 (18.6, 73.0); engine: 162.7 / 224.8 / 87.1 KB, host 114.3 / 158.0 / 58.6, client 117.6 / 148.1 / 81.0 ms; exact on all 30 states | 2026-11-30, R0 | `tools/run-state-replay.sh`, `.ps1` |
 | Battle scene change on a client, small two-player run | 284 ms stall, of which the mod 4.8 ms | 2026-11-17, f12aab4 | `client_report_tests.gd` |
 | Damage meter, one measurement (late run, 4 players, 6 weapons each) | 0.45 ms | 2026-11-16, 677a2bf | `damage_meter_tests.gd` |
 | Damage board update, 4 players with 3 sources each | 968 B | 2026-11-18, 3f5da8f | recorded with the commit |

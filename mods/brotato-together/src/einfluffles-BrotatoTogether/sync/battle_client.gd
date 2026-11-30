@@ -81,7 +81,7 @@ const LOADING_TIMEOUT_MSEC := 10000  # a scene that never got ready must not blo
 var session: Node = null
 var state_stream: Node = null
 var input_sync: Node = null
-var run_store = null  # RunParts.Store, shared with ShopSync and UpgradesSync
+var run_store = null  # RunStore (sync/run_store.gd), shared with ShopSync and UpgradesSync
 var interp_lag_msec := 0  # render time vs newest snapshot, for the lobby page
 
 var _battle_id := 0

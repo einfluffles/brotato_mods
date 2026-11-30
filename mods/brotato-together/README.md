@@ -263,7 +263,9 @@ The mechanisms, the wire format and the measurements are in
 passes on its own. [Testing](../../docs/testing.md) explains how a check runs.
 
 The checks also load `dev/einfluffles-TogetherLocal`, the dev-only local-play mod (never packaged
-either, [Local play](docs/implementation.md#local-play-dev-mod)). The `emulator` suites use its
+either, [Local play](docs/implementation.md#local-play-dev-mod)), and
+`dev/einfluffles-RunStateReplay`, the run state replay and its oracle
+([Run state replay](../../docs/testing.md#run-state-replay)). The `emulator` suites use its
 Steam stand-in. To play host and client in two windows on one PC: `tools\play-local.ps1`
 ([Play locally](../../docs/testing.md#play-locally)).
 
@@ -321,3 +323,10 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `own_pickups` | The own player's pickups shown at once on a client. |
 | `l10n` | The mod's texts in the game's languages: `translations.csv` (header, keys, placeholders), its loader, the game's keys the mod uses, the title screen's lobby frame, the lobby page, the client's waiting screen, the pause banner, the options' damage meter switch and the damage board switched from English to German (character selection: `lobby_menu`). |
 | `runtime_scenes` | A scene another mod packed in memory (an enemy with stats of its own): which scenes count, sent once per client before the message that names it, rebuilt on a client from its description, every enemy of the game's waves and a TreasureCastle-like enemy that way (compared node by node), a type defined before its scene, what the host does not send, the limits per description, message and session, and the descriptions a client refuses without running anything of them (inline scripts, scripts and scenes outside the scene folders, node classes off the list, connections to methods of a class, inline animations and scenes, unlisted properties, objects, paths out of `res://` as resources and as strings the game's code loads, a scene rebuilt from a description inside another). |
+| `run_oracle` | The run state oracle and replay (`dev/einfluffles-RunStateReplay`) on a fixture run with both DLCs, a cursed item, a mutated item, a weapon with `dmg_dealt_last_wave` and another mod's item with a field of its own: exact through the production pipeline, a changed value, a lost field and an item the game drops found, parsed structures compared where texts of equal states differ (`active_sets`), the shop and level-up sequences exact after every state. |
+| `run_diff` | The run state's structural patches (`sync/run_diff.gd`): `apply(old, diff(old, new))` equals new on random values and on the fixture run's states in both comparison modes, the base left unchanged, a small change giving a small patch, malformed patches from the network refused without a script error. |
+| `run_gear_ids` | Weapons, items and the shop's items by id against the game's resources (`sync/run_gear_ids.gd`): every entry of `ItemService` with both DLCs round-trips under the oracle, cursed, mutated, foreign-mod and unknown entries too, compact gear at most 60% of the full size, a base that differs between host and client falling back to the full entry. |
+| `run_part_codec` | Run parts as FiniteJson text and as bin_keys (`sync/run_part_codec.gd`): both formats equal under the oracle on the fixture and a DLC state, raw `var2bytes` shown to fail that test, NaN and inf kept, cut, random, oversized and deeply nested input refused without a script error. |
+| `run_delta` | Run parts as patches against what each peer has, items by id and hot values: the saves, shop and level-up sequences on the fixture exact after every state, a wrong patch answered with "part needed" and a correct state, resyncs and late joins sent whole, a coalesced body not counted as sent, two peers on different versions, a paid reroll on the hot path. |
+| `run_apply` | A client applying a patched run part to its live run state (`sync/run_apply.gd`): each kind of path against the full deserialize on the fixture and a DLC state, an unknown path and another mod's field falling back to the full deserialize. |
+| `host_report` | The host's telemetry lines (`sync/host_report.gd`): the numbers of a scripted battle against what the test counts itself, and nothing personal in them. |

@@ -52,8 +52,8 @@ var input_sync: Node = null setget set_input_sync
 var focus_sync: Node = null setget set_focus_sync
 var local = ShopLocal.new()  # client: this client's own panel
 var run_cache = RunCache.new("shop")  # host: the shop's run state, serialized on change
-var run_sender = null  # host: RunParts.Sender, shared with UpgradesSync
-var run_store = null  # client: RunParts.Store, shared with UpgradesSync
+var run_sender = null  # host: RunSender (sync/run_sender.gd), shared with UpgradesSync
+var run_store = null  # client: RunStore (sync/run_store.gd), shared with UpgradesSync
 var last_text := {}  # host: the last SHOP_TEXT sent
 
 var _host_shop: Node = null
@@ -62,7 +62,7 @@ var _seq_shop_id := 0  # instance id of the shop the revisions belong to
 var _seqs := []  # per player: bumped whenever the panel offers something new
 var _seq_keys := []
 var _mod_kinds := {}  # other mods' intent kinds: kind -> [target, method, revision]
-var _view_bytes := 0  # the last body without its run (RunParts.Sender's counters)
+var _view_bytes := 0  # the last body without its run (RunSender's counters)
 # player -> [shop instance id, the last SHOP_FOCUS target of its client, where it was found last:
 # [] or, for a gear element, [its row, its index among the live elements]]
 var _reported := {}

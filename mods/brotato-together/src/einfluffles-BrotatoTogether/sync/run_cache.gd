@@ -1,23 +1,25 @@
 extends Reference
 # Host: a section's run state, serialized only when a cheap fingerprint of it changed, a check
 # was forced, or SAFETY_NET_MSEC passed (JSON.print of a late run costs tens of ms). Only a part
-# (RunParts.split) whose hash and text both changed is compressed and gets a new id.
+# (RunPipeline.split) whose hash and text both changed is compressed and gets a new id.
 
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
-const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
 const LOG_NAME := "einfluffles-BrotatoTogether:RunCache"
 # What the fingerprint cannot see (a stat or effect written directly) is at most this late.
 const SAFETY_NET_MSEC := 1000
 const MISS_DEPTH := 4  # path levels the miss warning names: down to a weapon's field
 const MISS_PATHS := 6  # paths the miss warning lists
 
-var label := ""  # the screen, for the miss warning and RunParts.Sender's counters
+var label := ""  # the screen, for the miss warning and RunSender's counters
 var title := ""  # the screen as its provider names it (the log line when it closes)
-# key -> RunParts.entry ({hash, id, size, data, text}) of the run state as of the last change, in
-# RunParts.split's order
+# key -> RunPipeline.entry ({hash, id, size, data, text}) of the run state as of the last change,
+# in RunPipeline.split's order
 var parts := {}
 var rev := 0  # bumped whenever an id of parts changes
 var serialized := 0
@@ -71,21 +73,29 @@ func refresh(screen: Object, save_args := [], extra := []) -> bool:
 	_checked_msec = now
 	var data := RunStateCodec.serialize(save_args)
 	serialized += 1
+	return update(data, unchanged)
+
+
+# The part loop of refresh for a serialized run state (RunStateCodec.serialize), through the
+# pipeline's host stages: returns whether parts changed. unchanged: the fingerprint did not move
+# (a change is then a miss, logged). The run state replay (dev mod) calls it with captured states.
+func update(data: Dictionary, unchanged := false) -> bool:
 	var fresh := {}
 	var changed := false
-	var split := RunParts.split(data)
+	var split := RunPipeline.split(data)
 	for key in split:
-		var part_hash := hash(split[key])
+		var part = RunPipeline.compact(key, split[key])
+		var part_hash := hash(part)
 		var old = parts.get(key)
 		if old != null and old.hash == part_hash:
 			fresh[key] = old
 			continue
-		var text := FiniteJson.to_text(split[key], key)
+		var text := RunPipeline.encode(key, part)
 		if old != null and text == old.text:
 			old.hash = part_hash  # a value's type or last bits moved, not its text: same id
 			fresh[key] = old
 			continue
-		fresh[key] = RunParts.entry(split[key], part_hash, text)
+		fresh[key] = RunPipeline.entry(part, part_hash, text)
 		packs += 1
 		changed = changed or old == null or old.id != fresh[key].id
 	changed = changed or fresh.size() != parts.size()
@@ -119,7 +129,7 @@ static func same_values(a: Array, b: Array) -> bool:
 	return true
 
 
-# The paths that moved between two sets of parts ({key: RunParts.entry}), for the miss warning.
+# The paths that moved between two sets of parts ({key: RunPipeline.entry}), for the miss warning.
 static func miss_paths(before: Dictionary, after: Dictionary) -> Array:
 	var old := {}
 	var new := {}

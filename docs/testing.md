@@ -367,6 +367,48 @@ whose transport's setup is the one the dev mod repeats for older builds (checked
 owned, not what Steam would sell. Gamepad routing is per device number, which Windows gives in the
 order the pads were connected.
 
+## Run state replay
+
+`tools/run-state-replay.sh` (container) and `tools\run-state-replay.ps1` (the game's own engine,
+`BrotatoLocal.exe` from [Play locally](#play-locally)) measure how brotato:together sends the run
+state, on run states from real saves. They load the dev mod
+`mods/brotato-together/dev/einfluffles-RunStateReplay`, which captures three sequences as the host
+serializes them (from PoC 1, `docs/proposals/run-state-delta-poc.md` on the branch
+`poc/run-state-delta`):
+
+- **saves**: each `run_*.json` loaded and serialized with its own shop (wave to wave), read in
+  descending name order (`run_05.json` first);
+- **shop**: the newest save in the game's real co-op shop: rerolls (free and paid), lock, unlock,
+  buys through the item's button, two tier I weapons added and combined;
+- **levelup**: then xp to a level, upgrades and a crate item, as under the level-up panels.
+
+Each sequence goes through the mod's production code, one host and one client (`replay.gd`):
+`RunCache.update` (the part loop of `refresh`), `RunSender`, `var2bytes` and `bytes2var`,
+`RunStore.ingest`, `raws` and `state_for`. The report (`report-<label>.md` and `.json` in the out
+folder) has per state the parts sent, bytes, the game's serialize, host ms and client ms (decode,
+parse, deserialize), and whether the client's run state is exact under the oracle
+(`run_oracle.gd`, also used by the tests) and the parts it holds join to the host's state. Times
+are the median of `-n` replays (default 3); the game's random numbers are seeded before each
+capture, so two runs capture the same states.
+
+```
+MSYS_NO_PATHCONV=1 wsl.exe -e sh -c 'cd /mnt/c/<worktree> && CONTAINER=docker \
+  tools/run-state-replay.sh -m <Kozmik-CosmicPotato.zip> <saves folder> <out folder>'
+tools\run-state-replay.ps1 -Data <saves folder> -Out <out folder> -m <mod zip>,<mod folder>
+```
+
+- `-m` adds a mod the saves need, as a folder with a `manifest.json` or as a zip (a Workshop zip).
+  Without it the game silently drops that mod's items and weapons; the report's notes list what
+  each save loads and what the game here does not. Both DLCs are registered by the dev mod in the
+  container; the local build owns them.
+- Every mod is loaded from a zip, as Workshop mods come. The container runs without `-p`'s
+  `MALLOC_PERTURB_` and tcache switch, which slow every allocation and distort the times.
+- `-s saves,shop,levelup` picks sequences, `-l` names the report.
+- Saves are players' private data: the scripts read them in place (mounted read only), and they
+  never go into the repo. The same goes for other people's mods.
+- Without `REPLAY_OUT` the dev mod does nothing, so `tools/check.sh` loads it with the other dev
+  mods; the `run_oracle` suite replays both screen sequences on a fixture run.
+
 ## With real graphics
 
 The container's Godot is headless: its graphics and audio drivers are dummies. Costs that only

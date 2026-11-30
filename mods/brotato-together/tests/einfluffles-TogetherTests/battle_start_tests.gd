@@ -11,6 +11,7 @@ const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const StateStreamTests := preload(
@@ -35,7 +36,7 @@ var _t: Node = null
 var _together: Node = null
 var _host_session: Node = null  # the host's fake session (peers P1 and P2)
 var _client_session: Node = null  # P1's fake session (the host is HOST)
-var _store = null  # what P1 has (RunParts.Store)
+var _store = null  # what P1 has (RunStore)
 var _entered_json := ""  # the client's run when its battle scene was ready
 
 
@@ -166,7 +167,7 @@ func _shop_state(label: String) -> void:
 	stream.step(1.0)
 	var states := _take(Protocol.Msg.STATE)
 	var body = states.get(P1, [0, 0, null])[2]
-	_store = RunParts.Store.new()
+	_store = RunStore.new()
 	_store.session = _client_session
 	var taken: bool = body is Dictionary and _store.take(body.get("run"), "shop")
 	var built: bool = taken and not _store.state_for(_store.ids_for(body.run)).empty()
@@ -203,7 +204,7 @@ func _client(label: String, start: Dictionary, expected: String, queued: Diction
 	var saved_store = client.get("run_store")
 	client.session = _client_session
 
-	var lacking = RunParts.Store.new()
+	var lacking = RunStore.new()
 	var asked := StateStreamTests.FakeSession.new()
 	lacking.session = asked
 	client.set("run_store", lacking)

@@ -5,7 +5,7 @@ extends Reference
 
 
 # p -> whether its gear ("g<p>" part) changed, for each player whose parts changed. store: the
-# RunParts.Store right after its state_for(ids); old: the ids the panels showed before ({}: none
+# RunStore right after its state_for(ids); old: the ids the panels showed before ({}: none
 # yet, so every player, gear too), compared as well: another section may have built a state since.
 static func changed_players(store, old: Dictionary, ids: Dictionary) -> Dictionary:
 	var changed := {}

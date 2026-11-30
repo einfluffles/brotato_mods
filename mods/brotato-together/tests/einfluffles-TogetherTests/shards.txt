@@ -11,3 +11,4 @@ shop_gear_change,wave_start,pet_life
 late_load,runtime_scenes
 closing,director,damage_run,puddle_reuse,level_up_options
 l10n
+run_oracle,run_diff,run_gear_ids,run_part_codec,run_delta,run_apply,host_report

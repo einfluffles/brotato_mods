@@ -1,11 +1,12 @@
 extends Reference
 # Suite non_finite: a NaN or infinite number in the run state. Godot's JSON.print writes it as
 # nan / inf / -inf, which JSON.parse rejects. The host sends it as 0 (sync/finite_json.gd), and a
-# client keeps its run state when a part cannot be read (RunParts.Store), so its level-up panels
+# client keeps its run state when a part cannot be read (RunStore), so its level-up panels
 # still show. client_panels runs inside suite upgrades_change, which has the panels up.
 
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
@@ -221,7 +222,7 @@ func _test_fingerprint() -> void:
 
 # A part that does not parse: parsed once, logged once, told apart from a missing one.
 func _test_store() -> void:
-	var store = RunParts.Store.new()
+	var store = RunStore.new()
 	var good := RunStateCodec.pack('{"x":1}')
 	var bad := RunStateCodec.pack(BAD_TEXT)
 	var ids := {"c": [1, 7], "p0": [2, 9]}
@@ -329,7 +330,7 @@ func client_panels(suite) -> void:
 
 func _client_apply(upgrades: Node, main: Node, body: Dictionary, fresh: bool) -> void:
 	if fresh:
-		upgrades.run_store = RunParts.Store.new()
+		upgrades.run_store = RunStore.new()
 		upgrades._guarded_ui = null
 	upgrades.accept_state(StateStream.UPGRADES, body, 0)
 	upgrades.apply(main, body)

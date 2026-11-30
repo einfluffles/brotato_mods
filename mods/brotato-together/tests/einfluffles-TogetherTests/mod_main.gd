@@ -161,7 +161,8 @@ const RuntimeScenesTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/runtime_scenes_tests.gd"
 )
 const SHARDS_PATH := "res://mods-unpacked/einfluffles-TogetherTests/shards.txt"
-# Suite name -> _suite_<name>(together). Selected suites always run in this order.
+# Suite name -> _suite_<name>(together), or else _coop_suite(name). Selected suites always run in
+# this order.
 const SUITES := [
 	"core",
 	"battle_loopback",
@@ -225,6 +226,13 @@ const SUITES := [
 	"non_finite",
 	"l10n",
 	"runtime_scenes",
+	"run_oracle",
+	"run_diff",
+	"run_gear_ids",
+	"run_part_codec",
+	"run_delta",
+	"run_apply",
+	"host_report",
 ]
 const FAKE_PEER := 4242
 const WATCHDOG_SEC := 120.0
@@ -258,7 +266,8 @@ func _run() -> void:
 	var together := get_node("/root/ModLoader/einfluffles-BrotatoTogether")
 	for suite in _selected_suites():
 		var started := OS.get_ticks_msec()
-		var state = call("_suite_%s" % suite, together)
+		var method: String = "_suite_%s" % suite
+		var state = call(method, together) if has_method(method) else _coop_suite(suite, together)
 		if state is GDScriptFunctionState:
 			yield(state, "completed")
 		_suite = null
@@ -339,6 +348,16 @@ func coop_run(wave := 0) -> void:
 	RunData.add_gold(37, 1)
 	if wave > 0:
 		RunData.current_wave = wave
+
+
+# A suite without a _suite_<name> of its own: <name>_tests.gd's run(together) in a co-op run.
+# run() may yield or not.
+func _coop_suite(suite: String, together: Node):
+	coop_run(3)
+	_suite = load("res://mods-unpacked/einfluffles-TogetherTests/%s_tests.gd" % suite).new(self)
+	var state = _suite.run(together)
+	if state is GDScriptFunctionState:
+		yield(state, "completed")
 
 
 func _suite_battle_loopback(together: Node):

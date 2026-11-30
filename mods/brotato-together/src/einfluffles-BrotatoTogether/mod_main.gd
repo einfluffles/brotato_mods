@@ -136,10 +136,9 @@ func _ready() -> void:
 
 	# One Sender (host) and one Store (client) for BATTLE_START, the shop and the level-up panels:
 	# a run part a peer has from one of them is not sent again by another.
-	var run_parts := _load_script("sync/run_parts.gd")
-	var run_sender = run_parts.Sender.new()
+	var run_sender = _load_script("sync/run_sender.gd").new()
 	run_sender.setup(session)
-	var run_store = run_parts.Store.new()
+	var run_store = _load_script("sync/run_store.gd").new()
 	run_store.setup(session)
 	battle_host.run_sender = run_sender
 	battle_client.run_store = run_store

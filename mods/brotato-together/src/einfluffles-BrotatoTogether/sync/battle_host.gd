@@ -63,7 +63,7 @@ var state_stream: Node = null
 var input_sync: Node = null
 var snapshot_bytes := 0  # size of the last snapshot, for the lobby page
 var pause_control: Node = null  # who paused (section PAUSE_BATTLE)
-var run_sender = null  # RunParts.Sender, shared with ShopSync and UpgradesSync
+var run_sender = null  # RunSender (sync/run_sender.gd), shared with ShopSync and UpgradesSync
 var runtime_scenes = null  # RuntimeScenes (sync/runtime_scenes.gd)
 
 var _main: Node = null

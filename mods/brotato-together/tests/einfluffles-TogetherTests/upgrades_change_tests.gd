@@ -14,11 +14,10 @@ const RunStateCodec := preload(
 )
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
 const GearView := preload("res://mods-unpacked/einfluffles-TogetherTests/gear_view.gd")
-const NonFiniteTests := preload(
-	"res://mods-unpacked/einfluffles-TogetherTests/non_finite_tests.gd"
-)
+const NonFiniteTests := preload("res://mods-unpacked/einfluffles-TogetherTests/non_finite_tests.gd")
 const FocusTargets := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/focus_targets.gd"
 )
@@ -43,7 +42,7 @@ var _main: Node = null
 var _ui: Node = null
 var _stream: Node = null
 var _run := ""  # the run part ids last sent (var2str)
-var _client = RunParts.Store.new()  # what a client has of the run, from what was sent
+var _client = RunStore.new()  # what a client has of the run, from what was sent
 var _client_ok := true  # no body named a part the client lacked
 var _client_ids := {}  # the run part ids last sent
 var _bodies := []  # [kind, player, body]: the states of _sequence that changed the run
@@ -422,7 +421,7 @@ func _test_client_popup():
 	var saved_you: int = client._you
 	var saved_store = _sync.run_store
 	client._you = -1
-	_sync.run_store = RunParts.Store.new()
+	_sync.run_store = RunStore.new()
 	_sync._guarded_ui = null
 	_sync._reported_popups = {}  # the host's, which would close the copy every frame here
 	for body in [opened, closed, opened, closed]:
@@ -591,7 +590,7 @@ func _client_replay(label: String, players: int):
 	var saved_you: int = client._you
 	var saved_store = _sync.run_store
 	client._you = -1
-	_sync.run_store = RunParts.Store.new()
+	_sync.run_store = RunStore.new()
 	_sync._guarded_ui = null
 	var all := range(players)
 	var times := {}  # kind -> [usec, states]
@@ -690,7 +689,7 @@ func _client_replay(label: String, players: int):
 # What applying a crate item's state cost before issue #110, in CPU usec: that player deserialized
 # with all of its items, its gear page rebuilt (the game's update_inventory).
 func _old_crate_apply(p: int, body: Dictionary, players: int):
-	var store = RunParts.Store.new()
+	var store = RunStore.new()
 	var run: Dictionary = body.run.duplicate(true)
 	store.ingest(run)
 	var started: int = _t._cpu_usec()
