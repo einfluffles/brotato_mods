@@ -34,7 +34,8 @@ const MAX_FIXED_FPS := 60
 const MAX_ROUND_PRECISION := 32
 const MAX_WARNINGS := 16
 
-# Not in a template: what snapshots carry, and what only says where the node is.
+# Not in a template: what snapshots carry, and what only says where the node is. A const
+# Dictionary can still be changed in Godot 3: never change it, use skipped().
 const SKIPPED := {
 	"global_position": true,
 	"global_rotation": true,
