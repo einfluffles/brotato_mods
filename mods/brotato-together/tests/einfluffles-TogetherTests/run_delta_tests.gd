@@ -85,6 +85,16 @@ class Link:
 		asked.clear()
 
 
+# The host's session as RunSender.setup sees it, with the full resyncs it was asked for.
+class HostSession:
+	extends "res://mods-unpacked/einfluffles-TogetherTests/state_stream_tests.gd".FakeSession
+	signal peer_removed(steam_id)
+	var resyncs := []
+
+	func request_resync(steam_id: int) -> void:
+		resyncs.append(steam_id)
+
+
 # A provider of one heavy section over a Link's cache and sender, as ShopSync is.
 class Provider:
 	extends Reference
@@ -291,7 +301,7 @@ func _test_session() -> void:
 	t._check(client.resyncs_asked == 1, "session: no whole part in time: a full resync")
 	client.free()
 
-	var host := StateStreamTests.FakeSession.new()
+	var host := HostSession.new()
 	host.transport = StateStreamTests.FakeTransport.new()
 	host.peers[P1] = {"ready": true}
 	var stream: Node = StateStream.new()
@@ -319,6 +329,7 @@ func _test_session() -> void:
 			and not sender.sent_to(P1).has("p0")
 			and stream._providers[StateStream.RUN_SHOP].dirty.has(P1)
 			and not stream._providers[StateStream.UPGRADES].dirty.has(P1)
+			and host.resyncs.empty()
 		),
 		"host: RUN_NEED forgets the part for that peer and resends the active section only"
 	)
@@ -328,6 +339,13 @@ func _test_session() -> void:
 	t._check(
 		not p0.empty() and not p0.has("base"),
 		"host: the resend carries the part whole (%d messages)" % host.sent.size()
+	)
+	provider.key = ""
+	stream.step(1.0)
+	host.emit_signal("message", P1, Protocol.Msg.RUN_NEED, {"keys": ["p1"], "full": []})
+	t._check(
+		host.resyncs == [P1] and not stream._providers[StateStream.RUN_SHOP].dirty.has(P1),
+		"host: with no shop or panels to resend (a BATTLE_START), a full resync for that peer"
 	)
 	stream.free()
 	host.free()

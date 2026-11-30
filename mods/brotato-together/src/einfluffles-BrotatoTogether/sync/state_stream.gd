@@ -120,10 +120,12 @@ func mark_dirty(section: int, steam_id := 0) -> void:
 
 
 # The section's state again to that peer with its next check, if it is active (a run part the
-# peer asked for again, RunSender.need).
-func resend(section: int, steam_id: int) -> void:
-	if _providers.has(section) and _providers[section].key != "":
-		_providers[section].dirty[steam_id] = true
+# peer asked for again, RunSender.need). Returns whether it is.
+func resend(section: int, steam_id: int) -> bool:
+	if not _providers.has(section) or _providers[section].key == "":
+		return false
+	_providers[section].dirty[steam_id] = true
+	return true
 
 
 # [section, revision, body] for the section's state right now (null body: inactive), with the

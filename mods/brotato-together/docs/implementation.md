@@ -1253,10 +1253,11 @@ deep, the patch is malformed or does not fit the base (`RunDiff.try_apply`'s rea
 the base id is missing, or the result does not hash as the host's. A part whose entries cannot be
 expanded (an id whose base differs here, below) is dropped and asked for the same way, with those ids
 in `full`. The host forgets that key for the peer and marks the shop and the level-up sections dirty
-for it when they are active (`StateStream.resend`): the next body carries the part whole. A body that
-lacks only parts asked for less than 3 s ago waits for them; any other missing part, or one asked for
-longer ago, still asks for a full resync (`RunStore.take`). `BATTLE_START` with a missing part asks
-for a full resync as before (`BattleRun.state`). The host logs a warning per request ("Peer ... asked
+for it when they are active (`StateStream.resend`): the next body carries the part whole. With
+neither active (the body was a `BATTLE_START`, or the screen closed meanwhile) it queues a full
+resync for that peer, which sends `BATTLE_START` again with every part whole. A body that lacks
+only parts asked for less than 3 s ago waits for them; any other missing part, or one asked for
+longer ago, still asks for a full resync (`RunStore.take`). The host logs a warning per request ("Peer ... asked
 for run parts [p0] again ..."), the client one per dropped part with the reason; a clean session has
 none.
 

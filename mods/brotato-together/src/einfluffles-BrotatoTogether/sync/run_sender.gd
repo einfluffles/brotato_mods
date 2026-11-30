@@ -15,7 +15,8 @@ extends Reference
 # the body went out (StateStream's state_sent). A body built and not sent (held by Steam's queue,
 # message_for) is never recorded, so the next one is made against what the peer has. A peer that
 # could not apply a patch, or expand a part, asks for it again (Msg.RUN_NEED): its record of that
-# part is forgotten, so the next body sends it whole, and the shop or panels resend their state.
+# part is forgotten, so the next body sends it whole, and the shop or panels resend their state;
+# with neither showing (a BATTLE_START it could not use) the peer gets a full resync.
 
 const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
 const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
@@ -165,9 +166,12 @@ func need(steam_id: int, keys: Array, full_ids: Array) -> void:
 		),
 		LOG_NAME
 	)
+	var resent := false
 	if _stream != null:
 		for section in StateStream.BUILDERS:
-			_stream.resend(section, steam_id)
+			resent = _stream.resend(section, steam_id) or resent
+	if not resent and _session != null and _session.has_method("request_resync"):
+		_session.request_resync(steam_id)  # in a wave (BATTLE_START): everything again
 
 
 func reset() -> void:

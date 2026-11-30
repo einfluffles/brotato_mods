@@ -27,12 +27,15 @@ static func split(data: Dictionary) -> Dictionary:
 	return RunParts.split(data)
 
 
-# The host's RunGearIds, one per game (RunSender.reset clears it per session): RunCache compacts
-# with it, RunSender announces its base checks.
+# The host's RunGearIds (RunSender.reset clears it per session): RunCache compacts with it,
+# RunSender announces its base checks. Owned by them; the meta holds a weak reference only, so
+# that no script instance outlives the game's scripts at exit.
 static func host_gear_ids():
-	if not Engine.has_meta(HOST_GEAR_IDS):
-		Engine.set_meta(HOST_GEAR_IDS, RunGearIds.new())
-	return Engine.get_meta(HOST_GEAR_IDS)
+	var held = Engine.get_meta(HOST_GEAR_IDS).get_ref() if Engine.has_meta(HOST_GEAR_IDS) else null
+	if held == null:
+		held = RunGearIds.new()
+		Engine.set_meta(HOST_GEAR_IDS, weakref(held))
+	return held
 
 
 # A part as it travels, before its text is printed: the entries of "g<N>" and "s" by id
