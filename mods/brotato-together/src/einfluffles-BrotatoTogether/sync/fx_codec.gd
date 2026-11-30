@@ -1,7 +1,8 @@
 extends Reference
-# The FX section of a snapshot (sync/fx_mirror.gd): the code-made visual nodes the host mirrors,
-# their spawn data and the values of PROPS that changed. Kept apart from snapshot.gd, which
-# preloads it, so that fx_mirror.gd can preload both.
+# The FX section of a snapshot (sync/fx_host.gd, sync/fx_client.gd): the code-made visual nodes
+# the host mirrors, their spawn data and the values of PROPS that changed. Kept apart from
+# snapshot.gd, which preloads it, and preloading nothing itself, so that fx_rules.gd, fx_host.gd
+# and fx_client.gd can preload it without a preload cycle through snapshot.gd or the battle files.
 #
 # An entry: [fx id, spawn or null, values]
 #   spawn: [template idx, PARENT_* kind, parent value (container index, player index, net id or
@@ -71,7 +72,7 @@ const POS_SCALE := 2.0
 const SCALE_STEPS := 1024.0  # +-32
 const ANGLE_SCALE := 32767.0 / PI
 const COLOR_STEPS := 127.0  # 1.0 stays exact
-const MAX_FX := 256  # mirrored nodes at once (FxMirror.MAX_LIVE); Kozmik caps its own at 85
+const MAX_FX := 256  # mirrored nodes at once (FxRules.MAX_LIVE); Kozmik caps its own at 85
 const MAX_TEXT_BYTES := 255
 const MAX_POINTS := 64
 const MAX_UINT := 1 << 20

@@ -9,7 +9,9 @@ extends Reference
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
-const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_host.gd")
+const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const FxRules := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_rules.gd")
 const SceneDescription := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/scene_description.gd"
 )
@@ -245,7 +247,7 @@ func _ids(host: Node, n: Dictionary) -> Dictionary:
 	var ids := {}
 	for key in n:
 		var record = host._fx._records.get(n[key].get_instance_id())
-		ids[key] = record[FxMirror.Rec.ID] if record != null else -1
+		ids[key] = record[FxHost.Rec.ID] if record != null else -1
 	return ids
 
 
@@ -351,7 +353,7 @@ func _check_blend(client: Node, msg_a: Array, msg_b: Array, node: Node) -> void:
 		view.t = at
 		at += 33
 		Snapshot.resolve(view, cache)
-		FxMirror.resolve(view, cache)
+		FxClient.resolve(view, cache)
 		views.append(view)
 	var scale_index := _prop("scale")
 	var id: int = client._fx._nodes.keys()[0]
@@ -384,8 +386,8 @@ func _check_sparse(msgs: Array, counts: Array, id: int, changed_at: int, quiet_e
 		for e in snap.fx:
 			if e[0] == id:
 				entry = e
-		var refresh: bool = (count + id) % FxMirror.REFRESH == 0
-		if count - changed_at >= FxMirror.REPEAT and count - counts[0] >= FxMirror.REPEAT:
+		var refresh: bool = (count + id) % FxHost.REFRESH == 0
+		if count - changed_at >= FxHost.REPEAT and count - counts[0] >= FxHost.REPEAT:
 			var sent := 0
 			for value in entry[2]:
 				sent += 0 if value == null else 1
@@ -398,7 +400,7 @@ func _check_sparse(msgs: Array, counts: Array, id: int, changed_at: int, quiet_e
 			snap.t = at
 			at += 33
 			Snapshot.resolve(snap, cache)
-			FxMirror.resolve(snap, cache)
+			FxClient.resolve(snap, cache)
 			var has: bool = snap.fx_by_id.has(id)
 			late_ok = late_ok and (has == (refresh or late_built))
 			late_built = late_built or has
@@ -426,7 +428,7 @@ func _test_shared(host: Node, main: Node, tree: SceneTree):
 	var used := {}
 	for sprite in sprites:
 		var record = host._fx._records.get(sprite.get_instance_id())
-		used[record[FxMirror.Rec.SPAWN][0] if record != null else -1] = true
+		used[record[FxHost.Rec.SPAWN][0] if record != null else -1] = true
 	t._check(
 		host._fx.templates.size() - before <= 1 and used.size() == 1 and not used.has(-1),
 		(
@@ -458,7 +460,7 @@ func _test_bandwidth(host: Node, main: Node, tree: SceneTree):
 	for sprite in sprites:
 		var record = host._fx._records.get(sprite.get_instance_id())
 		if record != null:
-			ids[record[FxMirror.Rec.ID]] = true
+			ids[record[FxHost.Rec.ID]] = true
 	t._check(ids.size() == BANDWIDTH_NODES, "%d tweened sprites mirrored" % ids.size())
 	var spawn_bytes := _section_bytes(first, ids)
 	var total := 0
@@ -468,7 +470,7 @@ func _test_bandwidth(host: Node, main: Node, tree: SceneTree):
 		yield(tree, "physics_frame")  # two physics frames per snapshot: 30 Hz of a tween
 		yield(tree, "physics_frame")
 		var msg := _snapshot(host)
-		if k >= FxMirror.REPEAT:
+		if k >= FxHost.REPEAT:
 			total += _section_bytes(msg, ids)
 			largest = int(max(largest, _size(msg)))
 			counted += 1
@@ -642,7 +644,7 @@ func _test_rules() -> void:
 
 static func _rebuild(description):
 	return SceneDescription.new().rebuild_node(
-		description, FxMirror.CLASSES, FxMirror.RESOURCE_CLASSES
+		description, FxRules.CLASSES, FxRules.RESOURCE_CLASSES
 	)
 
 

@@ -39,7 +39,7 @@ const OwnPickups := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
 const WarmPools := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/warm_pools.gd")
 const OwnView := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/own_view.gd")
-const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
@@ -126,7 +126,7 @@ var _snapshot_gaps = StreamGaps.new("snapshot")  # stalls of the host's snapshot
 var _pickups = OwnPickups.new()  # consumables and gold the own player picks up
 var _view = OwnView.new()  # other players' blockers, the own player's drawn position, the camera
 var _warm = WarmPools.new()  # puppets made while the battle scene loads; kept across battles
-var _fx = FxMirror.new()  # the host's code-made visual nodes
+var _fx = FxClient.new()  # the host's code-made visual nodes
 
 
 func setup(netplay_session: Node, local_input: Node) -> void:
@@ -422,7 +422,7 @@ func _define_type(idx, key) -> void:
 	var path: String = parts[0] if parts.size() > 0 else ""
 	# Only game/mod scenes and sounds; the host is trusted but paths come from the network.
 	var allowed: bool = path.ends_with(".tscn") or path.get_extension() in SOUND_EXTENSIONS
-	allowed = allowed or FxMirror.texture_path(path)  # an FX node's texture
+	allowed = allowed or FxClient.FxRules.texture_path(path)  # an FX node's texture
 	if not path.begins_with("res://") or not allowed or ".." in path:
 		_types[idx] = null
 		return
@@ -457,7 +457,7 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 	Looks.resolve(snapshot, _resolve_cache)  # first: it reads the entity indices as parsed
 	Snapshot.resolve(snapshot, _resolve_cache)
 	Facing.resolve(snapshot, _resolve_cache)
-	FxMirror.resolve(snapshot, _resolve_cache)
+	FxClient.resolve(snapshot, _resolve_cache)
 	_buffer.insert(i, snapshot)
 	if i == _buffer.size() - 1:
 		_pickups.confirm(snapshot, _you, _types)  # before its pickup sound is queued

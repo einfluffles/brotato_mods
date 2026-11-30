@@ -304,6 +304,10 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `damage_run` | The damage meter in real waves: the total against the health lost with Giant Belt, Scared Sausage and Greek Fire, in a crowded wave past the game's cap on enemies and for a hit on an enemy the cap removed, the end of the wave before its panels, the run stats over waves, retries, new runs (the game's restart), the hourglass, a resumed run, a wave left for the menus and a host leaving the lobby mid-wave. |
 | `battle_scene` | A breaking weapon, the hole layout, a stomped hole, the host's speed in the own-player prediction, walking into holes. |
 | `fx_mirror` | Visual nodes another mod makes in code during a wave, Kozmik-style (pop sprites, a scripted hazard, auras on a player, tags on an enemy, labels with font and colour overrides, rects, lines): which nodes are mirrored and which not, shared templates, parents and blended values on a client, a puppet's own node standing in for the host's, late textures, sparse values and a refresh after a missed spawn, removal, the wire section and its malformed cases, the client's rules and bounds for a template, and the bandwidth of 85 tweened sprites. |
+| `fx_rules` | What a client accepts in an FX template and what the host does not send (no checks yet). |
+| `fx_host_perf` | What capturing the FX section costs the host, as relative checks (no checks yet). |
+| `fx_client_perf` | What applying the FX section costs a client per frame, as relative checks (no checks yet). |
+| `fx_template_path` | The paths production uses for FX templates: messages, queued starts, late joins, the ready hook, pooled puppets (no checks yet). |
 | `puddle_reuse` | Trails of fire (another player's magma boots), acid and petrol puddles on a client, also once the puddle puppets come back from the pool. |
 | `pet_weapon` | The Ammosaurus' weapon on a client: the owner's best weapon or the default one, its aim and thrust, a pooled puppet handed the same or another weapon, malformed tags rejected. |
 | `dead_player` | A player who died stays visible when the next wave starts him at 0 health. |

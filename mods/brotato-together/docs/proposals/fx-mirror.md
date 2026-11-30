@@ -61,7 +61,7 @@ line in `GoTowardsBorderOppositeMovementBehavior`). Map decoration and player lo
 
 ## Design
 
-### Host (`sync/fx_mirror.gd`, one instance per battle)
+### Host (`sync/fx_host.gd`, one instance per battle)
 
 - **Which nodes.** From the client's freeze point on, `SceneTree.node_added` while a peer is ready.
   A candidate is a node with `filename == ""` and `owner == null` (made in code, not part of an

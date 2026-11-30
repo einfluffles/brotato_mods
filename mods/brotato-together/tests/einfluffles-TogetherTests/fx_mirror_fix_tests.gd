@@ -7,7 +7,9 @@ extends Reference
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
-const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_host.gd")
+const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const FxRules := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_rules.gd")
 const WARNING_HOLDER := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/fixtures/fx_warning_holder.gd"
 )
@@ -50,11 +52,11 @@ func run(together: Node):
 	var ids := {}
 	for key in n:
 		var record = host._fx._records.get(n[key].get_instance_id())
-		ids[key] = record[FxMirror.Rec.ID] if record != null else -1
+		ids[key] = record[FxHost.Rec.ID] if record != null else -1
 	var spawn_of := {}
 	for key in n:
 		var record = host._fx._records.get(n[key].get_instance_id())
-		spawn_of[key] = record[FxMirror.Rec.SPAWN] if record != null else null
+		spawn_of[key] = record[FxHost.Rec.SPAWN] if record != null else null
 	_check_host(host, spawn_of)
 	yield(_test_entity_gone(host, main, enemies[2], ids), "completed")
 
@@ -312,21 +314,21 @@ func _test_bounds() -> void:
 		"a value snapshots carry (position)": ["Sprite", ["position", Vector2(1, 1)], []],
 	}
 	for label in cases:
-		var built = FxMirror.new()._rebuild(cases[label])
+		var built = FxClient.new()._rebuild(cases[label])
 		t._check(built is String, "client rejects a template with %s (%s)" % [label, built])
 		if built is Node:
 			built.free()
-	var particles = FxMirror.new()._rebuild(["CPUParticles2D", ["fixed_fps", 100000], []])
+	var particles = FxClient.new()._rebuild(["CPUParticles2D", ["fixed_fps", 100000], []])
 	t._check(
-		particles is CPUParticles2D and particles.fixed_fps == FxMirror.MAX_FIXED_FPS,
-		"particles' fixed_fps is held to %d" % FxMirror.MAX_FIXED_FPS
+		particles is CPUParticles2D and particles.fixed_fps == FxRules.MAX_FIXED_FPS,
+		"particles' fixed_fps is held to %d" % FxRules.MAX_FIXED_FPS
 	)
 	if particles is Node:
 		particles.free()
-	var line = FxMirror.new()._rebuild(["Line2D", ["round_precision", 1000000], []])
+	var line = FxClient.new()._rebuild(["Line2D", ["round_precision", 1000000], []])
 	t._check(
-		line is Line2D and line.round_precision == FxMirror.MAX_ROUND_PRECISION,
-		"a line's round_precision is held to %d" % FxMirror.MAX_ROUND_PRECISION
+		line is Line2D and line.round_precision == FxRules.MAX_ROUND_PRECISION,
+		"a line's round_precision is held to %d" % FxRules.MAX_ROUND_PRECISION
 	)
 	if line is Node:
 		line.free()

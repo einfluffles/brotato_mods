@@ -30,7 +30,7 @@ extends Reference
 #     Looks.resolve reads them before resolve() may drop entities)
 #   angles: the rotation of projectiles (sync/facing.gd); encode() takes {entity index: radians},
 #     parse() returns {net id: radians}
-#   fx: code-made visual nodes (sync/fx_mirror.gd), entries as sync/fx_codec.gd describes them
+#   fx: code-made visual nodes (sync/fx_host.gd), entries as sync/fx_codec.gd describes them
 #
 # Wire layout:
 #   u32 battle_id, u32 t, u16 wave time left (1/100 s)

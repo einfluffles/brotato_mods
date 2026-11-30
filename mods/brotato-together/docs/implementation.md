@@ -45,7 +45,7 @@ which lists every message with its fields).
 | `mod_main.gd` | creates every module, installs the script extensions, switches a client between its own menus and the host's screens |
 | `net/` | Steam transport (`steam_transport.gd`), message list (`protocol.gd`), connection path and traffic logs |
 | `session/` | handshake, compatibility, puppet mode, DLC borrowing, sound relay, progress sharing, settings |
-| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd`, `snapshot.gd` and helpers, code-made visual nodes in `fx_mirror.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
+| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd`, `snapshot.gd` and helpers, code-made visual nodes in `fx_host.gd`, `fx_client.gd`, `fx_rules.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
 | `ui/` | controls the mod adds to the game's screens (lobby, Co-op row, damage meter views) and helpers for cursors and scrolling |
 | `extensions/` | script extensions of game scripts (singletons, UI scenes, one effect, one weapon), and `script_backup.gd` for the Mod Loader's backups of them |
 
@@ -1314,9 +1314,13 @@ scene, and the client rebuilds the scene by rules that let no code arrive from t
 
 ### Code-made visual nodes (FX mirror)
 
-`sync/fx_mirror.gd` (the host makes one per battle, a client keeps one and clears it per battle),
-its wire section in
-`sync/fx_codec.gd`. Design and the reasons for it: [proposal](proposals/fx-mirror.md). Kozmik
+`sync/fx_host.gd` (watch, capture, values, templates; the host makes one per battle),
+`sync/fx_client.gd` (take, define, resolve, apply, twins; a client keeps one and clears it per
+battle), `sync/fx_rules.gd` (what both sides take and accept: classes, resource classes, limits,
+texture paths, the game's own nodes), its wire section in `sync/fx_codec.gd`. `fx_codec.gd`
+preloads nothing and is apart from `snapshot.gd`, which preloads it, so the FX scripts can
+preload it without a preload cycle; none of them preloads `snapshot.gd` or the battle files.
+Design and the reasons for it: [proposal](proposals/fx-mirror.md). Kozmik
 (CosmicPotato, CosmicEnemies, CosmicZones) makes its item effects, enemy hazards and zone events in
 code (`Sprite.new()`, `CPUParticles2D.new()`, tweens), from logic that runs only on the host:
 controllers in the player's physics, effect behaviours and enemy logic, all off on clients. The
@@ -1348,7 +1352,7 @@ Kozmik's hazards hit them without a telegraph.
   snapshot that names it. A peer that gets a `BATTLE_START` (late join, resync) gets every template
   of the battle right after it. A template for a battle whose start a client still holds queued
   (a scene loading) is kept with that start (`fx`) and defined when it runs.
-- **Client rules** (`FxMirror._rebuild`, `SceneDescription.rebuild_node`): at most
+- **Client rules** (`FxClient._rebuild`, `SceneDescription.rebuild_node`): at most
   `MAX_TEMPLATE_BYTES` (4 KB, `var2bytes`), none of the values snapshots carry (`PROPS`, the
   transforms, `margin_*`), a class of `CLASSES`, inline resources only of `CanvasItemMaterial`,
   `Curve`, `Gradient`, `ShaderMaterial` and `SpriteFrames`, no script anywhere (also not on an
@@ -1384,7 +1388,7 @@ Kozmik's hazards hit them without a telegraph.
   callbacks), so each frame is one type. Since the type table takes `tres` and `res`, Kozmik's
   sounds (`AudioStream`s in such files) play on clients too: their sound events were sent before,
   but the type did not load.
-- **Client.** `FxMirror.resolve` keeps the newest spawn data and values per fx id (by host time)
+- **Client.** `FxClient.resolve` keeps the newest spawn data and values per fx id (by host time)
   and drops ids the newest snapshot does not list; a spawn that differs is another node under a
   reused id. Every frame after the entities, `apply` frees the nodes no longer listed, makes the
   missing ones (`duplicate()` of the prototype, values set before it enters the tree, parent from
@@ -1422,6 +1426,22 @@ Kozmik's hazards hit them without a telegraph.
   `main._ready` makes (made on both machines).
 - **Protocol 36.** `FX_TEMPLATE` goes before `STATE`, and the snapshot has the FX section at its
   end, which an older parser rejects as trailing bytes.
+
+#### FX template rules
+
+Suite `fx_rules` (`fx_rules_tests.gd`). To be written with the template allowlist.
+
+#### FX capture cost on the host
+
+Suite `fx_host_perf` (`fx_host_perf_tests.gd`). To be written with the capture changes.
+
+#### FX apply cost on a client
+
+Suite `fx_client_perf` (`fx_client_perf_tests.gd`). To be written with the apply changes.
+
+#### FX template paths
+
+Suite `fx_template_path` (`fx_template_path_tests.gd`). To be written with its tests.
 
 ### Puppets
 

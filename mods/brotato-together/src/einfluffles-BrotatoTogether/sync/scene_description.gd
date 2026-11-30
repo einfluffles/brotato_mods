@@ -142,7 +142,7 @@ func describe(scene: PackedScene):
 	return [nodes, _resources, connections]
 
 
-# Host: one node made in code (sync/fx_mirror.gd), as [class, properties, resources]: its stored
+# Host: one node made in code (sync/fx_host.gd), as [class, properties, resources]: its stored
 # properties without script variables, the script and the names in skipped. No children, no
 # connections.
 func describe_node(node: Node, skipped: Dictionary):

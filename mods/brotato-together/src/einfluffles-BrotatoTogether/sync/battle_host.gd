@@ -32,7 +32,7 @@ const Facing := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fa
 const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/puddles.gd")
 const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
-const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_host.gd")
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:BattleHost"
 const BATTLE_SCENE := "res://main.tscn"
@@ -89,7 +89,7 @@ var _numbers = HitNumbers.new()  # damage and heal numbers waiting to go out
 var _looks = Looks.new()
 var _facing = Facing.new()
 var _battle_scene = BattleScene.new()  # weapons at wave start, sent speeds
-var _fx = FxMirror.new()  # code-made visual nodes (watching from main's ready)
+var _fx = FxHost.new()  # code-made visual nodes (watching from main's ready)
 var _run_cache = RunCache.new("battle")  # the run of the BATTLE_START being sent, in parts
 var _entry_id := 0  # the battle scene whose entry _run_cache holds the run of (0: none)
 
@@ -243,7 +243,7 @@ func _on_node_added(node: Node) -> void:
 # physics frame (before _start_battle) can make effects already.
 func _watch_fx(main: Node) -> void:
 	_fx.stop()
-	_fx = FxMirror.new()
+	_fx = FxHost.new()
 	_fx.watch(main)
 
 
@@ -266,7 +266,7 @@ func _end_battle() -> void:
 	_facing = Facing.new()
 	_battle_scene = BattleScene.new()
 	_fx.stop()
-	_fx = FxMirror.new()
+	_fx = FxHost.new()
 	SoundRelay.set_sink(null)
 	if session.is_host():
 		session.broadcast_reliable(Protocol.Msg.BATTLE_END, {"battle_id": _battle_id})
