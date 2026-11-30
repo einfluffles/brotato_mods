@@ -7,6 +7,11 @@ extends Reference
 # snapshots and frees a node that is no longer listed. A node a puppet made itself (an entity's
 # _ready runs on both machines) stands in for the host's (_twin).
 
+# A client's FX node: the node, its spawn data, the values set on it (null: none yet), and the
+# plan for the snapshot pair (_plan): the indices blended every frame, those to set once (kept
+# while a texture's type has not come), and the two snapshots' values.
+enum Rec { NODE, SPAWN, APPLIED, BLEND, SET, FROM, TO }
+
 const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
 const FxRules := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_rules.gd")
 const SceneDescription := preload(
@@ -14,13 +19,21 @@ const SceneDescription := preload(
 )
 const FX_META := "einfluffles_together_fx"  # a client's node made from a template
 const TEXTURE_PROP := 7  # FxCodec.PROPS' texture
+# FxCodec's, as constants of this script: read per value and frame, they cost less here.
+const PROPS: Array = FxCodec.PROPS
+const BLENDED: Array = FxCodec.BLENDED
+const ANGLE: int = FxCodec.Kind.ANGLE
+const DEGREES: int = FxCodec.Kind.DEGREES
+const FLOAT: int = FxCodec.Kind.FLOAT
 
 var _skipped := FxRules.skipped()  # names a template never holds
 var _prototypes := {}  # template idx -> Node (out of the tree), null: rejected
-var _nodes := {}  # fx id -> [node, spawn, applied values]
+var _nodes := {}  # fx id -> record (Rec)
 var _twins := {}  # fx id -> [spawn, instance id of the puppet's own node]
-var _applied_to := {}
-var _missing := false  # a listed node is waiting for its template or parent
+var _applied_to := {}  # the snapshot pair the records' plans are for
+var _applied_from := {}
+var _busy := []  # records with something to set this pair (Rec.BLEND or Rec.SET not empty)
+var _missing := false  # a listed node is waiting for its template, parent or texture type
 var _warned := {}
 
 
@@ -89,7 +102,7 @@ func _rebuild(description):
 # leaves it is dropped at once, _on_node_exiting), so none of them is freed already.
 func clear() -> void:
 	for id in _nodes.keys():
-		var node: Node = _nodes[id][0]
+		var node: Node = _nodes[id][Rec.NODE]
 		_nodes.erase(id)
 		node.disconnect("tree_exiting", self, "_on_node_exiting")
 		node.queue_free()
@@ -99,6 +112,8 @@ func clear() -> void:
 	_prototypes.clear()
 	_twins.clear()
 	_applied_to = {}
+	_applied_from = {}
+	_busy = []
 	_missing = false
 	_warned.clear()
 
@@ -152,7 +167,8 @@ static func _blank(value) -> Array:
 
 
 # Every rendered frame: from and to are the snapshots around render time; entities and types are
-# BattleClient's (net id -> puppet, type idx -> resource).
+# BattleClient's (net id -> puppet, type idx -> resource). Each node is planned once per snapshot
+# pair (_plan); a frame then sets only the planned values of the busy nodes.
 func apply(
 	main: Node,
 	entities: Dictionary,
@@ -162,35 +178,80 @@ func apply(
 	alpha: float
 ) -> void:
 	var now: Dictionary = to.get("fx_by_id", {})
-	if not to == _applied_to:
+	var before: Dictionary = from.get("fx_by_id", {})
+	if not to == _applied_to or not from == _applied_from:
 		_applied_to = to
+		_applied_from = from
+		_busy = []
 		for id in _nodes.keys():
+			var record: Array = _nodes[id]
 			var entry = now.get(id)
-			if entry == null or entry[0] != _nodes[id][1]:
+			if entry == null or entry[0] != record[Rec.SPAWN]:
 				_drop(id)
+			elif _plan(record, before.get(id), entry):
+				_busy.append(record)
 		for id in _twins.keys():
 			var entry = now.get(id)
 			if entry == null or entry[0] != _twins[id][0]:
 				_twins.erase(id)
-		_missing = true
+		# Every node and twin left is listed, so a listed id without one is missing.
+		_missing = now.size() > _nodes.size() + _twins.size()
 	if _missing:
 		_missing = false
 		for id in now:
 			if _nodes.has(id) or _twins.has(id):
 				continue
-			if not _spawn(main, entities, types, id, now[id]):
+			if not _spawn(main, entities, types, id, now[id], before.get(id)):
 				_missing = true
-	var before: Dictionary = from.get("fx_by_id", {})
-	for id in _nodes:
-		var entry = now.get(id)
-		if entry == null:
+	var idle := 0
+	for record in _busy:
+		if not _apply_values(record, alpha, types):
+			idle += 1
+	if idle > 0:
+		var busy := []
+		for record in _busy:
+			if not record[Rec.BLEND].empty() or not record[Rec.SET].empty():
+				busy.append(record)
+		_busy = busy
+
+
+# What a node needs between the two snapshots: the values that differ between them and blend
+# (Rec.BLEND, set every frame), and those it does not show yet (Rec.SET, set once). A node equal
+# in both snapshots that shows them gets neither and costs nothing until the next pair.
+# true: busy.
+static func _plan(record: Array, old, entry: Array) -> bool:
+	var values: Array = entry[1]
+	var from_values = old[1] if old != null and old[0] == entry[0] else null
+	var applied: Array = record[Rec.APPLIED]
+	record[Rec.FROM] = from_values
+	record[Rec.TO] = values
+	# Array == compares the elements, each with its type: one engine call instead of a loop.
+	if applied == values and (from_values == null or from_values == values):
+		record[Rec.BLEND] = []
+		record[Rec.SET] = []
+		return false
+	var blend := []
+	var once := []
+	for i in values.size():
+		var value = values[i]
+		if value == null:
 			continue
-		var old = before.get(id)
-		var from_values = old[1] if old != null and old[0] == entry[0] else null
-		_apply_values(_nodes[id], from_values, entry[1], alpha, types)
+		var start = from_values[i] if from_values != null else null
+		if start != null and (typeof(start) != typeof(value) or start != value):
+			if PROPS[i][1] in BLENDED:
+				blend.append(i)
+				continue
+		var last = applied[i]
+		if typeof(last) != typeof(value) or last != value:
+			once.append(i)
+	record[Rec.BLEND] = blend
+	record[Rec.SET] = once
+	return not blend.empty() or not once.empty()
 
 
-func _spawn(main: Node, entities: Dictionary, types: Dictionary, id: int, entry: Array) -> bool:
+func _spawn(
+	main: Node, entities: Dictionary, types: Dictionary, id: int, entry: Array, old
+) -> bool:
 	var spawn: Array = entry[0]
 	var prototype = _prototypes.get(spawn[0])
 	if prototype == null:
@@ -199,16 +260,24 @@ func _spawn(main: Node, entities: Dictionary, types: Dictionary, id: int, entry:
 	if parent == null:
 		return false
 	if spawn[1] == FxCodec.Parent.ENTITY:
+		# A twin is found by its texture: made before the type comes, the node would be a second one.
+		var texture_value = entry[1][TEXTURE_PROP]
+		if texture_value != null and texture_value > 0 and not types.has(texture_value - 1):
+			return false
 		var twin := _twin(parent, prototype, entry[1], types)
 		if twin != null:
 			_twins[id] = [spawn, twin.get_instance_id()]
 			return true
 	var node: Node = prototype.duplicate()
-	var record := [node, spawn, _blank(null)]
-	_apply_values(record, null, entry[1], 1.0, types)  # before it is drawn once
+	var record := [node, spawn, _blank(null), [], [], null, null]
+	var busy := _plan(record, old, entry)
+	if busy:
+		busy = _apply_values(record, 1.0, types)  # before it is drawn once
 	parent.add_child(node)
 	node.connect("tree_exiting", self, "_on_node_exiting", [id, node])
 	_nodes[id] = record
+	if busy:
+		_busy.append(record)
 	return true
 
 
@@ -260,54 +329,66 @@ func _parent_node(main: Node, entities: Dictionary, kind: int, value: int) -> No
 # under the parent while still listed.
 func _on_node_exiting(id: int, node: Node) -> void:
 	var record = _nodes.get(id)
-	if record != null and record[0] == node:
+	if record != null and record[Rec.NODE] == node:
 		_nodes.erase(id)
+		_idle(record)
 		_missing = true
 	node.disconnect("tree_exiting", self, "_on_node_exiting")
 	node.queue_free()
 
 
 func _drop(id: int) -> void:
-	var node: Node = _nodes[id][0]
+	var record: Array = _nodes[id]
+	var node: Node = record[Rec.NODE]
 	_nodes.erase(id)
+	_idle(record)
 	node.disconnect("tree_exiting", self, "_on_node_exiting")
 	node.queue_free()
 
 
-func _apply_values(
-	record: Array, from_values, values: Array, alpha: float, types: Dictionary
-) -> void:
-	var node: Node = record[0]
-	var applied: Array = record[2]
-	for i in values.size():
-		var value = values[i]
-		if value == null:
-			continue
-		var kind: int = FxCodec.PROPS[i][1]
-		var start = from_values[i] if from_values != null else null
-		if alpha < 1.0 and start != null and kind in FxCodec.BLENDED and not _same(start, value):
-			value = _blend(kind, start, value, alpha)
-		if applied[i] != null and _same(applied[i], value):
-			continue
-		if _set_value(node, FxCodec.PROPS[i][0], value, types):
+# A record that left _nodes is set no more, though _busy may hold it until the next pair.
+static func _idle(record: Array) -> void:
+	record[Rec.BLEND] = []
+	record[Rec.SET] = []
+
+
+# One frame of the record's plan. false: nothing is left to set until the next pair.
+static func _apply_values(record: Array, alpha: float, types: Dictionary) -> bool:
+	var blend: Array = record[Rec.BLEND]
+	var once: Array = record[Rec.SET]
+	if blend.empty() and once.empty():
+		return false  # also a dropped record, whose node may be freed already
+	var node: Node = record[Rec.NODE]
+	var applied: Array = record[Rec.APPLIED]
+	var values: Array = record[Rec.TO]
+	if not blend.empty():
+		var from_values: Array = record[Rec.FROM]
+		for i in blend:
+			var value = values[i]
+			if alpha < 1.0:  # _blend, inline: this runs per value and frame
+				var kind: int = PROPS[i][1]
+				if kind == ANGLE:
+					value = lerp_angle(from_values[i], value, alpha)
+				elif kind == FLOAT:
+					value = lerp(from_values[i], value, alpha)
+				elif kind == DEGREES:
+					value = rad2deg(lerp_angle(deg2rad(from_values[i]), deg2rad(value), alpha))
+				else:
+					value = from_values[i].linear_interpolate(value, alpha)
+			var last = applied[i]
+			if typeof(last) == typeof(value) and last == value:
+				continue
+			node.set(PROPS[i][0], value)  # blended kinds need no bound of _set_value
 			applied[i] = value
-
-
-static func _same(a, b) -> bool:
-	return typeof(a) == typeof(b) and a == b
-
-
-static func _blend(kind: int, a, b, alpha: float):
-	match kind:
-		FxCodec.Kind.ANGLE:
-			return lerp_angle(a, b, alpha)
-		FxCodec.Kind.DEGREES:
-			return rad2deg(lerp_angle(deg2rad(a), deg2rad(b), alpha))
-		FxCodec.Kind.COLOR:
-			return a.linear_interpolate(b, alpha)
-		FxCodec.Kind.FLOAT:
-			return lerp(a, b, alpha)
-	return a.linear_interpolate(b, alpha)  # POS, SCALE
+	if not once.empty():
+		var left := []
+		for i in once:
+			if _set_value(node, PROPS[i][0], values[i], types):
+				applied[i] = values[i]
+			else:
+				left.append(i)  # a texture whose TYPE_DEF has not come: tried again next frame
+		record[Rec.SET] = left
+	return not blend.empty() or not record[Rec.SET].empty()
 
 
 # Values from the network: only what the node has, in its range. false: try again (a texture

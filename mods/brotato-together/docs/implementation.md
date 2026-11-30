@@ -1491,7 +1491,43 @@ Suite `fx_host_perf` (`fx_host_perf_tests.gd`). To be written with the capture c
 
 #### FX apply cost on a client
 
-Suite `fx_client_perf` (`fx_client_perf_tests.gd`). To be written with the apply changes.
+`FxClient.apply` costs what changed, not what exists. Suite `fx_client_perf`
+(`fx_client_perf_tests.gd`).
+
+- **A plan per snapshot pair.** When `from` or `to` is another snapshot, `_plan` looks at each
+  node once: the indices whose values differ between the two snapshots and blend go to
+  `Rec.BLEND` (set every frame), those the node does not show yet go to `Rec.SET` (set once). A
+  node equal in both snapshots that shows them gets neither: `Array ==` compares the values, each
+  with its type, in one engine call. The nodes with something to do are `_busy`; a frame runs only
+  their lists. A texture whose `TYPE_DEF` has not come stays in `Rec.SET` and is tried again every
+  frame without a new pair. A dropped node's record is emptied, so `_busy` never sets a freed
+  node. What a frame draws is unchanged: blends as before (inline, with `FxCodec`'s tables as
+  constants of the script), a value set only when it differs from the one set last.
+- **Spawn scan.** After the drops of a new pair every node and twin left is listed, so the scan
+  for missing nodes runs only when the snapshot lists more ids than there are nodes and twins (or
+  a node waits for its template, parent or texture type).
+- **Twin and a late texture.** A node under an entity is not made while its texture's type is
+  unknown: the twin is found by its texture, so a node made before the type came was a second
+  glow next to the puppet's own one. It waits, like a node whose parent has not come.
+- **Numbers** (stub project on `BrotatoLocal.exe`, the game's engine, as `fxbench/bench2.gd`: 10
+  snapshot pairs, 4 frames each at alpha 0.1, 0.4, 0.7, 1.0; median of 7 rounds):
+
+  | Case | Before | After |
+  |---|---|---|
+  | 85 sprites, 2 of 11 values change per snapshot | 0.72 ms per frame | 0.22 ms per frame |
+  | 85 static sprites | 0.51 ms per frame | 0.03 ms per frame |
+  | 256 sprites, 2 of 11 values change | 2.17 ms per frame | 0.69 ms per frame |
+
+  Old and new `apply` on the same 200 random snapshots (moves, reverts, toggles, frames, texture
+  swaps, a texture type that comes late, nodes made and freed, skipped snapshots, pairs left
+  before alpha 1) set the same value on every node in every frame (about 1.7 million values over
+  four seeds).
+- **Tests** (relative, so CI does not depend on machine speed): static sprites cost at most a
+  fifth of changing ones; a changing sprite plans its 2 changing values and nothing else, a static
+  one nothing; a blended and a set value that revert; equal snapshots after a pair left at alpha
+  0.25 still reach their values; a late texture under main is set within the pair; a twin whose
+  `TYPE_DEF` comes three frames after the node gives one glow; a puppet pooled and back gets its
+  node again, once, with the pair's values.
 
 #### FX template paths
 
