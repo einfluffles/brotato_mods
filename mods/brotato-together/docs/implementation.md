@@ -2417,26 +2417,42 @@ Each wave then loaded them again, and that load also queued the first image of t
 in the same frame. Spike I1 measured the two at about 400 of the 600 to 800 ms of a wave's entry
 ([wave start report](proposals/wave-start-and-panels.md)).
 
-- **The hold.** On the transport's `lobby_ready` (host and client) `SceneKeep` keeps
-  `load("res://main.tscn")`. Its scene state references every sub-scene, script, texture and sound,
-  which keep theirs, so `change_scene` gets the cached scene back at once and only instances it. A
-  second `lobby_ready` keeps the one hold. A mod that takes over `main.tscn`'s path still wins:
-  `change_scene` loads by path.
+- **The hold.** On the transport's `lobby_ready` (host and client) `SceneKeep` loads and keeps every
+  direct dependency of `main.tscn` (`ResourceLoader.get_dependencies`, 116 sub-scenes, scripts,
+  textures, sounds and `.tres` files), which keep theirs. `change_scene` then only parses
+  `main.tscn` itself (headless 2.5 ms) and instances it. It runs as a deferred call, so the
+  session's own handlers, the lobby UI and a client's `HELLO` go first in that frame, and a lobby
+  left before it takes nothing. A second `lobby_ready` keeps the one hold.
+- **Not `main.tscn` itself.** Its inline sub-resources would be shared by every wave's instance.
+  `UI/DamageVignette`'s `ShaderMaterial` is one: a solo wave writes the health ratio into it
+  (`damage_vignette.gd`), and with two or more players `main._ready` turns the vignette off, so a
+  co-op run after a solo death in the same lobby would play every wave "nearly dead". Not held,
+  `main.tscn` loads as in the game and each wave gets new ones. The same holds for a hold taken
+  while a battle runs: it does not adopt that instance's sub-resources.
 - **Release.** `lobby_left` drops it, so a solo game afterwards loads the scene each wave as the game
   does. A new lobby takes it again.
-- **Cost.** Taking it costs one scene load in the frame the lobby is ready (headless about 80 ms
-  plus 65 ms of deferred work; on players' machines about what one wave entry saves). Memory: the
-  scene's own resources stay during the shop and the menus of a session (about 5 MB of files; the
-  headless suite reads 640 resources and 25 MB static memory, from source scripts and without
+- **Cost.** Taking it costs one load of the dependencies in the frame the lobby is ready (headless
+  about 83 ms plus 70 ms of deferred work; on players' machines about what one wave entry saves).
+  Memory: those resources stay during the shop and the menus of a session (about 5 MB of files; the
+  headless suite reads 636 resources and 25 MB static memory, from source scripts and without
   textures; the real game's figure is not measured).
-- **Shared resources.** Resources of `main.tscn` the game changes during a wave now survive into the
-  next one. The ones found are set again in every `main._ready` (`_background`'s gradient colour,
-  the tile set's texture); styleboxes are `duplicate()`d before they change.
-- **Tests** (`wave_start`): taken on `lobby_ready`, released on `lobby_left`, none of main's 556
-  dependencies loaded again while held (294 without it), `change_scene` still enters a new
-  `main.tscn`, and after the lobby the scene loads as without one. It prints `load()`, its deferred
-  work and `instance()` with and without the hold (headless: 86, 66 and 63 ms without, 0, 0 and
-  55 ms with).
+- **Shared resources.** Held sub-scenes keep their inline sub-resources, and the external `.tres`
+  files stay, across waves. Game code that changes a resource during a wave: `main._ready` sets
+  `_background`'s gradient colour and the tile set's texture again every wave; entities make or
+  `duplicate()` their outline and zone materials; styleboxes are `duplicate()`d before they change.
+  No other write to a shared material, stylebox, font or gradient was found.
+- **Other mods.** `take_over_path` moves a path's cache entry to the new resource. A mod that takes
+  over `main.tscn` or one of its direct dependencies still wins, since each wave loads `main.tscn`
+  and those by path (the replaced one stays held, unused). A deeper one, a dependency of a held
+  sub-scene, replaced after the lobby is ready is not picked up until the lobby is left: the held
+  sub-scene keeps the old one. Mods normally do this at their init, before any lobby.
+- **Tests** (`wave_start`): deferred, and nothing for a lobby left first; the host side holds too;
+  every dependency held but not `main.tscn`; none of main's 556 recursive dependencies loaded again
+  while held (294 without it); released on `lobby_left`, after which the scene loads as without a
+  lobby; with a hold taken during a wave and a shop between waves, each wave is a new `main.tscn`
+  with its own vignette material. It prints `load()`, its deferred work and `instance()` with and
+  without the hold (headless: 88, 69 and 71 ms without, 2.5, 0 and 57 ms with; `instance()` is not
+  comparable under `tools/check.sh -p`).
 
 ## 7. Screens
 
