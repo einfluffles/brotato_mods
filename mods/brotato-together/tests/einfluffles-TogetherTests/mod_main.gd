@@ -49,6 +49,10 @@ const PoseMirrorTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/pose_mirror_tests.gd"
 )
 const PetLifeTests := preload("res://mods-unpacked/einfluffles-TogetherTests/pet_life_tests.gd")
+const FxMirrorTests := preload("res://mods-unpacked/einfluffles-TogetherTests/fx_mirror_tests.gd")
+const FxMirrorFixTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/fx_mirror_fix_tests.gd"
+)
 const BulletHellTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/bullet_hell_tests.gd"
 )
@@ -169,6 +173,7 @@ const SUITES := [
 	"input_ack",
 	"pose_mirror",
 	"pet_life",
+	"fx_mirror",
 	"anim_mirror",
 	"runtime_parts",
 	"battle_perf",
@@ -381,6 +386,14 @@ func _suite_pose_mirror(together: Node):
 func _suite_pet_life(together: Node):
 	coop_run(3)
 	_suite = PetLifeTests.new(self)
+	yield(_suite.run(together), "completed")
+
+
+func _suite_fx_mirror(together: Node):
+	coop_run(3)
+	_suite = FxMirrorTests.new(self)
+	yield(_suite.run(together), "completed")
+	_suite = FxMirrorFixTests.new(self)
 	yield(_suite.run(together), "completed")
 
 

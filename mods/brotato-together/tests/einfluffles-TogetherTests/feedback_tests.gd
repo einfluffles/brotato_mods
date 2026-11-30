@@ -93,13 +93,13 @@ func _check_round_trip(events: Array) -> void:
 	t._check(ok, "explosion, bonus gold, wave end, gold boost and stat events survive %s" % [events])
 
 
-# A snapshot without events, looks or angles with one hand-written event put in: its last three
-# bytes are the event count and the counts of the looks and angles sections after the events.
+# A snapshot without events, looks, angles or FX nodes with one hand-written event put in: its last
+# four bytes are the event count and the counts of the looks, angles and FX sections after it.
 static func _with_event(empty: PoolByteArray, event_bytes: Array) -> PoolByteArray:
-	var bytes := empty.subarray(0, empty.size() - 4)
+	var bytes := empty.subarray(0, empty.size() - 5)
 	bytes.append(1)
 	bytes.append_array(PoolByteArray(event_bytes))
-	bytes.append_array(PoolByteArray([0, 0]))
+	bytes.append_array(PoolByteArray([0, 0, 0]))
 	return bytes
 
 

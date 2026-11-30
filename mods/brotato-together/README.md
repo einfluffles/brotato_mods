@@ -4,7 +4,7 @@ Online co-op for [Brotato](https://store.steampowered.com/app/1942280/Brotato/) 
 networking, in place of Steam Remote Play's video stream. Every player runs the game on their own
 machine, and their own character and menus react at once.
 
-**Status (2026-11-26, protocol 35):** early development. Sessions over Steam with friends work;
+**Status (2026-11-30, protocol 36):** early development. Sessions over Steam with friends work;
 the sessions measured in the implementation notes were played on 2026-11-16. Expect rough edges
 and please report them (see [Reporting problems](#reporting-problems)).
 
@@ -16,7 +16,7 @@ Mod id: `einfluffles-BrotatoTogether` · source: [`src/einfluffles-BrotatoTogeth
 - Every player subscribes to the mod's Workshop item and unsubscribes from other online co-op
   mods.
 - Every player needs the same game version, the same version of the mod and the same protocol
-  (35 since 2026-11-26). The host refuses a join that differs, and the *Online co-op* page of the
+  (36 since 2026-11-30). The host refuses a join that differs, and the *Online co-op* page of the
   player who tried shows the reason.
 - Every player needs the same other mods in the same versions, also mods that only change the
   interface. The host refuses a join otherwise, and the *Online co-op* page of the player who
@@ -209,7 +209,11 @@ language. How it works: [`docs/implementation.md`](docs/implementation.md#locali
 
 ## Limitations
 
-As of 2026-11-26 (protocol 35):
+As of 2026-11-30 (protocol 36):
+
+- Effects other mods draw in code reach clients as new nodes only: changes such a mod makes to
+  existing nodes (a player's flash, an enemy's tint), its HUD overlays, shader effects, custom
+  drawing and textures it makes in code stay on the host.
 
 - Not shared with clients yet: the species challenges of Primal Dread (trophy hunter, clever
   girl, egg hunt) and the codex's kill counts.
@@ -299,6 +303,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `director` | The local-play director (dev mod) in one process: command files in, answers out, unknown commands and timeouts, keys and buttons pressed through the game's input, the screen state and its matching, and the link commands (set_profile, fail_session, fail_send, stall) on a real emulator. The scenarios themselves need game windows (`tools\play-local.ps1 -Scenario`). |
 | `damage_run` | The damage meter in real waves: the total against the health lost with Giant Belt, Scared Sausage and Greek Fire, in a crowded wave past the game's cap on enemies and for a hit on an enemy the cap removed, the end of the wave before its panels, the run stats over waves, retries, new runs (the game's restart), the hourglass, a resumed run, a wave left for the menus and a host leaving the lobby mid-wave. |
 | `battle_scene` | A breaking weapon, the hole layout, a stomped hole, the host's speed in the own-player prediction, walking into holes. |
+| `fx_mirror` | Visual nodes another mod makes in code during a wave, Kozmik-style (pop sprites, a scripted hazard, auras on a player, tags on an enemy, labels with font and colour overrides, rects, lines): which nodes are mirrored and which not, shared templates, parents and blended values on a client, a puppet's own node standing in for the host's, late textures, sparse values and a refresh after a missed spawn, removal, the wire section and its malformed cases, the client's rules and bounds for a template, and the bandwidth of 85 tweened sprites. |
 | `puddle_reuse` | Trails of fire (another player's magma boots), acid and petrol puddles on a client, also once the puddle puppets come back from the pool. |
 | `pet_weapon` | The Ammosaurus' weapon on a client: the owner's best weapon or the default one, its aim and thrust, a pooled puppet handed the same or another weapon, malformed tags rejected. |
 | `dead_player` | A player who died stays visible when the next wave starts him at 0 health. |

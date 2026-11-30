@@ -1,6 +1,29 @@
 # Proposal: mirror code-made visual nodes ("FX mirror")
 
-Status: draft for review, nothing implemented. Date: 2026-11-29.
+Status: implemented 2026-11-30 (protocol 36), proposed 2026-11-29. How it works now:
+[implementation notes, Code-made visual nodes](../implementation.md#code-made-visual-nodes-fx-mirror).
+
+Deviations from the proposal:
+
+- No `FX_SPAWN` and `FX_GONE` events. Every snapshot lists every mirrored node, like entities; the
+  spawn data and the values are sparse (3 snapshots after a change, and every 15th). A lost
+  snapshot can neither lose a node nor leave one behind.
+- Templates are per battle, not per session: `FX_TEMPLATE` when one is made, and every template of
+  the battle to a peer right after its `BATTLE_START` (late join, resync).
+- A template holds only the values that differ from a new node of its class, without a
+  `Control`'s `margin_*`. A client rejects one over 4 KB or with a value snapshots carry, takes a
+  `Control`'s theme overrides (Kozmik's countdown label) and clamps particle amounts, their
+  `fixed_fps` and a line's `round_precision`.
+- Also parents: the players (Kozmik hangs auras, the egg spark and the ring on them). Also values:
+  `Line2D` `points` and `width`, `flip_h`, `flip_v`, `amount`, `animation`, `rect_rotation`,
+  `rect_scale`, `default_color`, a particle node's `direction`.
+- A node under an entity whose own `_ready` made it on both machines (Kozmik's neutral glow) uses
+  the puppet's own node as a twin instead of a second one.
+- Textures go through the type table, which now also loads `tres` and `res` files: Kozmik's
+  sounds play on clients as a side effect.
+- The FX section goes at 30 Hz with the snapshot: 85 tweened sprites cost 30.8 KB/s per client,
+  measured headless with a Kozmik-like load (above the estimate of 25 KB/s). The measurement with
+  the real Kozmik bundle (step 3) is still open.
 
 ## Problem
 

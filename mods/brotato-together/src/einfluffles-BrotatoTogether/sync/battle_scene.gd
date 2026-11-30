@@ -14,6 +14,7 @@ const SPEED_REFRESH := 10  # snapshots between resends (staggered against the st
 # other players.
 const OBSTACLES := 128
 const MOTION_MARGIN := 0.08  # Unit._physics_process's test_motion margin
+const WAVE_TIMER_TOLERANCE := 0.3  # s
 
 var _wave_weapons := {}  # player index -> instance ids of its weapons at wave start
 var _speeds := {}  # player index -> [speed (px/s, integer), snapshot count of the last change]
@@ -246,6 +247,15 @@ static func apply_hit_protection(main: Node, i: int, player: Node, entry: Array)
 	var players_ui = main.get("_players_ui")
 	if players_ui != null and i < players_ui.size():
 		players_ui[i].update_hit_protection_count(player, player._hit_protection)
+
+
+# The HUD's wave timer follows the host's when they part.
+static func apply_wave_timer(main: Node, host_time_left: float) -> void:
+	var timer = main.get("_wave_timer")
+	if timer == null or host_time_left <= 0.0:
+		return
+	if abs(timer.time_left - host_time_left) > WAVE_TIMER_TOLERANCE:
+		timer.start(host_time_left)
 
 
 # One physics tick of a player as Unit._physics_process moves it on the host: test_motion against

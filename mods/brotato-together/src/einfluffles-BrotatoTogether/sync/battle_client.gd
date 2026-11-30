@@ -39,6 +39,7 @@ const OwnPickups := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
 const WarmPools := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/warm_pools.gd")
 const OwnView := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/own_view.gd")
+const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_mirror.gd")
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
@@ -52,7 +53,6 @@ const MAX_QUEUED_EVENTS := 512
 const CURSED_TAG := "cursed"  # see BattleHost._type_key
 const SOUND_EXTENSIONS := ["wav", "ogg", "mp3"]
 const CLOCK_CREEP_MSEC := 0.5  # per snapshot: lets the offset follow rising latency / drift
-const WAVE_TIMER_TOLERANCE := 0.3
 # A killing blow's damage event arrives with the snapshot that drops the enemy, which the client
 # despawns a frame or two before replaying the event: keep the target findable for a moment.
 const DESPAWN_GRACE_MSEC := 1000
@@ -126,6 +126,7 @@ var _snapshot_gaps = StreamGaps.new("snapshot")  # stalls of the host's snapshot
 var _pickups = OwnPickups.new()  # consumables and gold the own player picks up
 var _view = OwnView.new()  # other players' blockers, the own player's drawn position, the camera
 var _warm = WarmPools.new()  # puppets made while the battle scene loads; kept across battles
+var _fx = FxMirror.new()  # the host's code-made visual nodes
 
 
 func setup(netplay_session: Node, local_input: Node) -> void:
@@ -168,6 +169,8 @@ func _on_message(steam_id: int, msg_type: int, body) -> void:
 				_define_type(body.get("idx"), body.get("path"))
 		Protocol.Msg.SNAPSHOT:
 			_on_snapshot(Snapshot.parse(body))
+		Protocol.Msg.FX_TEMPLATE:
+			_fx.take(body, _battle_id, _queued_start)
 
 
 # Pending until the puppet battle of that battle_id is ready (a peer joining a paused battle
@@ -246,6 +249,7 @@ func _adopt_start(body: Dictionary) -> void:
 		for idx in types:
 			if _types.get(idx) == null:  # also one whose SCENE came after its TYPE_DEF (a resync)
 				_define_type(idx, types[idx])
+	_fx.define_all(body.get("fx"))  # templates that came while its start was queued
 
 
 func _leave_battle() -> void:
@@ -280,6 +284,7 @@ func _reset_battle_state() -> void:
 	_applied_to = {}
 	_resolve_cache = {}
 	_looks = Looks.new()
+	_fx.clear()
 	_newest_rx_msec = 0
 	_free_puppet_pool()
 	if not _loading:  # a scene still loading must be frozen when it is ready, battle or not
@@ -417,6 +422,7 @@ func _define_type(idx, key) -> void:
 	var path: String = parts[0] if parts.size() > 0 else ""
 	# Only game/mod scenes and sounds; the host is trusted but paths come from the network.
 	var allowed: bool = path.ends_with(".tscn") or path.get_extension() in SOUND_EXTENSIONS
+	allowed = allowed or FxMirror.texture_path(path)  # an FX node's texture
 	if not path.begins_with("res://") or not allowed or ".." in path:
 		_types[idx] = null
 		return
@@ -451,6 +457,7 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 	Looks.resolve(snapshot, _resolve_cache)  # first: it reads the entity indices as parsed
 	Snapshot.resolve(snapshot, _resolve_cache)
 	Facing.resolve(snapshot, _resolve_cache)
+	FxMirror.resolve(snapshot, _resolve_cache)
 	_buffer.insert(i, snapshot)
 	if i == _buffer.size() - 1:
 		_pickups.confirm(snapshot, _you, _types)  # before its pickup sound is queued
@@ -481,13 +488,14 @@ func _process(delta: float) -> void:
 	_view.draw(_main.get("_players"), _you if _own_base_t >= 0 else -1, _own_display, delta)
 	var players_done := OS.get_ticks_usec()
 	_apply_entities(from, to, alpha)
+	_fx.apply(_main, _entities, _types, from, to, alpha)  # after the puppets they hang under
 	var entities_done := OS.get_ticks_usec()
 	var at := _own_display - _own_error  # without the blend: where the host will have it
 	for id in _pickups.update(_entities, _picker(), at, _own_seq, _buffer[-1], to, delta):
 		FeedbackMirror.gold_gone(_main, _entities[id])  # its sparkle, at the player
 		_drop_entity(id)
 	var pickups_done := OS.get_ticks_usec()
-	_apply_wave_timer(to.wave_time_left)
+	BattleScene.apply_wave_timer(_main, to.wave_time_left)
 	_fire_events(render_t)
 	var done := OS.get_ticks_usec()
 	var phases := [
@@ -988,10 +996,3 @@ func _damage_target(id):
 		node = _despawned[id][0]
 	return node if node != null and is_instance_valid(node) else null
 
-
-func _apply_wave_timer(host_time_left: float) -> void:
-	var timer = _main.get("_wave_timer")
-	if timer == null or host_time_left <= 0.0:
-		return
-	if abs(timer.time_left - host_time_left) > WAVE_TIMER_TOLERANCE:
-		timer.start(host_time_left)

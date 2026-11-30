@@ -69,6 +69,8 @@ const IMAGE_FORMATS := [Image.FORMAT_L8, Image.FORMAT_LA8, Image.FORMAT_RGB8, Im
 const MAX_IMAGE_SIDE := 2048
 
 var why := ""  # the first reason a describe or rebuild failed
+var _resource_classes: Array = RESOURCE_CLASSES
+var _scripts := true  # false for an FX node (rebuild_node): no script at all
 
 # describe
 var _inline := {}  # resource -> index
@@ -138,6 +140,25 @@ func describe(scene: PackedScene):
 			]
 		)
 	return [nodes, _resources, connections]
+
+
+# Host: one node made in code (sync/fx_mirror.gd), as [class, properties, resources]: its stored
+# properties without script variables, the script and the names in skipped. No children, no
+# connections.
+func describe_node(node: Node, skipped: Dictionary):
+	var properties := []
+	for property in node.get_property_list():
+		var name: String = property.name
+		var usage: int = property.usage
+		if not usage & PROPERTY_USAGE_STORAGE or usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			continue
+		if name == "script" or name == NOT_SENT or skipped.has(name):
+			continue
+		properties.append(name)
+		properties.append(_encode(node.get(name), 0))
+		if why != "":
+			return "%s (%s)" % [why, name]
+	return [node.get_class(), properties, _resources]
 
 
 func _encode(value, depth: int):
@@ -244,10 +265,34 @@ func rebuild(description):
 	return scene
 
 
+# Client: the node of describe_node's description, or why not: a class of classes, inline
+# resources only of resource_classes, no script anywhere.
+func rebuild_node(description, classes: Array, resource_classes: Array):
+	if not _shaped(description, [TYPE_STRING, TYPE_ARRAY, TYPE_ARRAY]):
+		return "not a description"
+	if not description[0] in classes:
+		return "a %s" % description[0]
+	if description[2].size() > MAX_RESOURCES:
+		return "%d resources" % description[2].size()
+	_resource_classes = resource_classes
+	_scripts = false
+	for entry in description[2]:
+		if why == "":
+			_add_resource(entry)
+	if why != "":
+		return why
+	var node: Node = ClassDB.instance(description[0])
+	_apply(node, description[1])
+	if why != "":
+		node.free()
+		return why
+	return node
+
+
 func _add_resource(entry) -> void:
 	if not _shaped(entry, [TYPE_STRING, TYPE_STRING, TYPE_ARRAY]):
 		_fail("a malformed resource")
-	elif not entry[0] in RESOURCE_CLASSES:
+	elif not entry[0] in _resource_classes:
 		_fail("an inline %s" % entry[0])
 	else:
 		var resource: Resource = ClassDB.instance(entry[0])
@@ -308,6 +353,9 @@ func _changed(parent: Node, name: String) -> Node:
 func _attach_script(object: Object, path: String) -> void:
 	if path == "" or why != "":
 		return
+	if not _scripts:
+		_fail("the script %s" % path)
+		return
 	var script = null
 	if res_path(path) and path.get_extension() == "gd" and on_disk(path):
 		script = load(path)
@@ -340,7 +388,8 @@ func _apply(object: Object, properties: Array) -> void:
 		if not names.has(name):
 			names = _storage(object)  # one that comes with an earlier one (a shader's parameters)
 		var animation: bool = object is AnimationPlayer and name.begins_with("anims/")
-		if why == "" and not names.has(name) and not (animation and value is Animation):
+		var listed: bool = names.has(name) or (animation and value is Animation)
+		if why == "" and not listed and not _theme_override(object, name):
 			_fail("the property %s of a %s" % [name, object.get_class()])
 		if why == "" and object is Image and name == "data" and not image_data(value):
 			_fail("the image %s" % [_image_shape(value)])
@@ -369,6 +418,18 @@ static func _image_shape(value) -> String:
 	if typeof(value) != TYPE_DICTIONARY:
 		return "of a %s" % typeof(value)
 	return "%sx%s %s" % [value.get("width"), value.get("height"), value.get("format")]
+
+
+# A Control lists an override (custom_fonts/font, ...) for storage only once it is set.
+static func _theme_override(object: Object, name: String) -> bool:
+	if not object is Control or not name.begins_with("custom_"):
+		return false
+	for prefix in ["custom_colors/", "custom_constants/", "custom_fonts/", "custom_styles/"]:
+		if name.begins_with(prefix):
+			for property in object.get_property_list():
+				if property.name == name:
+					return true
+	return false
 
 
 static func _storage(object: Object) -> Dictionary:

@@ -2,7 +2,7 @@
 
 How the mod works, for a developer who is new to it. The game hooks it builds on are listed in
 [`docs/brotato-hooks.md`](../../../docs/brotato-hooks.md). This document describes the code as of
-2026-11-26 (protocol 35, mod version 0.2.1). File paths are relative to
+2026-11-30 (protocol 36, mod version 0.2.1). File paths are relative to
 `src/einfluffles-BrotatoTogether/`, test suites live in `tests/einfluffles-TogetherTests/`.
 
 Contents: [Overview](#1-overview), [Glossary](#2-glossary), [Session](#3-session),
@@ -30,7 +30,7 @@ which lists every message with its fields).
 | Flow | Messages | Delivery | Content |
 |---|---|---|---|
 | Handshake and session | `HELLO`, `WELCOME`, `PING`, `PONG`, `KICK` | reliable (PING / PONG unreliable) | compatibility check, DLC list, round-trip time |
-| Battle world, host to client | `BATTLE_START`, `TYPE_DEF`, `SCENE`, `BATTLE_END` (reliable), `SNAPSHOT` (unreliable, 30 per second) | mixed | run state, type table, scenes another mod made in memory, then positions, stats and one-shot events |
+| Battle world, host to client | `BATTLE_START`, `TYPE_DEF`, `SCENE`, `FX_TEMPLATE`, `BATTLE_END` (reliable), `SNAPSHOT` (unreliable, 30 per second) | mixed | run state, type table, scenes another mod made in memory, templates of code-made visual nodes, then positions, stats, those nodes' values and one-shot events |
 | Player input, client to host | `INPUT` | unreliable, every physics frame | movement, aim, buttons |
 | Screen state, host to client | `STATE` | reliable, ordered | shop, level-up panels, menus, pause, cursors and more, in sections (see [State stream](#5-state-stream-and-run-state)) |
 | Decisions, client to host | `SHOP_INTENT`, `UPGRADE_INTENT` | reliable | a press on the client's own panel that changes the run |
@@ -45,7 +45,7 @@ which lists every message with its fields).
 | `mod_main.gd` | creates every module, installs the script extensions, switches a client between its own menus and the host's screens |
 | `net/` | Steam transport (`steam_transport.gd`), message list (`protocol.gd`), connection path and traffic logs |
 | `session/` | handshake, compatibility, puppet mode, DLC borrowing, sound relay, progress sharing, settings |
-| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd`, `snapshot.gd` and helpers), input, state stream, shop, level-up panels, menus, cursors, pause |
+| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd`, `snapshot.gd` and helpers, code-made visual nodes in `fx_mirror.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
 | `ui/` | controls the mod adds to the game's screens (lobby, Co-op row, damage meter views) and helpers for cursors and scrolling |
 | `extensions/` | script extensions of game scripts (singletons, UI scenes, one effect, one weapon), and `script_backup.gd` for the Mod Loader's backups of them |
 
@@ -1088,7 +1088,8 @@ missing part asks for a resync and the start is dropped. A queued start keeps it
 `sync/snapshot.gd` holds the byte layout in its header. It is not repeated here. Design points:
 
 - Snapshots are hand-packed little-endian bytes, sent unreliably 30 times a second
-  (`BattleHost.SNAPSHOT_HZ`).
+  (`BattleHost.SNAPSHOT_HZ`). The last section, the code-made visual nodes, has its layout in the
+  header of `sync/fx_codec.gd` ([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
 - Parsing is strict (bounds, counts, NaN, ASCII names, no trailing bytes). A malformed snapshot is
   dropped whole.
 - **Sparse data.** A resting entity (unmoved for 4 snapshots: gold, structures, idle units) leaves
@@ -1107,7 +1108,9 @@ missing part asks for a resync and the start is dropped. A queued start keeps it
 ### Entities and net ids
 
 Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, `structures`,
-`pets`), projectiles, gold, consumables, spawn markers, puddles, single holes and dig sites.
+`pets`), projectiles, gold, consumables, spawn markers, puddles, single holes and dig sites. Visual
+nodes another mod or the game makes in code during a wave have fx ids of their own
+([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
 
 - **Net ids** are u16, wrap, and skip ids alive in the last snapshot. An id is assigned on the
   `EntitySpawner.*_respawned` signals (fired on every spawn, pool reuse included) and kept by the
@@ -1245,7 +1248,9 @@ scene, and the client rebuilds the scene by rules that let no code arrive from t
   - Properties: only those that the object lists with storage usage (`get_property_list`). The
     client reads the list again for a name it lacks, because some properties come with an earlier
     one (a shader's parameters). `script` and metadata are never properties. `AnimationPlayer`'s
-    `anims/<name>` takes only an `Animation` by path.
+    `anims/<name>` takes only an `Animation` by path. A `Control`'s theme override
+    (`custom_fonts/`, `custom_colors/`, `custom_constants/`, `custom_styles/`) counts when the
+    `Control` lists the name at all: it lists one for storage only once it is set.
   - Node paths in values: relative and without `..`, so they point inside the scene.
   - Strings in values, also in arrays, a `PoolStringArray` and a dictionary's keys and values: one
     that names a path outside `res://` (it starts with `/`, `\` or a drive letter and `:`, or has
@@ -1306,6 +1311,117 @@ scene, and the client rebuilds the scene by rules that let no code arrive from t
   why", "The host's scenes reached a session's limit (...)".
 - **Protocol 35.** `SCENE` goes before `STATE`, which stays the last message, so `STATE`'s number
   moved and a build of protocol 34 (the mod-list check alone) would misread it.
+
+### Code-made visual nodes (FX mirror)
+
+`sync/fx_mirror.gd` (the host makes one per battle, a client keeps one and clears it per battle),
+its wire section in
+`sync/fx_codec.gd`. Design and the reasons for it: [proposal](proposals/fx-mirror.md). Kozmik
+(CosmicPotato, CosmicEnemies, CosmicZones) makes its item effects, enemy hazards and zone events in
+code (`Sprite.new()`, `CPUParticles2D.new()`, tweens), from logic that runs only on the host:
+controllers in the player's physics, effect behaviours and enemy logic, all off on clients. The
+game itself does the same for the stampede's warning arrow and line. Clients saw none of it, and
+Kozmik's hazards hit them without a telegraph.
+
+- **Which nodes.** The host watches `SceneTree.node_added` from main's `ready` on (connected
+  between battles while a peer is ready, else from `_start_battle`): what a client's own
+  `main._ready` makes is made by then, and the host's first physics frame can already make
+  effects. A candidate has no scene file and no owner (made in code, not part of an instanced
+  scene) and is one of `CLASSES`: `AnimatedSprite`, `CPUParticles2D`, `ColorRect`, `Label`,
+  `Line2D`, `Node2D`, `Polygon2D`, `Sprite`. At the next snapshot its parent decides: main, one
+  of main's containers (`FxCodec.CONTAINERS`, by index), a player (by index), an entity in this
+  snapshot (by net id) or another mirrored node (by fx id). Anything else (a `CanvasLayer`, a
+  node inside an entity's scene) is not mirrored. Left out as well: a charging enemy's warning
+  `Line2D`, which `init()` adds to the enemy and which goes as a pose group
+  ([Flags, poses and animations](#flags-poses-and-animations)). A node with a script (Kozmik's
+  hazard) goes as its class without the script; its visual children are candidates like any other.
+- **Templates.** A node is described once, at its first snapshot (Kozmik sets `global_position`
+  after `add_child`): `SceneDescription.describe_node`, its stored properties without script
+  variables, the script, metadata, the values snapshots carry (`FxCodec.PROPS`), the global
+  transform and a `Control`'s `margin_*` (its `rect_position` and `rect_size` travel as values),
+  and only those that differ from a new node of its class (`ClassDB.instance`, kept per
+  class and battle). Values follow the rules of [Scenes made at run time](#scenes-made-at-run-time):
+  plain values, resources by `res://` path, inline resources. Equal descriptions share one
+  template (keyed by their bytes), so 200 bursts of one texture are one template, and the
+  stampede's lines (one per dino, at different heights) share one too. A new template
+  goes out as `FX_TEMPLATE {battle_id, idx, data}` (reliable) to every ready peer before the
+  snapshot that names it. A peer that gets a `BATTLE_START` (late join, resync) gets every template
+  of the battle right after it. A template for a battle whose start a client still holds queued
+  (a scene loading) is kept with that start (`fx`) and defined when it runs.
+- **Client rules** (`FxMirror._rebuild`, `SceneDescription.rebuild_node`): at most
+  `MAX_TEMPLATE_BYTES` (4 KB, `var2bytes`), none of the values snapshots carry (`PROPS`, the
+  transforms, `margin_*`), a class of `CLASSES`, inline resources only of `CanvasItemMaterial`,
+  `Curve`, `Gradient`, `ShaderMaterial` and `SpriteFrames`, no script anywhere (also not on an
+  inline resource), only stored properties. A `Control` lists a theme override (`custom_fonts/`,
+  `custom_colors/`, `custom_constants/`, `custom_styles/`) for storage only once it is set, so
+  such a name is taken when the `Control` lists it at all (Kozmik's countdown label sets a font
+  and a colour; the same rule holds for runtime scenes). The rest is as for scenes. A template is
+  rebuilt once into a prototype out of the tree, whose `CPUParticles2D.amount` (at most 1024) and
+  `fixed_fps` (at most 60) and `Line2D.round_precision` (at most 32) are clamped. A rejected one
+  gets one warning and its nodes are not shown.
+- **Snapshots.** Every snapshot lists every mirrored node, in the order the host took them
+  (parents before children), so a lost snapshot leaves nothing behind and needs no spawn or gone
+  event: a node not listed is gone. Per node the spawn data (template, parent kind and value) is
+  sent in its first 3 snapshots (`REPEAT`) and in every 15th (`REFRESH`, staggered by fx id),
+  with all its values. Otherwise a value goes for 3 snapshots after it changed, compared as the
+  wire quantizes it. The values are position, rotation, scale, `z_index`, `modulate`,
+  `self_modulate`, `visible`, texture, `animation` (before frame: `set_animation` sets frame 0),
+  frame, `flip_h`, `flip_v`, the `rect_*` position, size, rotation and scale, `color`,
+  `default_color`, text, `emitting`, `amount`, `width`, `points` and a particle node's
+  `direction` (Kozmik turns a charge's sparks per charge), each only for classes that have it
+  (read from a new node of the class, not from a script's variables). Tweens cannot be read in
+  Godot 3, so their results travel, not the tweens. A colour is a u32, `r << 24 | g << 16 |
+  b << 8 | a`, in steps of 1/127 (1.0 exact, up to about 2). A node under an entity that left the
+  snapshots (died) is left out with it, and so is an FX child of a node that is not listed; one
+  listed again goes out as new (spawn data and all values). Fx ids are u16, wrap and skip ids
+  alive or in the last snapshot.
+- **Textures** travel through the battle's type table (`TYPE_DEF`): the value is the type index
+  plus one, 0 for none. Only a texture with a file of its own goes (`res://` path in plain form,
+  extension `jpeg`, `jpg`, `png`, `res`, `svg`, `tres` or `webp`); `BattleClient._define_type`
+  loads those paths too and the client uses only a `Texture`. A texture whose `TYPE_DEF` has not
+  come yet is tried again every frame. The host keeps each texture's value per battle, so a
+  snapshot does not check paths. Kozmik's animated sprites swap textures by path (`set_texture`
+  callbacks), so each frame is one type. Since the type table takes `tres` and `res`, Kozmik's
+  sounds (`AudioStream`s in such files) play on clients too: their sound events were sent before,
+  but the type did not load.
+- **Client.** `FxMirror.resolve` keeps the newest spawn data and values per fx id (by host time)
+  and drops ids the newest snapshot does not list; a spawn that differs is another node under a
+  reused id. Every frame after the entities, `apply` frees the nodes no longer listed, makes the
+  missing ones (`duplicate()` of the prototype, values set before it enters the tree, parent from
+  `_entities`, `main._players`, main's containers or the own FX nodes) and retries a node whose
+  template or parent has not come yet. Position, angles, scale, colours and `width` are blended
+  between the two rendered snapshots (not when both are equal), the rest set as it comes, only
+  when it changed. Snapshot values are bounded by the wire (above) and when set: `frame` within a
+  sprite's frames, `animation` only one its `SpriteFrames` has, `amount` at most 1024; template
+  values by the client rules. An entity's own `_ready` runs on both machines (Kozmik's
+  `cosmic_neutral` makes its glow there), so a node under an entity first looks for a twin: a
+  direct child of the puppet made in code, of the same class and texture, not the warning line
+  `pose.gd` draws and not taken by another fx id. A twin stands for the host's node, which is then
+  not made. A node whose parent leaves the tree (a puppet pooled
+  or freed) is dropped at once and made again while listed, so no reference to a freed node stays.
+  Particles emit with the client's own randomness. The battle's end frees the nodes and prototypes.
+- **Limits.** 256 mirrored nodes at once (`MAX_LIVE`, the wire's `FxCodec.MAX_FX`; Kozmik caps
+  its own at 85 per helper), 256 templates per battle, 4 KB per template (both sides). Wire: text
+  255 bytes (cut at a character), 64 points.
+- **Logs** (at most 16 warnings per battle and side). Host: "A C made in code cannot go to
+  clients: why", "A C made in code is too big for clients (N B)", "More than 256 FX nodes: the
+  others are not mirrored", "More than 256 FX templates in a battle". Client: "Rejected the host's
+  FX template I: why".
+- **Bandwidth.** 85 tweened sprites (scale and alpha change every snapshot, Kozmik's cap per
+  helper) make 1050 B of FX section per snapshot (12.4 B per node), 30.8 KB/s per client at
+  30 Hz, and 2637 B in the snapshot that spawns them all (suite `fx_mirror`, headless). Not yet
+  measured with the real Kozmik bundle.
+- **Not covered.** Changes to nodes that exist already (Phoenix Core tweens the player's
+  `modulate`, enemy tints; `Looks`' byte is full), HUD overlays on a `CanvasLayer` (zone banners,
+  off-screen pointers), shader parameters animated in code, custom `_draw`, a value outside
+  the list above that changes after the node's first snapshot (it stays as described), a texture
+  made in code without a file of its own (`AtlasTexture`, `ImageTexture`: none on clients),
+  texture flags set in code (Kozmik's tether sets `FLAG_REPEAT`), a node that lives shorter than
+  one snapshot interval (33 ms), a candidate dropped at its first snapshot (over the cap, or its
+  parent not mirrored yet), which is not tried again, and what a `call_deferred` from
+  `main._ready` makes (made on both machines).
+- **Protocol 36.** `FX_TEMPLATE` goes before `STATE`, and the snapshot has the FX section at its
+  end, which an older parser rejects as trailing bytes.
 
 ### Puppets
 
@@ -3365,9 +3481,18 @@ slow-answer lines' `rate` should read 524288 B/s).
 
 ## 13. Known gaps
 
-As of 2026-11-26, protocol 35.
+As of 2026-11-30, protocol 36.
 
 **Not mirrored in a battle**
+
+- Of the visual nodes other mods make in code: changes to nodes that exist already (Phoenix
+  Core's player flash, enemy tints), HUD overlays, shader parameters, `_draw`, and the rest
+  [Code-made visual nodes](#code-made-visual-nodes-fx-mirror) lists. The FX section's rate is not
+  measured with the real Kozmik bundle yet.
+- A `TYPE_DEF` for a battle whose `BATTLE_START` a client holds queued (another battle's scene
+  still loading) is dropped (older than the FX mirror): a type defined after the start was sent
+  stays unresolved for that battle, an entity type and an FX node's texture alike. Templates
+  (`FX_TEMPLATE`) are kept with the queued start.
 
 - A scene another mod made in memory that the host cannot describe, that a client's rules
   reject or that is over the limits ([Scenes made at run time](#scenes-made-at-run-time)), and the

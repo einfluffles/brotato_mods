@@ -5,6 +5,7 @@ extends Node
 # - SNAPSHOT (unreliable) at SNAPSHOT_HZ with players, entities and wave time
 # - BATTLE_END (reliable) when the battle scene goes away
 # - SCENE (reliable) before the first message that names a scene only this machine's memory holds
+# - FX_TEMPLATE (reliable) before the first snapshot that names a code-made node's template
 # - section PAUSE_BATTLE of the state stream while the battle is paused
 
 # What is known about a mirrored node once it has its net id (see _record): looked up per
@@ -31,6 +32,7 @@ const Facing := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fa
 const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/puddles.gd")
 const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
+const FxMirror := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_mirror.gd")
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:BattleHost"
 const BATTLE_SCENE := "res://main.tscn"
@@ -87,6 +89,7 @@ var _numbers = HitNumbers.new()  # damage and heal numbers waiting to go out
 var _looks = Looks.new()
 var _facing = Facing.new()
 var _battle_scene = BattleScene.new()  # weapons at wave start, sent speeds
+var _fx = FxMirror.new()  # code-made visual nodes (watching from main's ready)
 var _run_cache = RunCache.new("battle")  # the run of the BATTLE_START being sent, in parts
 var _entry_id := 0  # the battle scene whose entry _run_cache holds the run of (0: none)
 
@@ -185,6 +188,8 @@ func _start_battle(main: Node) -> void:
 	_sim_msec = float(OS.get_ticks_msec())
 	_battle_scene = BattleScene.new()
 	_battle_scene.host_start(main)
+	if not _fx.watching(main):  # no peer was ready when the scene entered
+		_watch_fx(main)
 	_preregister_types(main)
 	var spawner = main.get("_entity_spawner")
 	for signal_name in SPAWNER_RESPAWN_SIGNALS:
@@ -231,6 +236,15 @@ func _on_node_added(node: Node) -> void:
 		_run_cache.clear()
 		_run_cache.refresh(self)
 		_entry_id = node.get_instance_id()
+		node.connect("ready", self, "_watch_fx", [node], CONNECT_ONESHOT)
+
+
+# From main's ready: what a client's main._ready makes itself is made by then, and the first
+# physics frame (before _start_battle) can make effects already.
+func _watch_fx(main: Node) -> void:
+	_fx.stop()
+	_fx = FxMirror.new()
+	_fx.watch(main)
 
 
 # Nothing of a wave outlives it: endless runs play a hundred of them.
@@ -251,6 +265,8 @@ func _end_battle() -> void:
 	_looks = Looks.new()
 	_facing = Facing.new()
 	_battle_scene = BattleScene.new()
+	_fx.stop()
+	_fx = FxMirror.new()
 	SoundRelay.set_sink(null)
 	if session.is_host():
 		session.broadcast_reliable(Protocol.Msg.BATTLE_END, {"battle_id": _battle_id})
@@ -310,6 +326,8 @@ func _send_battle_start(steam_id: int, start: Dictionary) -> void:
 	_send_scenes(steam_id, body.types.values())
 	session.send_reliable(steam_id, Protocol.Msg.BATTLE_START, body)
 	run_sender.commit(steam_id, view_bytes)
+	for idx in _fx.templates.size():  # a late join or a resync
+		session.send_reliable(steam_id, Protocol.Msg.FX_TEMPLATE, _fx_template_body(idx))
 
 
 # Before the message that names them: the clients rebuild them from their descriptions.
@@ -500,6 +518,9 @@ func _build_snapshot() -> Array:
 	view.types = types
 	view.positions = positions
 	view.flags = Snapshot.pack_flags(flags)
+	view["fx"] = _fx.capture(
+		_main, live, _snapshot_count, funcref(self, "_type_idx"), funcref(self, "_on_fx_template")
+	)
 	_feedback.capture(_main, _events, _snapshot_count, funcref(self, "_type_idx"))
 	_numbers.offer(_events, _snapshot_count)
 	view["events"] = HitNumbers.select_events(_events, MAX_EVENTS)
@@ -509,6 +530,14 @@ func _build_snapshot() -> Array:
 	_events = []
 	_snapshot_count += 1
 	return [Protocol.Msg.SNAPSHOT, Snapshot.encode(view)]
+
+
+func _fx_template_body(idx: int) -> Dictionary:
+	return {"battle_id": _battle_id, "idx": idx, "data": _fx.templates[idx]}
+
+
+func _on_fx_template(idx: int, _description) -> void:
+	session.broadcast_reliable(Protocol.Msg.FX_TEMPLATE, _fx_template_body(idx))
 
 
 # The net id is the one a spawn signal just gave the node, else a new one.

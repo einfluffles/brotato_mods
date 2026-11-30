@@ -10,6 +10,11 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: clients now see the effects other mods draw in code during a wave, such as
+  Kozmik's item effects, enemy hazards and zone events, and the stampede's warning arrow and line.
+  Before, only the host saw them, and a client could be hit by a hazard it never saw. Kozmik's
+  sounds now play on clients too. Host and clients need this update (protocol 36).
+
 ## 2026-11-29 19:32 UTC
 
 - Online co-op: on a client, the Ammosaurus now holds and aims its weapon (its owner's best one)

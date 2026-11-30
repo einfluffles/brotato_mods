@@ -30,6 +30,7 @@ extends Reference
 #     Looks.resolve reads them before resolve() may drop entities)
 #   angles: the rotation of projectiles (sync/facing.gd); encode() takes {entity index: radians},
 #     parse() returns {net id: radians}
+#   fx: code-made visual nodes (sync/fx_mirror.gd), entries as sync/fx_codec.gd describes them
 #
 # Wire layout:
 #   u32 battle_id, u32 t, u16 wave time left (1/100 s)
@@ -47,6 +48,7 @@ extends Reference
 #     the first): the host sends them in seq order, so mostly 1 byte.
 #   varint look count; per look: varint gap to the previous entity index + 1 (ascending), u8 bits
 #   varint angle count; per angle: varint gap like the looks', i16 angle
+#   the FX section (sync/fx_codec.gd)
 # Nothing may follow. Angles are i16 over [-PI, PI].
 #
 # Rarely changing data is sparse, and the client fills the gaps from earlier snapshots
@@ -57,6 +59,8 @@ enum PlayerField {
 	POSITION, HEALTH, MAX_HEALTH, INPUT_ACK, GOLD, LEVEL, XP, WEAPONS, WEAPON_SLOTS, SPEED,
 	HIT_PROTECTION, DEAD
 }
+
+const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
 
 const EVENT_DAMAGE := 0
 const EVENT_SOUND := 1
@@ -189,6 +193,7 @@ static func encode(view: Dictionary) -> PoolByteArray:
 		seq = number_seq(event, seq)
 	_put_looks(buf, view.get("looks", {}))
 	_put_angles(buf, view.get("angles", {}))
+	FxCodec.write(buf, view.get("fx", []))
 	return buf.data_array
 
 
@@ -485,6 +490,10 @@ static func parse(body) -> Dictionary:
 		seq = number_seq(event, seq)
 	if not _get_looks(buf, view) or not _get_angles(buf, view):
 		return {}
+	var fx = FxCodec.read(buf)
+	if fx == null:
+		return {}
+	view["fx"] = fx
 	return view if buf.get_available_bytes() == 0 else {}
 
 
