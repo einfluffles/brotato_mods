@@ -22,9 +22,18 @@ const PEER := 4747
 const TIMES := ["host_usec", "decode_usec", "parse_usec", "deserialize_usec", "client_usec"]
 
 
-# Per state {label, keys (parts sent), bytes, host_usec, decode_usec, parse_usec,
-# deserialize_usec, client_usec, serialize_usec, exact, parts, mismatch}: times are the median of
-# repeat replays, the rest from the first.
+# The parts the client asked for again (RunStore's parts_needed), for RunSender.need.
+class Loop:
+	extends Reference
+	var asked := []  # [keys, full ids]
+
+	func need(keys: Array, full_ids: Array) -> void:
+		asked.append([keys, full_ids])
+
+
+# Per state {label, keys (parts sent, a patch's with a "*"), asked, bytes, host_usec,
+# decode_usec, parse_usec, deserialize_usec, client_usec, serialize_usec, exact, parts,
+# mismatch}: times are the median of repeat replays, the rest from the first.
 static func measure(seq: Dictionary, repeat := 1) -> Array:
 	var runs := []
 	for i in int(max(1, repeat)):
@@ -40,11 +49,16 @@ static func measure(seq: Dictionary, repeat := 1) -> Array:
 	return rows
 
 
-# One replay of seq with a new host and client. check: also the oracle per state.
+# One replay of seq with a new host and client. check: also the oracle per state. A part the
+# client asks for again goes to RunSender.need and the state is sent once more, in the same row
+# (asked: the parts asked for).
 static func replay(seq: Dictionary, check: bool) -> Array:
+	RunPipeline.host_gear_ids().clear()  # a new host: its bases are taken again
 	var cache = RunCache.new("replay")
 	var sender = RunSender.new()
 	var store = RunStore.new()
+	var loop := Loop.new()
+	store.connect("parts_needed", loop, "need")
 	var rows := []
 	for step in seq.steps:
 		var started := OS.get_ticks_usec()
@@ -66,9 +80,26 @@ static func replay(seq: Dictionary, check: bool) -> Array:
 		started = OS.get_ticks_usec()
 		var state: Dictionary = store.state_for(ids) if complete else {}
 		var deserialize_usec := OS.get_ticks_usec() - started
+		var keys := _keys(run)
+		var asked := 0
+		if not loop.asked.empty():  # the resend after RUN_NEED
+			for request in loop.asked:
+				sender.need(PEER, request[0], request[1])
+				asked += request[0].size()
+			loop.asked.clear()
+			run = sender.run_for(PEER)
+			sender.commit(PEER)
+			var again := var2bytes(run)
+			bytes.append_array(again)
+			received = bytes2var(again)
+			complete = store.ingest(received)
+			ids = received.get("ids") if typeof(received) == TYPE_DICTIONARY else null
+			state = store.state_for(ids) if complete else {}
+			keys.append_array(_keys(run))
 		var row := {
 			"label": step.label,
-			"keys": run.get("parts", {}).keys(),
+			"keys": keys,
+			"asked": asked,
 			"bytes": bytes.size(),
 			"host_usec": host_usec,
 			"decode_usec": decode_usec,
@@ -86,9 +117,19 @@ static func replay(seq: Dictionary, check: bool) -> Array:
 	return rows
 
 
+# The keys of the parts a run delivers, a patch's with a "*".
+static func _keys(run: Dictionary) -> Array:
+	var keys := []
+	var parts: Dictionary = run.get("parts", {})
+	for key in parts:
+		keys.append(key + "*" if parts[key].has("base") else key)
+	return keys
+
+
 # The sequence in numbers: {states, first_bytes, later_bytes, largest_later, and per time of TIMES
-# the sum over the later states, exact (states exact), parts (states whose parts joined match)}.
-# Later: every state after the first, which is a full send (also a late join's and a resync's).
+# the sum over the later states, exact (states exact), parts (states whose parts joined match),
+# asked (parts the client asked for again)}. Later: every state after the first, which is a full
+# send (also a late join's and a resync's).
 static func summary(rows: Array) -> Dictionary:
 	var result := {
 		"states": rows.size(),
@@ -97,6 +138,7 @@ static func summary(rows: Array) -> Dictionary:
 		"largest_later": 0,
 		"exact": 0,
 		"parts": 0,
+		"asked": 0,
 	}
 	for key in TIMES:
 		result[key] = 0
@@ -104,6 +146,7 @@ static func summary(rows: Array) -> Dictionary:
 		var row: Dictionary = rows[i]
 		result.exact += 1 if row.get("exact", false) else 0
 		result.parts += 1 if row.get("parts", false) else 0
+		result.asked += row.get("asked", 0)
 		if i == 0:
 			continue
 		result.later_bytes += row.bytes

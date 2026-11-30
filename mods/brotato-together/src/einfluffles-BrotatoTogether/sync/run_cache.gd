@@ -1,11 +1,13 @@
 extends Reference
 # Host: a section's run state, serialized only when a cheap fingerprint of it changed, a check
 # was forced, or SAFETY_NET_MSEC passed (JSON.print of a late run costs tens of ms). Only a part
-# (RunPipeline.split) whose hash and text both changed is compressed and gets a new id.
+# (RunPipeline.split) whose hash changed is compacted (gear by id) and printed, and only one whose
+# text changed too is compressed and gets a new id.
 
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
+const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
@@ -19,8 +21,10 @@ const MISS_PATHS := 6  # paths the miss warning lists
 var label := ""  # the screen, for the miss warning and RunSender's counters
 var title := ""  # the screen as its provider names it (the log line when it closes)
 # key -> RunPipeline.entry ({hash, id, size, data, text}) of the run state as of the last change,
-# in RunPipeline.split's order
+# in RunPipeline.split's order, with ids (the item ids its compact form names, RunGearIds.ids_in).
+# RunSender adds parsed (its text as a client parses it) and patches (the patches made to it).
 var parts := {}
+var gear_ids = null  # the RunGearIds it compacts with (null: RunPipeline.host_gear_ids())
 var rev := 0  # bumped whenever an id of parts changes
 var serialized := 0
 var packs := 0  # parts compressed
@@ -80,22 +84,25 @@ func refresh(screen: Object, save_args := [], extra := []) -> bool:
 # pipeline's host stages: returns whether parts changed. unchanged: the fingerprint did not move
 # (a change is then a miss, logged). The run state replay (dev mod) calls it with captured states.
 func update(data: Dictionary, unchanged := false) -> bool:
+	if gear_ids == null:
+		gear_ids = RunPipeline.host_gear_ids()
 	var fresh := {}
 	var changed := false
 	var split := RunPipeline.split(data)
 	for key in split:
-		var part = RunPipeline.compact(key, split[key])
-		var part_hash := hash(part)
+		var part_hash := hash(split[key])
 		var old = parts.get(key)
 		if old != null and old.hash == part_hash:
 			fresh[key] = old
 			continue
+		var part = RunPipeline.compact(key, split[key], gear_ids)
 		var text := RunPipeline.encode(key, part)
 		if old != null and text == old.text:
 			old.hash = part_hash  # a value's type or last bits moved, not its text: same id
 			fresh[key] = old
 			continue
 		fresh[key] = RunPipeline.entry(part, part_hash, text)
+		fresh[key]["ids"] = RunGearIds.ids_in(key, part)
 		packs += 1
 		changed = changed or old == null or old.id != fresh[key].id
 	changed = changed or fresh.size() != parts.size()
@@ -107,7 +114,7 @@ func update(data: Dictionary, unchanged := false) -> bool:
 		missed += 1
 		last_miss = (
 			"%s run state changed without a change of its fingerprint: %s; sent"
-			% [label, miss_text(miss_paths(before, fresh))]
+			% [label, miss_text(miss_paths(before, fresh, gear_ids))]
 		)
 		ModLoaderLog.warning(last_miss, LOG_NAME)
 	rev += 1
@@ -129,20 +136,33 @@ static func same_values(a: Array, b: Array) -> bool:
 	return true
 
 
-# The paths that moved between two sets of parts ({key: RunPipeline.entry}), for the miss warning.
-static func miss_paths(before: Dictionary, after: Dictionary) -> Array:
+# The paths that moved between two sets of parts ({key: RunPipeline.entry}), for the miss warning:
+# entries by id expanded (gear_ids: the RunGearIds that compacted them, null: the host's).
+static func miss_paths(before: Dictionary, after: Dictionary, gear_ids = null) -> Array:
+	if gear_ids == null:
+		gear_ids = RunPipeline.host_gear_ids()
 	var old := {}
 	var new := {}
 	for key in after:
 		var was = before.get(key)
 		if was == null or was.id != after[key].id:
-			new[key] = JSON.parse(after[key].text).result
+			new[key] = _readable(key, after[key], gear_ids)
 			if was != null:
-				old[key] = JSON.parse(was.text).result
+				old[key] = _readable(key, was, gear_ids)
 	for key in before:
 		if not after.has(key):
-			old[key] = JSON.parse(before[key].text).result
+			old[key] = _readable(key, before[key], gear_ids)
 	return RunParts.changed_paths(old, new, MISS_DEPTH)
+
+
+# A part's text parsed, its entries by id expanded with the host's own bases.
+static func _readable(key: String, entry: Dictionary, gear_ids):
+	var parsed = JSON.parse(entry.text).result
+	if entry.get("ids", []).empty():
+		return parsed
+	gear_ids.accept(gear_ids.checks(entry.ids))
+	var expanded: Dictionary = gear_ids.expand_part(key, parsed)
+	return expanded.value if expanded.value != null else parsed
 
 
 # "a, b, c, d, e, f, +3 more" (MISS_PATHS paths at most); "no value" when the texts differ but
@@ -164,12 +184,18 @@ func text_size() -> int:
 	return size
 
 
-# Every part in the wire format (RunParts header): what a client with nothing needs.
+# Every part in the wire format (RunParts header) with the base checks of the ids it names: what
+# a client with nothing needs.
 func all() -> Dictionary:
 	var run := {"ids": {}, "parts": {}}
+	var named := {}
 	for key in parts:
 		run.ids[key] = parts[key].id
 		run.parts[key] = {"size": parts[key].size, "data": parts[key].data}
+		for my_id in parts[key].get("ids", []):
+			named[my_id] = true
+	if not named.empty():
+		run["bases"] = gear_ids.checks(named.keys())
 	return run
 
 

@@ -60,9 +60,12 @@ enum Msg {
 	# host -> client: [section (a StateStream constant), revision, body or null (the section has
 	# no state now)]; the body is built by the section's provider (state_body)
 	STATE,
+	# client -> host: keys (run parts it dropped: a patch it could not apply, a part it could not
+	# expand; the host sends them whole), full (item ids to send it in full, sync/run_sender.gd)
+	RUN_NEED,
 }
 
-const VERSION := 36
+const VERSION := 37
 # How long a client predicts without snapshots and the host keeps a remote player's last INPUT.
 # One value for both: a gap the client rides out must not release its buttons on the host.
 const STALL_LIMIT_MSEC := 600

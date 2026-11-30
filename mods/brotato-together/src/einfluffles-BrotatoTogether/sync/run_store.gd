@@ -1,12 +1,31 @@
 extends Reference
 # Client: the run parts (sync/run_parts.gd) the host delivered, by key and id, and the run state
 # they make. One for BATTLE_START, the shop and the level-up panels (mod_main.gd). Parts are read
-# through sync/run_pipeline.gd (decode, expand).
+# through sync/run_pipeline.gd (decode, expand with this side's RunGearIds).
+#
+# A part comes whole ({size, data}) or as a patch against a version stored here ({size, data,
+# base, check}, sync/run_sender.gd). A patch is applied as its body arrives (ingest), to the
+# parse of its base, and the result must hash as the host's parse of the new part (check). Every
+# way it can fail (base not stored, patch unreadable or malformed, check failed), and a part whose
+# entries cannot be expanded (an item id this game has another base for), drops the part and asks
+# the host for it again (Msg.RUN_NEED), once until a whole part of that key arrives. hash() does
+# not tell every value from every other (null from false, for one: docs/implementation.md,
+# "Patches"): a wrong patch with such a difference passes the check and stays until the part
+# changes again.
+#
+# Hot values: a player part ("p<N>") made by patches that touched only HOT's keys since the
+# version state_for last built that player from sets those values on its PlayerRunData, as
+# PlayerRunData.deserialize reads them, instead of deserializing the player again.
+
+signal parts_needed(keys, full_ids)  # asked for again (also sent to the host when a client)
 
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
 const EffectArgs := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd")
+const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
+const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
+const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
@@ -14,19 +33,45 @@ const RunPipeline := preload(
 const LOG_NAME := "einfluffles-BrotatoTogether:RunParts"
 const MAX_UNCOMPRESSED_SIZE := 8 * 1024 * 1024  # RunStateCodec's
 const KEEP := 2  # versions per key: a body still pending in one section while another moved on
+# A player's fields PlayerRunData.deserialize reads plainly (_set_hot does as it does).
+const HOT := [
+	"gold",
+	"current_xp",
+	"current_level",
+	"current_health",
+	"max_health_end_of_wave",
+	"meca_parts",
+	"chal_recycling_current",
+	"consumables_picked_up_this_run",
+	"curse_locked_shop_items_pity",
+	"remaining_ban_token",
+]
+# Fields of HOT deserialize reads without a check for the key ("remaining_ban_token" only with
+# "uses_ban"): without one, the player is deserialized instead.
+const HOT_NEEDED := [
+	"gold", "current_xp", "current_level", "chal_recycling_current", "consumables_picked_up_this_run"
+]
+const HOT_CHAIN := 8  # older versions a hot version remembers
+const NEED_WAIT_MSEC := 3000  # a part asked for again and not here by then: a full resync
 
 var misses := 0  # bodies that named a part neither stored nor delivered
 var parsed := 0  # parts decompressed and parsed
 var unreadable := 0  # parts whose JSON did not parse (each logged once, never parsed again)
 var items_made := 0  # gear items deserialized (not kept from the last state)
-var session: Object = null  # ask_resync on a missing part (session/session.gd)
-# key -> [{id, size, data, raw (parsed, or null), bad (its JSON did not parse)}], newest first
+var patched := 0  # patches applied
+var refused := 0  # patches refused and parts not expandable (each asked for again)
+var hot_set := 0  # players whose hot values were set without a deserialize
+var session: Object = null  # ask_resync on a missing part, RUN_NEED (session/session.gd)
+var gear_ids = RunGearIds.new()  # this side's: expands the entries by id
+# key -> [{id, size, data, raw (parsed, or null), value (expanded, or null), bad (unreadable),
+# hot (older ids it differs from in HOT values only)}], newest first
 var _parts := {}
 var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
 var _players := []  # its PlayerRunData objects
-var _changed := []  # the players it rebuilt
+var _changed := []  # the players it rebuilt or set hot values on
 var _gear := {}  # player -> true when its g part changed (or it is new)
+var _needed := {}  # key -> msec it was asked for again (until a whole part of it comes)
 
 
 func setup(netplay_session: Node) -> void:
@@ -35,10 +80,13 @@ func setup(netplay_session: Node) -> void:
 
 
 # ingest for a body as it arrives: a missing part is logged and the host asked for a full
-# resync. what: the section, for the log.
+# resync, unless it is a part asked for again less than NEED_WAIT_MSEC ago. what: the section.
 func take(run, what: String) -> bool:
-	if ingest(run):
-		return true
+	var started := OS.get_ticks_usec()
+	var complete := ingest(run)
+	ClientReport.mark(ClientReport.Mark.PARSE, OS.get_ticks_usec() - started)
+	if complete or _waiting(run):
+		return complete
 	ModLoaderLog.warning(
 		"The %s state names a run part this client does not have; asking for a resync" % what,
 		LOG_NAME
@@ -55,11 +103,15 @@ func clear() -> void:
 	_players = []
 	_changed = []
 	_gear = {}
+	_needed.clear()
+	gear_ids.clear()
 
 
-# Stores the delivered parts; false when an id is neither stored nor delivered (or the run
-# is malformed). A run without ids ({}: unchanged) gets the last ingested ones, in place.
-func ingest(run) -> bool:
+# Stores the delivered parts and applies the patches; false when an id is neither stored nor
+# delivered, a patch failed (asked for again), or the run is malformed. A run without ids ({}:
+# unchanged) gets the last ingested ones, in place. latest: the newest body (a run ingested again
+# later must not move the ids a run without ids gets).
+func ingest(run, latest := true) -> bool:
 	if typeof(run) != TYPE_DICTIONARY:
 		return false
 	if not run.has("ids") and not run.has("parts"):
@@ -70,16 +122,31 @@ func ingest(run) -> bool:
 	if typeof(ids) != TYPE_DICTIONARY or typeof(parts) != TYPE_DICTIONARY or ids.empty():
 		misses += 1
 		return false
-	_last_ids = ids.duplicate()
-	var complete := true
 	for key in ids:
 		if typeof(key) != TYPE_STRING or not _is_id(ids[key]):
 			return false
+	var bases = run.get("bases")
+	if typeof(bases) == TYPE_DICTIONARY and bases.size() <= RunPipeline.MAX_ANNOUNCE:
+		gear_ids.accept(bases)  # one that differs: its parts are asked for again on expanding
+	if latest:
+		_last_ids = ids.duplicate()
+	var complete := true
+	var asked := []
+	for key in ids:
 		var part = parts.get(key)
-		if _is_part(part):
-			_store(key, ids[key], part)
-		elif _find(key, ids[key]).empty():
+		if _is_part(part) and part.has("base"):
+			if _find(key, ids[key]).empty() and not _needed.has(key):
+				var why := _apply_patch(key, ids[key], part)
+				if why != "":
+					_refuse(key, why)
+					asked.append(key)
+		elif _is_part(part):
+			_store(key, _version(ids[key], part))
+			_needed.erase(key)
+		if _find(key, ids[key]).empty():
 			complete = false
+	if not asked.empty():
+		_ask(asked, [])
 	if not complete:
 		misses += 1
 	return complete
@@ -91,7 +158,7 @@ func ids_for(run):
 	if typeof(run) != TYPE_DICTIONARY:
 		return null
 	if not has_all(run.get("ids")):
-		ingest(run)
+		ingest(run, false)
 	return run.get("ids")
 
 
@@ -104,9 +171,9 @@ func has_all(ids) -> bool:
 	return true
 
 
-# Whether a part of ids is stored but unreadable (its JSON does not parse). Unlike a missing
-# part, a resync would not help: the host sends the same text again. A reader keeps the run
-# state it has, as if the run had not changed.
+# Whether a part of ids is stored but unreadable (its JSON does not parse, or its entries are
+# malformed). Unlike a missing part, a resync would not help: the host sends the same text again.
+# A reader keeps the run state it has, as if the run had not changed.
 func has_unreadable(ids) -> bool:
 	if typeof(ids) != TYPE_DICTIONARY:
 		return false
@@ -117,8 +184,8 @@ func has_unreadable(ids) -> bool:
 	return false
 
 
-# key -> the parsed part (null when missing or unreadable). Parts stay as parsed here: never
-# hand them to the game's code, which writes into what it reads.
+# key -> the part as split() made it (null when missing or unreadable). Parts stay as read here:
+# never hand them to the game's code, which writes into what it reads.
 func raws(ids: Dictionary) -> Dictionary:
 	var result := {}
 	for key in ids:
@@ -138,6 +205,7 @@ func state_for(ids) -> Dictionary:
 		return {}
 	var changed := []
 	var gear := {}
+	var hot := {}  # player -> its "p" part, for _set_hot
 	var kept := []  # per changed player: _kept_items, or null
 	var input: Dictionary = common.duplicate(true)  # the game writes into its input
 	var own := {}
@@ -155,6 +223,9 @@ func state_for(ids) -> Dictionary:
 		if same_gear and RunParts.same_id(ids.get(p_key), _ids.get(p_key)):
 			continue
 		var rest = _raw(p_key, ids.get(p_key))
+		if same_gear and _hot_since(p_key, ids.get(p_key), _ids.get(p_key), rest):
+			hot[p] = rest
+			continue
 		var player_gear = _raw(g_key, ids.get(g_key))
 		if rest == null or player_gear == null:
 			return {}
@@ -183,10 +254,14 @@ func state_for(ids) -> Dictionary:
 	for p in int(count):
 		var index := changed.find(p)
 		players.append(fresh[index] if index >= 0 else _players[p])
+		if hot.has(p):
+			_set_hot(_players[p], hot[p])
+			hot_set += 1
 	state["players_data"] = players
 	_ids = ids.duplicate()
 	_players = players
-	_changed = changed
+	_changed = changed + hot.keys()
+	_changed.sort()
 	_gear = gear
 	return state
 
@@ -195,12 +270,47 @@ func state_for(ids) -> Dictionary:
 func timed_state(ids) -> Dictionary:
 	var started := OS.get_ticks_usec()
 	if typeof(ids) == TYPE_DICTIONARY:
-		raws(ids)  # decompresses and parses the parts not parsed yet
+		raws(ids)  # decompresses, parses and expands the parts not read yet
 	ClientReport.mark(ClientReport.Mark.PARSE, OS.get_ticks_usec() - started)
 	started = OS.get_ticks_usec()
 	var state := state_for(ids)
 	ClientReport.mark(ClientReport.Mark.DESERIALIZE, OS.get_ticks_usec() - started)
 	return state
+
+
+# Whether the player part of id differs from the one of old (the version the player was last
+# built from) in HOT values only, and rest (its part) has what _set_hot reads.
+func _hot_since(key: String, id, old, rest) -> bool:
+	if typeof(rest) != TYPE_DICTIONARY or not _is_id(old):
+		return false
+	var found := _find(key, id)
+	if found.empty() or not (old in found.hot):
+		return false
+	for field in HOT_NEEDED:
+		if not rest.has(field):
+			return false
+	return not rest.has("uses_ban") or rest.has("remaining_ban_token")
+
+
+# HOT's values of data (a player's part) on player, as PlayerRunData.deserialize sets them on a
+# new one (reference/singletons/player_run_data.gd).
+static func _set_hot(player: Object, data: Dictionary) -> void:
+	player.current_health = (
+		int(data.current_health) if data.has("current_health") else PlayerRunData.DEFAULT_MAX_HP
+	)
+	player.current_level = int(data.current_level)
+	player.current_xp = data.current_xp
+	player.gold = int(data.gold)
+	player.meca_parts = int(data.meca_parts) if data.has("meca_parts") else 0
+	player.chal_recycling_current = data.chal_recycling_current
+	player.consumables_picked_up_this_run = data.consumables_picked_up_this_run
+	player.curse_locked_shop_items_pity = (
+		data.curse_locked_shop_items_pity if "curse_locked_shop_items_pity" in data else 0
+	)
+	player.max_health_end_of_wave = (
+		int(data.max_health_end_of_wave) if "max_health_end_of_wave" in data else 0
+	)
+	player.remaining_ban_token = data.remaining_ban_token if data.has("uses_ban") else 0
 
 
 # The item objects of p's last PlayerRunData its new items can keep: only the others are
@@ -275,10 +385,115 @@ func gear_changed(p: int) -> bool:
 	return _gear.get(p, false)
 
 
+# The patched version of key stored under id, or why it cannot be.
+func _apply_patch(key: String, id: Array, part: Dictionary) -> String:
+	if not _is_id(part.get("base")) or typeof(part.get("check")) != TYPE_INT:
+		return "the patch has no base or check"
+	var base := _find(key, part.base)
+	if base.empty():
+		return "its base %s is not stored here" % [part.base]
+	var old = _read(key, base)
+	if old == null:
+		return "its base %s is not readable" % [part.base]
+	var patch := RunPipeline.decode(part.size, part.data)
+	if patch[1] != "":
+		return "the patch is not readable: %s" % patch[1]
+	var applied := RunDiff.try_apply(old, patch[0], RunDiff.AS_JSON)
+	if applied[1] != "":
+		return "the patch does not fit its base: %s" % applied[1]
+	if hash(applied[0]) != part.check:
+		return "the patched part does not hash as the host's"
+	var hot := []
+	var keys = RunDiff.top_keys(patch[0])
+	if key.begins_with("p") and typeof(keys) == TYPE_ARRAY and _all_hot(keys):
+		hot = [base.id] + base.hot
+		hot.resize(int(min(hot.size(), HOT_CHAIN)))
+	var version := _version(id, {"size": 0, "data": PoolByteArray()})
+	version.raw = applied[0]
+	version.hot = hot
+	if base.value != null:  # else _raw expands it whole when it is read
+		var made := RunPipeline.expand_patched(key, base.value, applied[0], patch[0], gear_ids)
+		version.value = made.value
+	_store(key, version)
+	patched += 1
+	return ""
+
+
+static func _all_hot(keys: Array) -> bool:
+	for field in keys:
+		if not field in HOT:
+			return false
+	return true
+
+
+# A part dropped: logged, asked for again with the next _ask.
+func _refuse(key: String, why: String) -> void:
+	refused += 1
+	_needed[key] = OS.get_ticks_msec()
+	ModLoaderLog.warning(
+		"Run part %s cannot be used: %s; asking the host for it whole" % [key, why], LOG_NAME
+	)
+
+
+# Asks the host for keys whole and for full_ids in full.
+func _ask(keys: Array, full_ids: Array) -> void:
+	emit_signal("parts_needed", keys, full_ids)
+	if session != null and session.is_client():
+		session.send_reliable(
+			session.transport.host_id, Protocol.Msg.RUN_NEED, {"keys": keys, "full": full_ids}
+		)
+
+
+# Whether every part run names and this store lacks was asked for again less than
+# NEED_WAIT_MSEC ago (its whole part is on its way).
+func _waiting(run) -> bool:
+	if typeof(run) != TYPE_DICTIONARY or typeof(run.get("ids")) != TYPE_DICTIONARY:
+		return false
+	var now := OS.get_ticks_msec()
+	var waiting := false
+	for key in run.ids:
+		if not _find(key, run.ids[key]).empty():
+			continue
+		if not _needed.has(key) or now - _needed[key] > NEED_WAIT_MSEC:
+			return false
+		waiting = true
+	return waiting
+
+
+# The part of key and id as split() made it: parsed, then its entries expanded (null when missing
+# or unreadable). One whose entries this game cannot expand is dropped and asked for again.
 func _raw(key, id):
 	var found := _find(key, id)
 	if found.empty():
 		return null
+	if found.value != null or found.bad:
+		return found.value
+	var raw = _read(key, found)
+	if raw == null:
+		return null
+	var expanded := RunPipeline.expand(key, raw, gear_ids)
+	if not expanded.need.empty():
+		_parts[key].erase(found)
+		_refuse(key, "%d item ids differ from this game's (%s)" % [expanded.need.size(), key])
+		_ask([key], expanded.need)
+		return null
+	if expanded.error != "":
+		found.bad = true
+		unreadable += 1
+		ModLoaderLog.warning(
+			(
+				"Run part %s %s is not readable: %s; the run state stays as it was"
+				% [key, id, expanded.error]
+			),
+			LOG_NAME
+		)
+		return null
+	found.value = expanded.value
+	return found.value
+
+
+# A version's parse as it came (null when unreadable: logged once, never parsed again).
+func _read(key, found: Dictionary):
 	if found.raw == null and not found.bad:
 		var decoded := RunPipeline.decode(found.size, found.data)
 		if decoded[1] != "":
@@ -287,12 +502,12 @@ func _raw(key, id):
 			ModLoaderLog.warning(
 				(
 					"Run part %s %s is not readable: %s; the run state stays as it was"
-					% [key, id, decoded[1]]
+					% [key, found.id, decoded[1]]
 				),
 				LOG_NAME
 			)
 			return null
-		found.raw = RunPipeline.expand(key, decoded[0])
+		found.raw = decoded[0]
 		parsed += 1
 	return found.raw
 
@@ -306,14 +521,24 @@ func _find(key, id) -> Dictionary:
 	return {}
 
 
-# Newest first; one already stored moves to the front with what it parsed.
-func _store(key: String, id: Array, part: Dictionary) -> void:
+static func _version(id: Array, part: Dictionary) -> Dictionary:
+	return {
+		"id": id.duplicate(),
+		"size": part.size,
+		"data": part.data,
+		"raw": null,
+		"value": null,
+		"bad": false,
+		"hot": [],
+	}
+
+
+# Newest first; one already stored moves to the front with what it read.
+func _store(key: String, version: Dictionary) -> void:
 	var versions: Array = _parts.get(key, [])
-	var stored := _find(key, id)
+	var stored := _find(key, version.id)
 	if stored.empty():
-		stored = {
-			"id": id.duplicate(), "size": part.size, "data": part.data, "raw": null, "bad": false
-		}
+		stored = version
 	else:
 		versions.erase(stored)
 	versions.push_front(stored)

@@ -119,6 +119,13 @@ func mark_dirty(section: int, steam_id := 0) -> void:
 			dirty[peer] = true
 
 
+# The section's state again to that peer with its next check, if it is active (a run part the
+# peer asked for again, RunSender.need).
+func resend(section: int, steam_id: int) -> void:
+	if _providers.has(section) and _providers[section].key != "":
+		_providers[section].dirty[steam_id] = true
+
+
 # [section, revision, body] for the section's state right now (null body: inactive), with the
 # revision of the last check. Builds the body, sends nothing.
 func message_for(section: int, steam_id: int) -> Array:

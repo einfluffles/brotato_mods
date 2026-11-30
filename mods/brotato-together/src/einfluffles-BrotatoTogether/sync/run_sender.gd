@@ -1,21 +1,65 @@
 extends Reference
-# Host: per peer, the ids of the run parts (sync/run_parts.gd) it was last sent, so that a body
-# carries only the parts that peer lacks. One for BATTLE_START, the shop and the level-up panels
-# (mod_main.gd): a part a peer has from one of them is not sent again by another.
+# Host: per peer, the run parts (sync/run_parts.gd) it was last sent, so that a body carries only
+# what that peer lacks. One for BATTLE_START, the shop and the level-up panels (mod_main.gd): a
+# part a peer has from one of them is not sent again by another.
+#
+# A part the peer has another version of goes as a patch (RunDiff, AS_JSON) from the version it
+# has to the new one, both as the client parses their texts, when the patch's text is under half
+# the part's; else whole. A patch names the id of its base and carries hash() of the host's parse
+# of the new text, which the client checks after applying it. Gear and shop entries travel by id
+# (RunCache compacts them): the base check of an id goes to a peer once, with the first part that
+# names it, at most RunPipeline.MAX_ANNOUNCE per run (the rest go to that peer in full), and an id
+# the peer asked for in full (its game has another base) is sent to it in full from then on.
+#
+# What a peer has is what it was sent: run_for builds a body's run, commit records it right after
+# the body went out (StateStream's state_sent). A body built and not sent (held by Steam's queue,
+# message_for) is never recorded, so the next one is made against what the peer has. A peer that
+# could not apply a patch, or expand a part, asks for it again (Msg.RUN_NEED): its record of that
+# part is forgotten, so the next body sends it whole, and the shop or panels resend their state.
 
+const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
+const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
+const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
+const RunStateCodec := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
+)
+const StateStream := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
+)
 const LOG_NAME := "einfluffles-BrotatoTogether:RunParts"
+const MAX_NEED_KEYS := 64  # keys in one RUN_NEED
 
-# screen label -> {states, run_states, run_bytes, view_bytes, largest, parts {key: count}}
+# screen label -> {states, run_states, run_bytes, view_bytes, largest, patches, parts {key: count}}
 var stats := {}
+var needs := 0  # parts peers asked for again
+var gear_ids = null  # the host's RunGearIds (RunPipeline.host_gear_ids())
+var _session: Object = null
+var _stream: Object = null  # StateStream: resends the shop or panels to a peer that asked
 var _cache = null  # the RunCache whose parts run_for offers
-var _sent := {}  # steam_id -> {key: id} as last committed
-var _offers := {}  # steam_id -> [label, ids, keys delivered, run bytes] of the last run_for
+# steam_id -> {key: form it has}. A form is a RunCache entry, or the peer's variant of one
+# (_form), with parsed (its text parsed, once a patch needs it) and patches (made to it).
+var _sent := {}
+var _announced := {}  # steam_id -> {my_id: true}: base checks it was sent
+var _full := {}  # steam_id -> {my_id: true}: ids it gets in full
+var _variants := {}  # steam_id -> {key: [entry, size of its full ids, form]}
+var _offers := {}  # steam_id -> {label, ids, has {key: form}, keys, patches, bases, bytes}
 var _forgotten := {}  # steam_id -> idle frame of its last forget
+var _serial := 0  # the next form's serial (_patch)
 
 
-func setup(session: Node) -> void:
-	session.connect("peer_removed", self, "forget")
+func _init() -> void:
+	gear_ids = RunPipeline.host_gear_ids()
+
+
+func setup(session: Node, stream: Node = null) -> void:
+	_session = session
+	_stream = stream
+	session.connect("peer_removed", self, "_on_peer_removed")
+	session.connect("message", self, "_on_message")
 	session.transport.connect("lobby_left", self, "reset")
 
 
@@ -27,19 +71,42 @@ func offer(cache) -> void:
 func run_for(steam_id: int) -> Dictionary:
 	var ids := {}
 	var parts := {}
+	var has := {}
+	var bases := {}
+	var patches := 0
 	var had: Dictionary = _sent.get(steam_id, {})
 	var label := ""
 	if _cache != null:
 		label = _cache.label
 		for key in _cache.parts:
-			var part: Dictionary = _cache.parts[key]
-			ids[key] = part.id
-			if not RunParts.same_id(had.get(key), part.id):
-				parts[key] = {"size": part.size, "data": part.data}
+			var entry: Dictionary = _cache.parts[key]
+			ids[key] = entry.id
+			var old = had.get(key)
+			if old != null and RunParts.same_id(old.id, entry.id):
+				continue
+			_announce(steam_id, entry, bases)
+			var form := _form(steam_id, key, entry)
+			has[key] = form
+			var part = _patch(old, form) if old != null else null
+			if part != null:
+				patches += 1
+			else:
+				part = {"size": form.size, "data": form.data}
+			parts[key] = part
 	var run := {"ids": ids, "parts": parts}
+	if not bases.empty():
+		run["bases"] = bases
 	if parts.empty() and not ids.empty() and had.size() == ids.size():
 		run = {}  # what the peer was last sent: the client takes its last ids
-	_offers[steam_id] = [label, ids, parts.keys(), var2bytes(run).size()]
+	_offers[steam_id] = {
+		"label": label,
+		"ids": ids,
+		"has": has,
+		"keys": parts.keys(),
+		"patches": patches,
+		"bases": bases.keys(),
+		"bytes": var2bytes(run).size(),
+	}
 	return run
 
 
@@ -49,12 +116,23 @@ func commit(steam_id: int, view_bytes := 0) -> void:
 	if offer == null:
 		return
 	_offers.erase(steam_id)
-	_sent[steam_id] = offer[1].duplicate()
+	var had: Dictionary = _sent.get(steam_id, {})
+	var now := {}
+	for key in offer.ids:
+		var form = offer.has.get(key, had.get(key))
+		if form != null:  # null: asked for again since run_for, so not recorded
+			now[key] = form
+	_sent[steam_id] = now
+	var announced: Dictionary = _announced.get(steam_id, {})
+	for my_id in offer.bases:
+		announced[my_id] = true
+	_announced[steam_id] = announced
 	_count(offer, view_bytes)
 
 
 # Idempotent per idle frame: every provider calls it from its own peer_ready handler, and the
-# second call of one emission must not drop a commit made in between.
+# second call of one emission must not drop a commit made in between. The ids the peer gets in
+# full stay (its game data did not change).
 func forget(steam_id: int) -> void:
 	var frame := Engine.get_idle_frames()
 	if _forgotten.get(steam_id, -1) == frame:
@@ -62,13 +140,46 @@ func forget(steam_id: int) -> void:
 	_forgotten[steam_id] = frame
 	_sent.erase(steam_id)
 	_offers.erase(steam_id)
+	_announced.erase(steam_id)
+	_variants.erase(steam_id)
+
+
+# The peer could not use these parts (keys) and needs these ids in full (full_ids): the next body
+# sends the parts whole, and the shop and the level-up panels resend their state to it.
+func need(steam_id: int, keys: Array, full_ids: Array) -> void:
+	var full: Dictionary = _full.get(steam_id, {})
+	for my_id in full_ids:
+		if typeof(my_id) == TYPE_STRING and full.size() < RunGearIds.MAX_CACHE:
+			full[my_id] = true
+	_full[steam_id] = full
+	var had: Dictionary = _sent.get(steam_id, {})
+	var named := []
+	for key in keys:
+		if typeof(key) == TYPE_STRING and had.erase(key):
+			named.append(key)
+	needs += named.size()
+	ModLoaderLog.warning(
+		(
+			"Peer %s asked for run parts %s again (%d item ids in full); sending them whole"
+			% [steam_id, named, full_ids.size()]
+		),
+		LOG_NAME
+	)
+	if _stream != null:
+		for section in StateStream.BUILDERS:
+			_stream.resend(section, steam_id)
 
 
 func reset() -> void:
 	_sent.clear()
 	_offers.clear()
 	_forgotten.clear()
+	_announced.clear()
+	_full.clear()
+	_variants.clear()
 	stats.clear()
+	needs = 0
+	gear_ids.clear()
 
 
 # The provider's screen is gone: the cache is cleared, with one log line for what it sent.
@@ -81,8 +192,13 @@ func close(cache) -> void:
 		ModLoaderLog.info("%s: %s" % [cache.title, line], LOG_NAME)
 
 
+# {key: id} the peer was last sent.
 func sent_to(steam_id: int) -> Dictionary:
-	return _sent.get(steam_id, {})
+	var ids := {}
+	var had: Dictionary = _sent.get(steam_id, {})
+	for key in had:
+		ids[key] = had[key].id
+	return ids
 
 
 # One line for the screen's sends so far ("" when none); its counters start over.
@@ -95,12 +211,13 @@ func summary(label: String) -> String:
 	for key in screen.parts:
 		parts.append("%s %d" % [key, screen.parts[key]])
 	return (
-		"%d states, %d with run parts (%s: %s), %d view only (%s), largest %s"
+		"%d states, %d with run parts (%s: %s; %d patches), %d view only (%s), largest %s"
 		% [
 			screen.states,
 			screen.run_states,
 			_size(screen.run_bytes),
 			", ".join(parts),
+			screen.patches,
 			screen.states - screen.run_states,
 			_size(screen.view_bytes),
 			_size(screen.largest),
@@ -108,22 +225,124 @@ func summary(label: String) -> String:
 	)
 
 
-func _count(offer: Array, view_bytes: int) -> void:
-	if not stats.has(offer[0]):
-		stats[offer[0]] = {
+# The ids entry names that the peer has no base check for, into bases (the run's announcement).
+# Past MAX_ANNOUNCE in one run they go to the peer in full instead.
+func _announce(steam_id: int, entry: Dictionary, bases: Dictionary) -> void:
+	var named: Array = entry.get("ids", [])
+	if named.empty():
+		return
+	var announced: Dictionary = _announced.get(steam_id, {})
+	var full: Dictionary = _full.get(steam_id, {})
+	for my_id in named:
+		if announced.has(my_id) or full.has(my_id) or bases.has(my_id):
+			continue
+		if bases.size() < RunPipeline.MAX_ANNOUNCE:
+			bases[my_id] = gear_ids.base_check(my_id)
+		else:
+			full[my_id] = true
+	_full[steam_id] = full
+
+
+# The entry as this peer gets it: the entry itself, or (an id of it to go in full) its variant,
+# made from the entry's text: expanded with the host's own bases, compacted again with the
+# peer's full ids. The variant keeps the entry's id: the peer stores it under that id.
+func _form(steam_id: int, key: String, entry: Dictionary) -> Dictionary:
+	var full: Dictionary = _full.get(steam_id, {})
+	var named := false
+	if not full.empty():
+		for my_id in entry.get("ids", []):
+			named = named or full.has(my_id)
+	if not named:
+		return entry
+	var mine: Dictionary = _variants.get(steam_id, {})
+	var kept = mine.get(key)
+	if kept != null and kept[0] == entry and kept[1] == full.size():
+		return kept[2]
+	gear_ids.accept(gear_ids.checks(entry.ids))  # the host expands with its own bases
+	var expanded: Dictionary = gear_ids.expand_part(key, _parsed(entry))
+	var form: Dictionary = entry
+	if expanded.value != null:
+		var part = RunPipeline.compact(key, expanded.value, gear_ids, full)
+		form = RunPipeline.entry(part, entry.hash, RunPipeline.encode(key, part))
+		form.id = entry.id
+		form["ids"] = RunGearIds.ids_in(key, part)
+	mine[key] = [entry, full.size(), form]
+	_variants[steam_id] = mine
+	return form
+
+
+# The patch from old (what the peer has) to form as it travels ({size, data, base, check}), or
+# null when its text is not under half of form's. Made once per pair of forms; form keeps it under
+# old's serial, not old itself, so that no form keeps the versions before it alive.
+func _patch(old: Dictionary, form: Dictionary):
+	if not form.has("patches"):
+		form["patches"] = {}
+	if not old.has("serial"):
+		old["serial"] = _serial
+		_serial += 1
+	if form.patches.has(old.serial):
+		return form.patches[old.serial]
+	var result = null
+	var before = _parsed(old)
+	var after = _parsed(form)
+	if before != null and after != null:
+		var text := JSON.print(RunDiff.diff(before, after, RunDiff.AS_JSON))
+		if text.length() * 2 < form.text.length():
+			var packed := RunStateCodec.pack(text)
+			result = {
+				"size": packed.size,
+				"data": packed.data,
+				"base": old.id.duplicate(),
+				"check": hash(after),
+			}
+	form.patches[old.serial] = result
+	return result
+
+
+# A form's text as a client parses it (null when it does not parse).
+static func _parsed(form: Dictionary):
+	if not form.has("parsed"):
+		var result := JSON.parse(form.text)
+		form["parsed"] = result.result if result.error == OK else null
+	return form.parsed
+
+
+func _on_message(steam_id: int, msg_type: int, body) -> void:
+	if msg_type != Protocol.Msg.RUN_NEED or _session == null or not _session.is_host():
+		return
+	if typeof(body) != TYPE_DICTIONARY:
+		return
+	var keys = body.get("keys")
+	var full = body.get("full")
+	if typeof(keys) != TYPE_ARRAY or typeof(full) != TYPE_ARRAY:
+		return
+	if keys.size() > MAX_NEED_KEYS or full.size() > RunGearIds.MAX_CACHE:
+		return
+	need(steam_id, keys, full)
+
+
+func _on_peer_removed(steam_id: int) -> void:
+	forget(steam_id)
+	_full.erase(steam_id)
+
+
+func _count(offer: Dictionary, view_bytes: int) -> void:
+	if not stats.has(offer.label):
+		stats[offer.label] = {
 			"states": 0, "run_states": 0, "run_bytes": 0, "view_bytes": 0, "largest": 0,
-			"parts": {},
+			"patches": 0, "parts": {},
 		}
-	var screen: Dictionary = stats[offer[0]]
-	var bytes: int = offer[3] + view_bytes
+	var screen: Dictionary = stats[offer.label]
+	var bytes: int = offer.bytes + view_bytes
 	screen.states += 1
 	screen.largest = int(max(screen.largest, bytes))
-	if offer[2].empty():
+	if offer.keys.empty():
 		screen.view_bytes += bytes
 		return
 	screen.run_states += 1
 	screen.run_bytes += bytes
-	for key in offer[2]:
+	screen.patches += offer.patches
+	for key in offer.keys:
 		screen.parts[key] = screen.parts.get(key, 0) + 1
 
 

@@ -13,8 +13,9 @@ static func markdown(results: Array, notes: Array, label: String, repeat: int) -
 			"brotato:together's production run state code (RunCache, RunSender, RunStore) on "
 			+ "captured run states, one host and one client. Times: median of %d replays. " % repeat
 			+ "Bytes: var2bytes of the run as sent to one client. Later: every state after the "
-			+ "first (the first is a full send). Exact: the client's run state is the host's "
-			+ "under RunOracle; parts: the parts the client holds, joined, are the host's state."
+			+ "first (the first is a full send). Parts sent: a patch's key with a *. Exact: the "
+			+ "client's run state is the host's under RunOracle; parts: the parts the client "
+			+ "holds, joined, are the host's state."
 		),
 		"",
 	]
@@ -113,7 +114,7 @@ static func line(result: Dictionary) -> String:
 			ms(s.parse_usec),
 			ms(s.deserialize_usec),
 		]
-		+ "exact %d / %d" % [s.exact, s.states]
+		+ "exact %d / %d, asked again %d" % [s.exact, s.states, s.asked]
 	)
 
 
