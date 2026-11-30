@@ -1344,11 +1344,12 @@ nodes another mod or the game makes in code during a wave have fx ids of their o
   `CPUParticles2D` the frame instances (every unit has `unit_burning_particles.tscn`), and the
   instances after it in the same frame are cheap. On a fast PC that is about 3 ms. On a slower one
   with frames queued it reads as a frame of 57 to 100 ms. A new main scene starts with empty pools,
-  so at a wave's start nearly every frame with a new enemy paid it. In the frame that loads the
-  battle scene, the client now makes the units, explosions and hit effects the battle will likely
-  need and puts them into main's pool, the way the game pools them (into the tree once,
-  puppetized, then out of it; effects as `EffectsManager.play` makes them). It also derives the
-  pose layout of every type there, which instances the scene once.
+  so at a wave's start nearly every frame with a new enemy paid it. The client now makes the
+  units, explosions and hit effects the battle will likely need and puts them into main's pool,
+  the way the game pools them (into the tree once, puppetized, then out of it; effects as
+  `EffectsManager.play` makes them). The frame that loads the battle scene decides what to make
+  and derives the pose layout of every type, which instances the scene once (the layouts are kept
+  for the session, so later waves skip it); the nodes come in the frames after it (W3).
   - **How many of a scene:** what the last battle with it used (made here and taken, plus
     instanced during it). Made but unused ones halve each battle. A scene no battle used yet: 6 of
     an enemy type that is not a boss, 4 of an explosion, none of anything else. Effects: a fixed
@@ -1361,6 +1362,27 @@ nodes another mod or the game makes in code during a wave have fx ids of their o
     whose boss is missing, and nothing while another BATTLE_START waits to replace the scene.
   - **Measuring:** the GPU wait does not exist headless. The suite `wave_start` measures it with
     `tools\check-window.ps1 -Suites wave_start` ([docs/testing.md](../../../docs/testing.md#with-real-graphics)).
+  - **Over frames (W3):** making them all in the loading frame added "puppet setup" to the
+    wave-entry stall: 25 to 179 ms in real sessions, growing over a run as more scenes reach their
+    counts (I1, [wave start report](proposals/wave-start-and-panels.md)). A fill now takes at most
+    8 frames: each makes an even share of what is left (the last one all of it) and goes on while
+    it has used less than 4 ms, so a small fill is done in one frame. Not a pure time budget: the
+    GPU wait above comes once per frame that instances particles, so a few big batches cost fewer
+    waits than many small ones, and 8 frames (about 130 ms at 60 fps) end before a wave's first
+    enemies come (a birth takes 1 s on the host). Measured headless (suite `battle_perf`, 200
+    nodes of 7 scenes, the most a fill makes; three runs): one frame 56 to 59 ms, over 8 frames
+    the worst 10 to 12 ms; a unit costs about 0.3 ms there, an effect a quarter of it. The real
+    sessions' 179 ms would be about 25 ms per frame instead of 179 ms in the stall; the 18 ms of a
+    local game-engine session fit in 2 to 4 frames.
+    - A spawn before the fill reaches its scene instances a fresh puppet, as without pools, and
+      the fill makes one fewer of that scene, so the battle ends up with as many as one frame made.
+    - The fill stops when its battle ends (`remember`, from the battle's state reset) or its scene
+      is gone or replaced (checked every frame before touching it); the instance kept to tell an
+      unseen scene's kind is freed. What was planned still counts for the next battle's counts.
+    - Its frames add to the client report's "puppet setup", and its log line names the frames and
+      the worst one. **Open:** validated headless only. In a real session the wave-entry
+      stall's "puppet setup" should drop to `_freeze` and the plan (a few ms), with no new slow
+      frames in the first second of a wave.
 
 ### Scenes made at run time
 

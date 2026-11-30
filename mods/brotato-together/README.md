@@ -284,7 +284,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `pet_life` | The scapegoat's and dino egg's life bars, a scapegoat that dies and is revived (one puppet), a destroyed dino egg going away on a client. |
 | `anim_mirror` | Animations the game starts from physics code (a turret, a catling gun, a spitter), played on puppets without their side effects. |
 | `runtime_parts` | Parts the game adds, frees or shows during a wave. |
-| `battle_perf` | Net ids of pooled nodes that are reused, the sounds the host records, the brachiosaurus and its foot on a client, the client's puppet pool. |
+| `battle_perf` | Net ids of pooled nodes that are reused, the sounds the host records, the brachiosaurus and its foot on a client, the client's puppet pool, the puppets prepared over the first frames of a battle (prints that fill's frames). |
 | `bullet_hell_left`, `bullet_hell_top`, `bullet_hell_bottom` | Every visible enemy bullet of a bullet-hell wave is in the snapshot and mirrored (one suite per variant). |
 | `menu_ux` | The wave-failed prompt and its cursor on clients, the change from the battle to the next screen. |
 | `shop_loopback` | The host's real co-op shop and a purchase mirrored on a client with cursor and sounds, the weapons row (Anvil at shop entry, a new weapon slot). |
