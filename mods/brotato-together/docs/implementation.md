@@ -45,7 +45,7 @@ which lists every message with its fields).
 | `mod_main.gd` | creates every module, installs the script extensions, switches a client between its own menus and the host's screens |
 | `net/` | Steam transport (`steam_transport.gd`), message list (`protocol.gd`), connection path and traffic logs |
 | `session/` | handshake, compatibility, puppet mode, DLC borrowing, sound relay, progress sharing, settings |
-| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd`, `snapshot.gd` and helpers, code-made visual nodes in `fx_host.gd`, `fx_client.gd`, `fx_rules.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
+| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd` with the puppets in `entity_mirror.gd`, `snapshot.gd` with its events in `snapshot_events.gd` and helpers, code-made visual nodes in `fx_host.gd`, `fx_client.gd`, `fx_rules.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
 | `ui/` | controls the mod adds to the game's screens (lobby, Co-op row, damage meter views) and helpers for cursors and scrolling |
 | `extensions/` | script extensions of game scripts (singletons, UI scenes, one effect, one weapon), and `script_backup.gd` for the Mod Loader's backups of them |
 
@@ -1316,8 +1316,8 @@ nodes another mod or the game makes in code during a wave have fx ids of their o
   along as text ([Scenes made at run time](#scenes-made-at-run-time)).
 - **Records.** The host keeps `[net id, type idx, kind bits, node, quantized x / y, still count]`
   per mirrored node (`BattleHost._record`), the client the kind bits of each puppet
-  (`BattleClient._kind_of`). The per-snapshot and per-frame loops read those records and do not ask
-  every node what it is. A record is dropped when its node leaves the tree or is respawned.
+  (`EntityMirror._kind_of`, `sync/entity_mirror.gd`). The per-snapshot and per-frame loops read
+  those records and do not ask every node what it is. A record is dropped when its node leaves the tree or is respawned.
 - **Client.** A puppet that did not move is not moved. An entity that moves faster than 6000 px/s is
   snapped, not interpolated. An id that comes back with another type is respawned. Puppets of
   non-Entity scenes (projectiles, gold, consumables) are pooled per type like the game's Entity
