@@ -8,8 +8,10 @@ extends Reference
 #     it (the parsed texts diffed, the patch as text, the client's result hashing as the host's
 #     parse of new); in STRICT also with the patch through var2bytes
 #   keys: the order of keys after apply, int and string keys that look alike (active_sets)
-#   network: malformed patches and fuzzed ones give null and leave base as it was; the depth and
-#     node limits on both sides
+#   hash: what hash() does not tell apart (true and 1, null and false, ...), and diff does
+#   network: malformed patches and fuzzed ones give null and a reason and leave base as it was; the
+#     depth and node limits on both sides; small patches that would copy a large value again and
+#     again (an element index named twice) refused at once
 #   fixture: every part of every pair of consecutive states of the fixture run (shop and level-up
 #     sequences, and a state the game deserialized), and one changed leaf in a 400 KB part
 
@@ -37,6 +39,7 @@ const JUNK := [
 const BIG_PART := 400 * 1024  # characters of JSON text
 const SMALL_PATCH := 200  # bytes, before compression
 const SHOWN := 3  # failing cases named per check
+const AMPLIFY_MSEC := 1000  # a refusal is immediate; the probes took 20 s and 118 s before
 
 var _t: Node = null
 var _rng := RandomNumberGenerator.new()
@@ -50,6 +53,7 @@ func _init(test_mod: Node) -> void:
 func run(_together: Node):
 	_rng.seed = SEED
 	_test_modes()
+	_test_hash()
 	_test_order()
 	_test_keys()
 	_test_random(RunDiff.STRICT, "STRICT")
@@ -71,7 +75,7 @@ func _test_modes() -> void:
 	var zero := _negative_zero()
 	_t._check(var2bytes(zero) != var2bytes(0.0), "a negative zero (made at run time)")
 	_t._check(
-		RunDiff.same(zero, 0.0, json) and not RunDiff.same(zero, 0.0, strict), "same: -0.0, 0.0"
+		not RunDiff.same(zero, 0.0, json) and not RunDiff.same(zero, 0.0, strict), "same: -0.0, 0.0"
 	)
 	_t._check(not RunDiff.same(1, "1", json) and not RunDiff.same(true, 1, json), "same: types")
 	_t._check(
@@ -87,11 +91,51 @@ func _test_modes() -> void:
 	_t._check(typeof(result.a[0]) == TYPE_REAL, "diff STRICT: an int that became a float")
 	_t._check(RunDiff.diff([NAN], [NAN], strict) == null, "diff: NaN to NaN is no change")
 	_t._check(RunDiff.diff([0.0], [zero], strict) != null, "diff STRICT: 0.0 to -0.0")
-	_t._check(RunDiff.diff([0.0], [zero], json) == null, "diff AS_JSON: 0.0 to -0.0 is no change")
+	_t._check(
+		RunDiff.diff([0.0], [zero], json) != null and var2bytes(_parsed([zero])[0]) == var2bytes(zero),
+		"diff AS_JSON: 0.0 to -0.0 (JSON prints -0)"
+	)
 	_t._check(RunDiff.top_keys(RunDiff.diff(ab, {"a": 2}, json)) == ["a", "b"], "top_keys")
 	_t._check(RunDiff.top_keys(RunDiff.diff([1], [2], json)) == null, "top_keys: an array patch")
 	var null_patch := RunDiff.try_apply({"a": 1}, RunDiff.diff({"a": 1}, null, json), json)
-	_t._check(null_patch.size() == 1 and null_patch[0] == null, "try_apply: a value made null")
+	_t._check(null_patch == [null, ""], "try_apply: a value made null")
+
+
+# What hash() cannot tell apart (docs/implementation.md, "Patches"): a check of a patched part by
+# hash() alone cannot see these, nor can the hash of its var2bytes. diff and same() can.
+func _test_hash() -> void:
+	var zero := _negative_zero()
+	var cases := [
+		[true, 1, "true and 1"],
+		[null, false, "null and false"],
+		[null, 0, "null and 0"],
+		[JSON.parse("[null]").result, JSON.parse("[false]").result, "parsed [null] and [false]"],
+		[zero, 0.0, "-0.0 and 0.0"],
+		[1, 4294967297, "1 and 4294967297 (32 bits)"],
+		[[1, 0], [0, 33], "[1, 0] and [0, 33] (linear)"],
+	]
+	for case in cases:
+		var told := true
+		var old := [case[0]]
+		var new := [case[1]]
+		for mode in [RunDiff.AS_JSON, RunDiff.STRICT]:
+			told = told and not RunDiff.same(old, new, mode)
+			told = told and _applies(old, RunDiff.diff(old, new, mode), new, mode)
+		_t._check(
+			hash(case[0]) == hash(case[1]) and told,
+			"hash(): %s hash alike, diff tells them apart" % case[2]
+		)
+	_t._check(
+		hash(var2bytes([8449])) == hash(var2bytes([2])) and var2bytes(true).size() == 8,
+		"hash() of var2bytes: [8449] and [2] hash alike; true and 1 have 8 bytes each"
+	)
+	var vector := Vector2(NAN, 0)
+	var pool := PoolRealArray([NAN])
+	_t._check(
+		RunDiff.same(vector, Vector2(NAN, 0)) and RunDiff.diff(vector, Vector2(NAN, 0)) == null
+		and RunDiff.same(pool, PoolRealArray([NAN]), RunDiff.STRICT),
+		"same() and diff agree on a Vector2 and a pool array with NaN (by bytes)"
+	)
 
 
 # The order of keys after apply is new's, also through JSON text (R4 hashes the result).
@@ -204,11 +248,11 @@ static func _collision(old, new) -> Array:
 # Whether patch turns old into new: in STRICT the same bytes, in AS_JSON the same parsed text.
 func _applies(old, patch, new, mode: int) -> bool:
 	var result := RunDiff.try_apply(old, patch, mode)
-	if result.size() != 1:
+	if result[1] != "":
 		return false
 	if mode == RunDiff.STRICT:
 		return var2bytes(result[0]) == var2bytes(new) and hash(result[0]) == hash(new)
-	return _json_equal(_parsed(result[0]), _parsed(new))
+	return var2bytes(_parsed(result[0])) == var2bytes(_parsed(new))
 
 
 # As R4 sends a part: the host diffs its parse of the old and new texts (or, C*, its own data),
@@ -223,11 +267,11 @@ func _test_transport() -> void:
 		var new = _parsed(pair[1])
 		var patch = RunDiff.diff(old, new, RunDiff.AS_JSON)
 		var result := RunDiff.try_apply(old, _parsed(patch), RunDiff.AS_JSON)
-		if result.size() != 1 or hash(result[0]) != hash(new) or not _json_equal(result[0], new):
+		if result[1] != "" or hash(result[0]) != hash(new) or var2bytes(result[0]) != var2bytes(new):
 			bad.append(i)
 		patch = RunDiff.diff(pair[0], pair[1], RunDiff.AS_JSON)
 		result = RunDiff.try_apply(old, _parsed(patch), RunDiff.AS_JSON)
-		if result.size() != 1 or hash(result[0]) != hash(new):
+		if result[1] != "" or hash(result[0]) != hash(new):
 			bad_raw.append(i)
 	_t._check(
 		bad.empty(), "transport: the client's result hashes as the host's parse %s" % _shown(bad)
@@ -274,19 +318,57 @@ func _test_malformed() -> void:
 		[dict, ["d", {}, "a"], "removed keys that are not a list"],
 		[dict, ["d", [], []], "changes that are not a dictionary"],
 		[dict, ["d", {"a": ["a", [[0, ["q"]]]]}, []], "a bad node deep inside"],
+		[list, ["a", [[1, replace], [1, replace]]], "an index twice"],
+		[list, ["a", [[2, replace], [0, replace]]], "indices descending"],
 	]
 	for case in cases:
 		var before := var2bytes(case[0])
 		var result := RunDiff.try_apply(case[0], case[1], RunDiff.AS_JSON)
 		_t._check(
-			result.empty()
+			result[0] == null
+			and result[1] != ""
 			and RunDiff.apply(case[0], case[1], RunDiff.AS_JSON) == null
 			and var2bytes(case[0]) == before,
-			"malformed: %s refused" % case[2]
+			"malformed: %s refused (%s)" % [case[2], result[1]]
 		)
 	var typed := RunDiff.try_apply({1: "a", "1": "b"}, ["d", {}, [1]], RunDiff.STRICT)
 	_t._check(
-		typed.size() == 1 and typed[0].keys() == ["1"], "STRICT: an int key removed, \"1\" kept"
+		typed[1] == "" and typed[0].keys() == ["1"], "STRICT: an int key removed, \"1\" kept"
+	)
+	var float_index := ["a", [[1.0, ["=", 0]]]]
+	_t._check(
+		RunDiff.try_apply(list, float_index, RunDiff.STRICT)[1] != ""
+		and RunDiff.try_apply(list, float_index, RunDiff.AS_JSON)[1] == "",
+		"an index 1.0: refused in STRICT, index 1 in AS_JSON (JSON.parse gives floats)"
+	)
+	_test_amplification()
+
+
+# A small patch that names one element many times would copy a large value each time (minutes on
+# a client): indices must ascend, so it is refused at once.
+func _test_amplification() -> void:
+	var big := []
+	big.resize(200000)
+	var pairs := [[0, ["=", big]]]
+	for _i in 10000:
+		pairs.append([0, ["a", []]])
+	_refused_fast([0], ["a", pairs], "an element patched again 10000 times after a 200000 array")
+	var keys := {}
+	for i in 5000:
+		keys["k%d" % i] = i
+	pairs = []
+	for _i in RunDiff.MAX_NODES - 10:
+		pairs.append([0, ["d", {}, []]])
+	_refused_fast([keys], ["a", pairs], "a 5000 key dictionary patched %d times" % pairs.size())
+
+
+func _refused_fast(base, patch, what: String) -> void:
+	var started := OS.get_ticks_msec()
+	var result := RunDiff.try_apply(base, patch, RunDiff.STRICT)
+	var msec := OS.get_ticks_msec() - started
+	_t._check(
+		result[1] != "" and msec < AMPLIFY_MSEC,
+		"amplification: %s refused in %d ms (%s)" % [what, msec, result[1]]
 	)
 
 
@@ -302,11 +384,11 @@ func _test_limits() -> void:
 			% [mode, RunDiff.MAX_DEPTH + 6, _depth(patch)]
 		)
 	_t._check(
-		not RunDiff.try_apply(deep, _nested_patch(RunDiff.MAX_DEPTH), RunDiff.STRICT).empty(),
+		RunDiff.try_apply(deep, _nested_patch(RunDiff.MAX_DEPTH), RunDiff.STRICT)[1] == "",
 		"limits: a patch %d nodes deep applies" % RunDiff.MAX_DEPTH
 	)
 	_t._check(
-		RunDiff.try_apply(deep, _nested_patch(RunDiff.MAX_DEPTH + 1), RunDiff.STRICT).empty(),
+		RunDiff.try_apply(deep, _nested_patch(RunDiff.MAX_DEPTH + 1), RunDiff.STRICT)[1] != "",
 		"limits: a patch %d nodes deep is refused" % (RunDiff.MAX_DEPTH + 1)
 	)
 	var zeros := []
@@ -325,12 +407,12 @@ func _test_limits() -> void:
 	for i in RunDiff.MAX_NODES - 1:
 		pairs.append([i, ["=", 1]])
 	_t._check(
-		not RunDiff.try_apply(zeros, ["a", pairs], RunDiff.STRICT).empty(),
+		RunDiff.try_apply(zeros, ["a", pairs], RunDiff.STRICT)[1] == "",
 		"limits: a patch of %d nodes applies" % RunDiff.MAX_NODES
 	)
 	pairs.append([RunDiff.MAX_NODES - 1, ["=", 1]])
 	_t._check(
-		RunDiff.try_apply(zeros, ["a", pairs], RunDiff.STRICT).empty(),
+		RunDiff.try_apply(zeros, ["a", pairs], RunDiff.STRICT)[1] != "",
 		"limits: a patch of %d nodes is refused" % (RunDiff.MAX_NODES + 1)
 	)
 
@@ -351,7 +433,7 @@ func _test_fuzz() -> void:
 		var base = pair[0] if i % 4 < 3 else _pair(i + FUZZ)[0]
 		var before := var2bytes(base)
 		var result := RunDiff.try_apply(base, patch, mode)
-		if result.empty():
+		if result[1] != "":
 			refused += 1
 		if var2bytes(base) != before:
 			changed.append(i)
@@ -406,7 +488,7 @@ func _diff_states(old_data: Dictionary, new_data: Dictionary, label: String, tot
 		var new_parse = _parsed(new)
 		var patch = RunDiff.diff(old_parse, new_parse, RunDiff.AS_JSON)
 		var result := RunDiff.try_apply(old_parse, _parsed(patch), RunDiff.AS_JSON)
-		ok = ok and result.size() == 1 and hash(result[0]) == hash(new_parse)
+		ok = ok and result[1] == "" and hash(result[0]) == hash(new_parse)
 		if not ok or var2bytes(old) != before:
 			totals.bad.append("%s %s" % [label, key])
 		if patch != null:
@@ -628,31 +710,6 @@ static func _count(node) -> int:
 			for pair in node[1]:
 				count += _count(pair[1])
 	return count
-
-
-# Equality of parsed values (string keys, float numbers) in key order, NaN against NaN, -0.0
-# against 0.0 as equal.
-static func _json_equal(a, b) -> bool:
-	if typeof(a) != typeof(b):
-		return false
-	match typeof(a):
-		TYPE_DICTIONARY:
-			if a.keys() != b.keys():
-				return false
-			for key in a:
-				if not _json_equal(a[key], b[key]):
-					return false
-			return true
-		TYPE_ARRAY:
-			if a.size() != b.size():
-				return false
-			for i in a.size():
-				if not _json_equal(a[i], b[i]):
-					return false
-			return true
-		TYPE_REAL:
-			return a == b or (is_nan(a) and is_nan(b))
-	return a == b
 
 
 # -0.0 (the literal -0.0 is folded to 0.0 when the script is compiled).
