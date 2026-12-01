@@ -490,14 +490,14 @@ func _build_snapshot() -> Array:
 	if engaged:
 		base = SnapshotBudget.base_bytes(view.players, listed[4], listed[5], entries.size(), view.poses)
 		var room: int = budget - base - _budget.guess_extras(budget) - sends.size() * POSITION_BYTES
-		chosen = _budget.choose(room, listed[6])
+		chosen = _budget.choose(room)
 		for list in [_budget.due, chosen]:
 			for index in list:
 				states[index] = SENDS
 	_capture_entities(entries, states, engaged)
 	_records = records
 	_fresh_ids.clear()
-	_live_ids = listed[7]
+	_live_ids = listed[6]
 	_anim_mirror.end_snapshot()
 	# Nobody to send it to: new FX nodes wait in FxHost's pending list.
 	var fx_wanted := false
@@ -539,8 +539,7 @@ func _build_snapshot() -> Array:
 # Lists every entity in wire order (ids, types, positions and poses into the view); with the
 # budget engaged, sorts the moving ones into its lists (sync/snapshot_budget.gd). Per entity, so
 # without calls but the few weights worked out again. Returns [records by index, SENDS or 0 per
-# index, flags, indices sent whatever the budget, type runs, bytes of the ids, moving ones among
-# those, live net ids].
+# index, flags, indices sent whatever the budget, type runs, bytes of the ids, live net ids].
 func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Array) -> Array:
 	var engaged: bool = _budget.engaged
 	_budget.begin(view.players)
@@ -553,7 +552,6 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 	var engaged_at: int = _budget.engaged_at
 	var resend_until: int = _budget.resend_until
 	var waiting := 0
-	var first := 0
 	var count := _snapshot_count
 	var entries := []
 	var states := PoolByteArray()
@@ -566,7 +564,6 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 	var positions := PoolVector2Array()
 	var live := {}
 	var index := -1
-	var previous := 0
 	for type_idx in order:
 		var group: Array = groups[type_idx]
 		group.sort()
@@ -605,13 +602,14 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			var x := int(round(position.x * Snapshot.POS_SCALE))
 			var y := int(round(position.y * Snapshot.POS_SCALE))
 			var speed: int = abs(x - record[Rec.X]) + abs(y - record[Rec.Y])
-			if engaged and record[Rec.SENT_AT] < engaged_at and record[Rec.X] != NO_POSITION:
-				# Every position went out before: clients have the last one and move it on as since.
+			if engaged and record[Rec.SENT_AT] < engaged_at - 1 and record[Rec.X] != NO_POSITION:
+				# The budget engages: clients have the last position. A resting entity they keep
+				# there; another may have only one, so its next goes out (as an entity's second).
 				record[Rec.SENT_X] = record[Rec.X]
 				record[Rec.SENT_Y] = record[Rec.Y]
 				record[Rec.SENT_AT] = count - 1
 				record[Rec.SYNCED] = count - 1
-				record[Rec.SENT_SPEED] = 0.0 if record[Rec.STILL] >= REST_AFTER else float(speed)
+				record[Rec.SENT_SPEED] = 0.0 if record[Rec.STILL] >= REST_AFTER else -1.0
 			if speed != 0:
 				record[Rec.X] = x
 				record[Rec.Y] = y
@@ -619,13 +617,21 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			else:
 				record[Rec.STILL] += 1
 			# Unmoved for REST_AFTER snapshots its position is left out (clients keep the last one),
-			# except in a refresh every REST_REFRESH snapshots for clients that missed it.
+			# except in a refresh every REST_REFRESH snapshots for clients that missed it, and for a
+			# while after the budget let go if clients may still move it on.
 			if not engaged:
 				if (
 					state != 0
 					or record[Rec.STILL] < REST_AFTER
 					or (count + net_id) % REST_REFRESH == 0
-					or count < resend_until
+					or (
+						count < resend_until
+						and (
+							record[Rec.SENT_SPEED] != 0
+							or x != record[Rec.SENT_X]
+							or y != record[Rec.SENT_Y]
+						)
+					)
 				):
 					state = SENDS
 					sends.append(index)
@@ -651,8 +657,8 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 					states[index] = SENDS
 				continue
 			# Weight (kind * distance * speed), worked out every WEIGH_EVERY snapshots (staggered by
-			# net id) and when it starts to move or was just sent, unless it is first: a boss or a
-			# projectile near a player, sent in every snapshot.
+			# net id) and when it starts to move or was just sent, unless it is first: a boss or an
+			# enemy projectile near a player, sent in every snapshot.
 			var fresh: bool = record[Rec.SYNCED] == count - 1 and not record[Rec.FIRST]
 			if fresh or (count + net_id) % WEIGH_EVERY == 0:
 				var near := INF
@@ -667,18 +673,17 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 					weight = SnapshotBudget.KIND_HOSTILE
 				var moved: float = max(speed, record[Rec.SENT_SPEED])
 				record[Rec.WEIGHT] = SnapshotBudget.weight(weight, near, moved)
-				record[Rec.FIRST] = kind & KIND_BOSS or (kind & KIND_PROJECTILE and near <= NEAR_2)
+				var hostile: bool = kind & KIND_PROJECTILE and not kind & KIND_SHOT
+				record[Rec.FIRST] = kind & KIND_BOSS or (hostile and near <= NEAR_2)
 			if record[Rec.FIRST]:
 				sends.append(index)
 				states[index] = SENDS
-				first += 1
 				continue
 			var age: int = count - record[Rec.SYNCED]
 			if age >= SnapshotBudget.MAX_AGE:
 				due.append(index)
 				continue
-			if age >= SnapshotBudget.OLD_AGE:
-				ages[age].append(index)
+			ages[age].append(index)
 			var priority: float = record[Rec.WEIGHT] * age
 			if priority >= threshold:
 				var fixed := int(min(priority * SnapshotBudget.PRIORITY_SCALE, SnapshotBudget.MAX_PRIORITY))
@@ -700,7 +705,7 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 	view.ids = ids
 	view.types = types
 	view.positions = positions
-	return [entries, states, flags, sends, runs, ids_bytes, first, live]
+	return [entries, states, flags, sends, runs, ids_bytes, live]
 
 
 # Animations and looks of every entity; angles of those whose position goes out (the others keep

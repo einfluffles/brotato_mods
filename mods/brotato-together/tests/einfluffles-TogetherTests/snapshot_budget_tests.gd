@@ -374,7 +374,7 @@ func _test_report() -> void:
 	report.budget({"engaged": true, "sent": 300, "forced": 100, "oldest": 8})
 	report.budget({"engaged": true, "sent": 201, "forced": 51, "oldest": 6})
 	var line: String = report._window_line({"spawned": 0, "describes": 0})
-	var tail := "; budget engaged in 2: positions avg 251, past it avg 76, oldest 8 snapshots"
+	var tail := "; budget engaged in 2: positions avg 251, forced avg 76, oldest 8 snapshots"
 	_t._check(line.ends_with(tail), "the host report's line with the budget engaged:\n%s" % line)
 
 

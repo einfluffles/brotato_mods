@@ -1,7 +1,8 @@
 extends Reference
 # The host's telemetry in its own log, one instance per BattleHost: a line per 10 s of battle
 # (what building a snapshot cost, of which the FX capture, its bytes, entities and FX nodes, and
-# while the position budget was engaged, the positions sent, past it, and the oldest),
+# while the position budget was engaged, the positions sent, of which forced (sent whatever the
+# budget), and the oldest),
 # and a line at the battle's end with the code-made visual nodes clients did not get, by reason
 # and mod. Nothing personal goes in: numbers, engine class names, fixed reasons and mod ids (the
 # <id> of res://mods-unpacked/<id>/, plain characters only).
@@ -67,7 +68,7 @@ var _templates := 0
 var _types := 0
 var _started := 0  # usec
 var _fx_usec := 0  # of the snapshot being built
-var _budget := []  # of the window's snapshots with the budget engaged: count, sent, past it, oldest
+var _budget := []  # of the window's snapshots with the budget engaged: count, sent, forced, oldest
 
 
 func _init() -> void:
@@ -284,7 +285,7 @@ func _window_line(counters: Dictionary) -> String:
 	_describes_at = describes
 	if _budget[0] > 0:
 		var engaged := float(_budget[0])
-		line += "; budget engaged in %d: positions avg %d, past it avg %d, oldest %d snapshots" % [
+		line += "; budget engaged in %d: positions avg %d, forced avg %d, oldest %d snapshots" % [
 			_budget[0], round(_budget[1] / engaged), round(_budget[2] / engaged), _budget[3]
 		]
 	return line

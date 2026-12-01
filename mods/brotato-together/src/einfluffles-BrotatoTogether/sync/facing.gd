@@ -6,6 +6,9 @@ extends Reference
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const REPEAT := 3  # snapshots an angle is sent for after it changes
 const REFRESH := 15  # snapshots between resends, staggered by net id
+# With the position budget engaged (sync/snapshot_budget.gd) a projectile is captured only in the
+# snapshots that send its position: a changed angle goes out with its next position, and REPEAT
+# and REFRESH count snapshots, not sends, so such an angle may go out once.
 
 # Host: net id -> [angle as on the wire, snapshot count of its last change]
 var _last := {}

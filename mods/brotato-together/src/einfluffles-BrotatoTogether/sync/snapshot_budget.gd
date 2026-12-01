@@ -6,11 +6,14 @@ extends Reference
 # as "where it was last sent" and move on from at the speed of its last two positions
 # (sync/entity_mirror.gd). Engaged, positions go out:
 # - whatever the budget: an entity's first two (the second gives clients its speed), a posed one's,
-#   a resting one's refresh, bosses and projectiles near a player, moving ones MAX_AGE snapshots
-#   after the clients last had them right, and the oldest ones until an eighth of the moving ones
-#   is sent (so that the MAX_AGE ones do not come due together);
-# - then the others by priority (weight * snapshots since the clients had them right) while bytes
-#   are left, then old-style rest confirmations.
+#   a resting one's refresh, bosses and enemy projectiles near a player (the first tier);
+# - the others by priority (weight * snapshots since the clients had them right) while bytes are
+#   left, and at least MIN_CHOSEN of them past the budget if need be (the players' own shots near
+#   a player weigh the most: they take turns in these);
+# - moving ones MAX_AGE snapshots after the clients last had them right, and the oldest until an
+#   eighth of the moving ones (first tier aside) is sent, so that the MAX_AGE ones do not come due
+#   together, past the budget if need be;
+# - old-style rest confirmations while bytes are left.
 # BattleHost._list_entities sorts the entities into the lists (per entity, without calls),
 # choose() and fit() pick from them, decide() engages and releases.
 
@@ -27,7 +30,7 @@ const RELEASE := 0.9
 # that stopped while it was not sent, and stop moving it on.
 const REST_RESEND := 4
 const MAX_AGE := 8  # snapshots between two positions of a moving entity, at most
-const OLD_AGE := 5  # from this age on an entity can be sent early to spread the MAX_AGE ones
+const MIN_CHOSEN := 64  # positions by priority in every snapshot, past the budget if need be
 const POSITION_BYTES := 4
 # var2bytes of [message type, PoolByteArray] around the encoded snapshot, without the padding of
 # its bytes to a multiple of 4.
@@ -57,7 +60,7 @@ var engaged_at := -1  # snapshot count: records not sent since get what clients 
 var resend_until := -1  # snapshot count: after a release every position goes out until then
 var players_at := []  # Vector2 of every player
 var others := []  # sort keys of the moving entities that are not forced
-var ages := []  # snapshots since the clients had it right (OLD_AGE on) -> indices of the others
+var ages := []  # snapshots since the clients had it right -> indices of the others
 var waiting := 0  # moving entities below the threshold: no sort key
 # Priority the others need for a sort key, so that the sort holds about what can be sent: 0 after
 # a snapshot that had bytes left.
@@ -99,36 +102,37 @@ static func weight(kind: float, near: float, moved: float) -> float:
 	return kind * clamp(moved / SPEED_UNIT, MIN_SPEED, MAX_SPEED)
 
 
-# Indices to send besides the forced ones, most urgent first. room: budget bytes left after the
-# forced positions. The moving entities at MAX_AGE are in `due`; so that they do not all come due
-# together, the oldest others join them until an eighth of the moving ones is sent (forced: all
-# past the budget if need be). forced_moving: moving entities forced already (first tier).
-func choose(room: int, forced_moving: int) -> Array:
+# Indices chosen by priority (most urgent first, then rest confirmations): while room (budget
+# bytes left after the forced positions) lasts, and at least MIN_CHOSEN. Adds to `due` the oldest
+# others until an eighth of the moving ones (first tier aside) is sent.
+func choose(room: int) -> Array:
 	var chosen := []
-	var moving: int = others.size() + due.size() + waiting + forced_moving
-	var short: int = int(ceil(moving / float(MAX_AGE))) - forced_moving - due.size()
 	var taken := {}
-	for age in range(MAX_AGE - 1, OLD_AGE - 1, -1):
-		for index in ages[age]:
-			if short <= 0:
-				break
-			due.append(index)
-			taken[index] = true
-			short -= 1
 	room -= due.size() * POSITION_BYTES
-	if room >= POSITION_BYTES and not others.empty():
+	if not others.empty():
 		others.sort()
 		for k in range(others.size() - 1, -1, -1):
-			if room < POSITION_BYTES:
+			if room < POSITION_BYTES and chosen.size() >= MIN_CHOSEN:
 				break
 			var index: int = others[k] & INDEX_MASK
-			if not taken.has(index):
-				chosen.append(index)
-				room -= POSITION_BYTES
+			chosen.append(index)
+			taken[index] = true
+			room -= POSITION_BYTES
 	if room >= POSITION_BYTES and waiting > 0:
 		threshold = 0.0
 	elif others.size() > 2 * chosen.size() + MIN_KEYS:
 		threshold = max(threshold * 1.25, MIN_THRESHOLD)
+	var moving: int = others.size() + waiting + due.size()
+	var short: int = int(ceil(moving / float(MAX_AGE))) - chosen.size() - due.size()
+	for age in range(MAX_AGE - 1, 0, -1):
+		if short <= 0:
+			break
+		for index in ages[age]:
+			if short <= 0:
+				break
+			if not taken.has(index):
+				due.append(index)
+				short -= 1
 	for index in spares:
 		if room < POSITION_BYTES:
 			break
@@ -138,7 +142,8 @@ func choose(room: int, forced_moving: int) -> Array:
 
 
 # The looks, angles and FX are known now: if the guess of their bytes was short, the last chosen
-# positions (the least urgent) wait for the next snapshot. Returns them, taken out of chosen.
+# positions (the least urgent) wait for the next snapshot, down to MIN_CHOSEN. Returns them, taken
+# out of chosen.
 func fit(base: int, view: Dictionary, forced: int, chosen: Array, budget: int) -> Array:
 	var extras := extra_bytes(view.looks, view.angles, view.fx)
 	_extras = extras
@@ -146,7 +151,7 @@ func fit(base: int, view: Dictionary, forced: int, chosen: Array, budget: int) -
 	var positions: int = forced + chosen.size()
 	var bytes := wire_bytes(base + extras + positions * POSITION_BYTES, events)
 	var dropped := []
-	while bytes > budget and not chosen.empty():
+	while bytes > budget and chosen.size() > MIN_CHOSEN:
 		dropped.append(chosen.pop_back())
 		positions -= 1
 		bytes = wire_bytes(base + extras + positions * POSITION_BYTES, events)
@@ -165,9 +170,13 @@ func decide(count: int, budget: int, body: PoolByteArray, events: Array, base: i
 		stats.forced = 0
 		stats.chosen = 0
 		stats.oldest = 0
+		stats.bytes = -1  # not counted
+		# Not while it resends after letting go; the events only counted when they could matter.
+		if budget <= 0 or count + 1 < resend_until or body.size() + WIRE_OVERHEAD + 3 <= budget:
+			return
 		var events_size := events_bytes(events)
 		stats.bytes = wire_bytes(body.size() + WIRE_OVERHEAD - events_size, events_size)
-		if budget > 0 and stats.bytes > budget:
+		if stats.bytes > budget:
 			engaged = true
 			engaged_at = count + 1
 		return
