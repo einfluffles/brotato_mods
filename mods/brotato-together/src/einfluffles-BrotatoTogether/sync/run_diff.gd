@@ -23,8 +23,9 @@ extends Reference
 #     active_sets after a deserialize). Patch keys are names, indices ints or floats with an int's
 #     value (JSON.parse gives floats). For a client's parsed copy of a part and the host's parse of
 #     its own text.
-#   STRICT: types and bits: 1 is not 1.0, a key is itself; NaN equals NaN. Patch keys are the keys,
-#     indices ints. For data that travels with var2bytes.
+#   STRICT: types and bits: 1 is not 1.0, a key is itself; a NaN equals a NaN of the same bits
+#     (INF - INF is not NAN). Patch keys are the keys, indices ints. For data that travels with
+#     var2bytes.
 # In both, -0.0 is not 0.0 (JSON.print prints "-0"), and the order of a dictionary's keys counts: a
 # patched dictionary has new's order, so that hash() of the result is hash() of new. Any other
 # value (a pool array, a vector) is compared by its var2bytes and replaced whole. Values are data:
@@ -109,7 +110,7 @@ static func _same(a, b, mode: int, depth: int) -> bool:
 		return float(a) == float(b) and not _negative_zero(float(a)) and not _negative_zero(b)
 	match ta:
 		TYPE_REAL:
-			return _same_real(a, b)
+			return _same_real(a, b, mode)
 		TYPE_DICTIONARY, TYPE_ARRAY:
 			var hashes := hash(a) == hash(b)
 			if hashes and var2bytes(a) == var2bytes(b):
@@ -128,8 +129,10 @@ static func _is_number(type: int) -> bool:
 	return type == TYPE_INT or type == TYPE_REAL
 
 
-static func _same_real(a: float, b: float) -> bool:
+static func _same_real(a: float, b: float, mode: int) -> bool:
 	if is_nan(a) or is_nan(b):
+		if mode == STRICT:
+			return var2bytes(a) == var2bytes(b)
 		return is_nan(a) and is_nan(b)
 	return a == b and (a != 0.0 or _negative_zero(a) == _negative_zero(b))
 

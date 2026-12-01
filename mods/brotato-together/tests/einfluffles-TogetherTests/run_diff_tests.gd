@@ -96,6 +96,20 @@ func _test_modes() -> void:
 	var result = RunDiff.apply({"a": [1, 2]}, patch, strict)
 	_t._check(typeof(result.a[0]) == TYPE_REAL, "diff STRICT: an int that became a float")
 	_t._check(RunDiff.diff([NAN], [NAN], strict) == null, "diff: NaN to NaN is no change")
+	var inf := INF
+	var other_nan: float = inf - inf  # a NaN of other bits than NAN's
+	var nan_patch = RunDiff.diff({"x": NAN}, {"x": other_nan}, strict)
+	var nan_result = RunDiff.apply({"x": NAN}, nan_patch, strict)
+	_t._check(
+		(
+			var2bytes(other_nan) != var2bytes(NAN)
+			and RunDiff.same(NAN, other_nan, json)
+			and not RunDiff.same(NAN, other_nan, strict)
+			and nan_patch != null
+			and var2bytes(nan_result) == var2bytes({"x": other_nan})
+		),
+		"STRICT: NaNs of other bits differ (INF - INF and NAN), the patch gives the new bits"
+	)
 	_t._check(RunDiff.diff([0.0], [zero], strict) != null, "diff STRICT: 0.0 to -0.0")
 	_t._check(
 		RunDiff.diff([0.0], [zero], json) != null and var2bytes(_parsed([zero])[0]) == var2bytes(zero),

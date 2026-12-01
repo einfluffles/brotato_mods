@@ -1,11 +1,10 @@
 extends Reference
 # The nesting depth of JSON text a client got from the host, checked before JSON.parse: the
-# engine's parser has no limit of its own and overflows the stack on deep enough input. Run parts
-# (RunPipeline.decode), the menus' run state (RunStateCodec.parse) and a crate item's text
-# (UpgradesSync) go through within().
+# engine's parser has no limit of its own and overflows the stack on deep enough input. The menus'
+# run state (RunStateCodec.parse) and a crate item's text (UpgradesSync) go through within(); run
+# parts are bin_keys since protocol 38.
 
-# Arrays and objects nested in a received text, at most. A late run's parts nest up to 16 levels, a
-# patch adds two per level of the path it patches.
+# Arrays and objects nested in a received text, at most. A late run state nests up to 16 levels.
 const MAX_DEPTH := 256
 const STEP := 8  # levels one pass of within() removes
 

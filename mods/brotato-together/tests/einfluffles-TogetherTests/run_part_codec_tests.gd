@@ -22,10 +22,9 @@ const RunStateCodec := preload(
 )
 const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_oracle.gd")
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
-const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
-const JSON_FORMAT: int = RunPartCodec.Format.JSON
-const BIN_KEYS: int = RunPartCodec.Format.BIN_KEYS
-const FORMATS := {"json": JSON_FORMAT, "bin_keys": BIN_KEYS}
+const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
+# "json": protocol 37's parts (FiniteJson text, zstd; JSON.parse), here only; "bin_keys": the codec.
+const FORMATS := ["json", "bin_keys"]
 const TIMED := 5  # runs per timing (the median is printed)
 const COLLIDING := [1000, 2000, 4000]
 const DEPTH := 2000
@@ -61,7 +60,7 @@ func run(_together: Node):
 func _test_oracle(data: Dictionary, what: String) -> void:
 	var parts := RunPipeline.split(data)
 	for name in FORMATS:
-		var decoded := _round_trip(parts, FORMATS[name])
+		var decoded := _round_trip(parts, name)
 		var state := RunStateCodec.deserialize(RunPipeline.join(decoded))
 		var paths := RunOracle.mismatch(data, state) if not state.empty() else ["(no state)"]
 		_t._check(
@@ -81,7 +80,7 @@ func _test_raw(data: Dictionary) -> void:
 	var raw := {}
 	for key in parts:
 		raw[key] = bytes2var(var2bytes(parts[key]), false)
-	var shaped := _round_trip(parts, BIN_KEYS)
+	var shaped := _round_trip(parts, "bin_keys")
 	var raw_keys := _int_keys(RunPipeline.join(raw))
 	_t._check(
 		not raw_keys.empty(),
@@ -112,21 +111,18 @@ func _test_bytes(data: Dictionary) -> void:
 	var stable := []
 	var sent := []
 	for key in parts:
-		var bytes := RunPartCodec.to_bytes(parts[key], BIN_KEYS, key)
-		var again := RunPartCodec.to_bytes(RunPartCodec.from_bytes(bytes)[0], BIN_KEYS, key)
+		var bytes := RunPartCodec.to_bytes(parts[key], key)
+		var again := RunPartCodec.to_bytes(RunPartCodec.from_bytes(bytes)[0], key)
 		if again == bytes:
 			stable.append(key)
 		if bytes == RunPipeline.encode(key, RunPipeline.shape(parts[key])):
 			sent.append(key)
 	_t._check(stable.size() == parts.size(), "bin_keys: decoded parts encode to the same bytes")
 	_t._check(sent.size() == parts.size(), "bin_keys: the bytes RunPipeline.encode sends")
-	var payload := RunPartCodec.encode(parts.c, JSON_FORMAT, "c")
+	var payload := RunPartCodec.encode(parts.c, "c")
 	_t._check(
-		(
-			RunStateCodec.is_payload(payload)
-			and RunPartCodec.decode(payload, JSON_FORMAT)[0] is Dictionary
-		),
-		"json: a payload of RunStateCodec.pack's shape"
+		RunStateCodec.is_payload(payload) and RunPartCodec.decode(payload)[0] is Dictionary,
+		"bin_keys: a payload of RunStateCodec.pack's shape"
 	)
 
 
@@ -203,7 +199,7 @@ func _test_host_unchanged(data: Dictionary) -> void:
 	var parts := RunPipeline.split(data)
 	var sizes := 0
 	for key in parts:
-		sizes += RunPartCodec.encode(parts[key], BIN_KEYS, key).size
+		sizes += RunPartCodec.encode(parts[key], key).size
 	_t._check(
 		sizes > 0 and before > 0 and _int_keys(data).size() == before and _int_keys(shaped).empty(),
 		"key_shape: the host's data keeps its int keys (%d)" % before
@@ -252,13 +248,18 @@ func _test_survey(data: Dictionary) -> void:
 	_t._check(all_found, "survey: finds a Vector2, an int key and a pool array %s" % [found])
 	var was_on := RunPartCodec.survey_on()
 	RunPartCodec.set_survey(true)
-	var first := RunPartCodec.encode(odd, BIN_KEYS, "x")
+	var first := RunPartCodec.encode(odd, "x")
 	var logged: Dictionary = Engine.get_meta(RunPartCodec.SURVEY_META).logged
 	var count := logged.size()
-	var second := RunPartCodec.encode(odd, BIN_KEYS, "x")
+	var second := RunPartCodec.encode(odd, "x")
 	_t._check(
-		count >= 3 and logged.size() == count and first.data == second.data,
-		"survey: each path logged once"
+		(
+			count >= 3
+			and logged.size() == count
+			and first.data == second.data
+			and RunPartCodec.surveyed().size() == count
+		),
+		"survey: each path logged once, surveyed() lists them"
 	)
 	RunPartCodec.set_survey(was_on)
 	_t._check(RunPartCodec.survey_on() == was_on, "survey: off again")
@@ -273,7 +274,7 @@ func _test_non_finite(data: Dictionary) -> void:
 	host["players_data"] = players
 	host["bt_codec_inf"] = [INF, -INF, NAN]
 	var parts := RunPipeline.split(host)
-	var decoded := _round_trip(parts, BIN_KEYS)
+	var decoded := _round_trip(parts, "bin_keys")
 	var values = decoded.c.get("bt_codec_inf", [])
 	_t._check(
 		(
@@ -290,7 +291,7 @@ func _test_non_finite(data: Dictionary) -> void:
 	var state := RunStateCodec.deserialize(RunPipeline.join(decoded))
 	var player = state.get("players_data", [null])[0]
 	_t._check(player is Object and is_nan(player.current_xp), "bin_keys: the game keeps a NaN xp")
-	var json := _round_trip(parts, JSON_FORMAT)
+	var json := _round_trip(parts, "json")
 	_t._check(
 		json.p0.current_xp == 0.0 and json.c.bt_codec_inf == [0.0, 0.0, 0.0],
 		"json: NaN and inf arrive as 0 (FiniteJson)"
@@ -310,7 +311,6 @@ func _test_deserialized_host() -> void:
 func _measure(data: Dictionary) -> void:
 	var parts := RunPipeline.split(data)
 	for name in FORMATS:
-		var format: int = FORMATS[name]
 		var encode_usec := []
 		var decode_usec := []
 		var raw := 0
@@ -319,12 +319,12 @@ func _measure(data: Dictionary) -> void:
 			var payloads := {}
 			var started := OS.get_ticks_usec()
 			for key in parts:
-				payloads[key] = RunPartCodec.encode(parts[key], format, key)
+				payloads[key] = _encode(parts[key], name, key)
 			encode_usec.append(OS.get_ticks_usec() - started)
 			var values := {}
 			started = OS.get_ticks_usec()
 			for key in payloads:
-				values[key] = RunPartCodec.decode(payloads[key], format)[0]
+				values[key] = _decode(payloads[key], name)
 			decode_usec.append(OS.get_ticks_usec() - started)
 			raw = 0
 			packed = 0
@@ -452,18 +452,6 @@ func _test_malformed() -> void:
 	_t._check(
 		RunPartCodec.from_bytes(sample)[0] is Dictionary, "bin_keys: the sample itself decodes"
 	)
-	var json_cases := {
-		"text cut in half": text.subarray(0, text.size() / 2 - 1),
-		"256 random bytes": random,
-		"a JSON string": JSON.print("text").to_utf8(),
-		"bin_keys bytes": sample,
-		"arrays nested %d deep" % DEPTH: JsonDepth.repeated("[", DEPTH).to_utf8(),
-	}
-	for what in json_cases:
-		_t._check(
-			_refused(RunPartCodec.from_bytes(json_cases[what], JSON_FORMAT)),
-			"json: %s is null" % what
-		)
 	_test_payloads(sample, random)
 
 
@@ -493,13 +481,27 @@ func _test_payloads(sample: PoolByteArray, random: PoolByteArray) -> void:
 	_t._check(RunPartCodec.decode(good)[0] is Dictionary, "payload: the sample itself decodes")
 
 
-func _round_trip(parts: Dictionary, format: int) -> Dictionary:
+func _round_trip(parts: Dictionary, format: String) -> Dictionary:
 	var decoded := {}
 	for key in parts:
-		var value = RunPartCodec.decode(RunPartCodec.encode(parts[key], format, key), format)[0]
+		var value = _decode(_encode(parts[key], format, key), format)
 		if value != null:
 			decoded[key] = value
 	return decoded
+
+
+# A part as it travelled in format (FORMATS).
+static func _encode(part, format: String, key: String) -> Dictionary:
+	if format == "json":
+		return RunPartCodec.pack(FiniteJson.to_text(part, key).to_utf8())
+	return RunPartCodec.encode(part, key)
+
+
+static func _decode(payload: Dictionary, format: String):
+	if format == "json":
+		var bytes: PoolByteArray = payload.data.decompress(payload.size, File.COMPRESSION_ZSTD)
+		return JSON.parse(bytes.get_string_from_utf8()).result
+	return RunPartCodec.decode(payload)[0]
 
 
 # Paths of the non-String keys of the players' effects (nested too) and active_sets in a run

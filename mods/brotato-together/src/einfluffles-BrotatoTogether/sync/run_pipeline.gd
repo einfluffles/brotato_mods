@@ -5,7 +5,7 @@ extends Reference
 #
 # Host (RunCache.update, pack_all): split(data) -> per part whose hash changed compact(key, part)
 #   (gear and shop entries by id, RunGearIds) -> shape(part) -> encode(key, shaped) (bin_keys,
-#   RunPartCodec) -> id(bytes); entry() keeps the result as the host sends it. RunSender makes a
+#   RunPartCodec) -> id(bytes) (from their MD5); entry() keeps the result as the host sends it. RunSender makes a
 #   patch of it per peer (patch()), from the entries' values as a client decodes them.
 # Client (RunStore._raw, state_for): decode(size, data) -> expand(key, raw) -> join(parts); a
 #   patched part is checked against the host's bytes (check()).
@@ -19,7 +19,9 @@ const RunPartCodec := preload(
 )
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const MAX_ANNOUNCE := 1024  # base checks in one run (RunSender); a client ignores more
-const MAX_KEYS := 32  # parts in one run and keys a RunStore holds (each decodes to MAX_SIZE)
+const MAX_PLAYERS := 4  # the game's (CoopService.UI_MAX_PLAYER_COUNT)
+# Parts in one run and keys a RunStore holds: c, s, t and a p and a g part per player.
+const MAX_KEYS := 11
 # Entries by id in one part: each expands to a whole item (about 2 KB). A late run has about 300
 # per player.
 const MAX_ENTRIES := 4096
@@ -60,26 +62,36 @@ static func shape(part):
 # shape()'s result as it travels (bin_keys): what its id measures and what is compressed. key: the
 # part's name in the survey's paths.
 static func encode(key: String, shaped) -> PoolByteArray:
-	return RunPartCodec.to_bytes(shaped, RunPartCodec.Format.BIN_KEYS, key, true)
+	return RunPartCodec.to_bytes(shaped, key, true)
 
 
-# A part's id: [hash, size] of the bytes sent. Ids are compared, never the content.
+# A part's id: [63 bits of the MD5 of the bytes sent, their size]. Ids are compared, never the
+# content. Not hash(bytes): it is linear, an int that moves by a multiple of 8447 keeps it.
 static func id(bytes: PoolByteArray) -> Array:
-	return [hash(bytes), bytes.size()]
+	return id_of(md5(bytes), bytes.size())
 
 
-# A part as the host keeps it: {hash (of the part as split() made it), id, size, data, bytes}
-# (encoded and compressed once; bytes: its encode() when already done).
+# id() from the bytes' MD5 (sum) and size.
+static func id_of(sum: PoolByteArray, size: int) -> Array:
+	var buffer := StreamPeerBuffer.new()
+	buffer.data_array = sum
+	return [buffer.get_64() & 0x7FFFFFFFFFFFFFFF, size]
+
+
+# A part as the host keeps it: {hash (of the part as split() made it), id, size, data, bytes, md5}
+# (encoded, hashed and compressed once; bytes: its encode() when already done).
 static func entry(part, part_hash: int, bytes := PoolByteArray()) -> Dictionary:
 	if bytes.empty():
 		bytes = encode("", shape(part))
 	var packed := RunPartCodec.pack(bytes)
+	var sum := md5(bytes)
 	return {
 		"hash": part_hash,
-		"id": id(bytes),
+		"id": id_of(sum, bytes.size()),
 		"size": packed.size,
 		"data": packed.data,
 		"bytes": bytes,
+		"md5": sum,
 	}
 
 
@@ -93,15 +105,18 @@ static func value_of(entry: Dictionary):
 
 
 # The patch from entry old (what the peer has) to new as it travels ({size, data, base, check,
-# bytes, md5}: base old's id, check hash() of new's value, bytes [hash, size] and md5 of new's
-# bytes: a peer's variant of a part has the part's id, not its own), or null when its bytes are not
-# under half of new's.
+# md5}: base old's id, check hash() of new's value, md5 that of new's bytes: a peer's variant of a
+# part has the part's id, not its own), or null when its bytes are not under half of new's, or
+# when diff finds the values equal although their bytes differ (then new goes whole).
 static func patch(old: Dictionary, new: Dictionary):
 	var before = value_of(old)
 	var after = value_of(new)
 	if before == null or after == null:
 		return null
-	var bytes := var2bytes(RunDiff.diff(before, after, RunDiff.STRICT))
+	var node = RunDiff.diff(before, after, RunDiff.STRICT)
+	if node == null:
+		return null
+	var bytes := var2bytes(node)
 	if bytes.size() * 2 >= new.size:
 		return null
 	var packed := RunPartCodec.pack(bytes)
@@ -112,32 +127,25 @@ static func patch(old: Dictionary, new: Dictionary):
 		"data": packed.data,
 		"base": old.id.duplicate(),
 		"check": hash(after),
-		"bytes": id(new.bytes),
 		"md5": new.md5,
 	}
 
 
-# "" when value (a part patched on a client) is what the host encoded: the same bytes ([hash,
-# size], the patch's bytes), the same hash() of the value (its check) and the same MD5 of the
-# bytes; else why not. hash() of bytes is linear and of a value blind to some changes (null and
-# false, docs/implementation.md, "Patches"); MD5 is not. bytes: var2bytes(value) when known
-# (dict_bytes), else it is encoded here.
+# "" when value (a part patched on a client) is what the host encoded: the same MD5 of its bytes
+# and the same hash() of the value (the patch's check); else why not. hash() of a value is blind
+# to some changes (null and false, docs/implementation.md, "Patches"); the bytes' MD5 is not.
+# bytes: var2bytes(value) when known (dict_bytes), else it is encoded here.
 static func check(value, part: Dictionary, bytes = null) -> String:
 	if typeof(part.get("check")) != TYPE_INT or typeof(part.get("md5")) != TYPE_RAW_ARRAY:
-		return "the patch has no check"
-	var sum = part.get("bytes")
-	if typeof(sum) != TYPE_ARRAY or sum.size() != 2:
 		return "the patch has no check"
 	if bytes == null:
 		bytes = var2bytes(value)
 	if typeof(bytes) != TYPE_RAW_ARRAY:
 		return "the patched part does not encode"
-	if not RunParts.same_id(id(bytes), sum):
-		return "the patched part's bytes are not the host's"
+	if md5(bytes) != part.md5:
+		return "the patched part's bytes are not the host's (MD5)"
 	if hash(value) != part.check:
 		return "the patched part does not hash as the host's"
-	if md5(bytes) != part.md5:
-		return "the patched part's MD5 is not the host's"
 	return ""
 
 

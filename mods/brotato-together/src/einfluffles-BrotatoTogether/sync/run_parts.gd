@@ -8,8 +8,9 @@ extends Reference
 #     of one of them does not send the whole "c" again;
 #   per player p "g<p>": {weapons, items} (the big lists);
 #   per player p "p<p>": the rest of the player's dictionary (weapons and items kept as null, so
-#     that join puts them back at their place and the JSON text is the same).
-# A part's id is [hash(part), length of its JSON text]: ids are compared, never the content.
+#     that join puts them back at their place).
+# A part's id is [63 bits of the MD5 of its bytes as sent, their size] (RunPipeline.id): ids are
+# compared, never the content.
 # The stages a part goes through (encode, id, decode, ...): run_pipeline.gd. The host's record of
 # what each peer has: run_sender.gd. The client's parts and the run they make: run_store.gd.
 #
