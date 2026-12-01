@@ -4,10 +4,12 @@ extends Reference
 # acceptance numbers come from real saves). Seeded as the replay seeds them, so that two builds
 # capture the same states.
 
-const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
+const RunPartCodec := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 )
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
@@ -21,6 +23,7 @@ const LATE_ITEMS := 240  # per player
 const WAVES := 3  # states of the saves sequence
 const REPEAT := 5  # replays per sequence: times are their median
 const PEER := 4646
+const TIMED := 5
 
 
 # link: run_delta_tests.gd's Link class (a host and a client per peer).
@@ -34,7 +37,7 @@ static func run(tree: SceneTree, link: GDScript):
 				item = curse.curse_item(item, 0, true, RunFixture.CURSE_MODIFIER)
 			RunData.add_item(item, p)
 	RunData.current_wave = 40
-	_depth_numbers()
+	_part_numbers()
 	var sequences = Sequences.new(tree)
 	var saves := []
 	for wave in WAVES:
@@ -77,30 +80,40 @@ static func run(tree: SceneTree, link: GDScript):
 		print("  info:   of the later parse, base checks of new ids: %s ms" % checks)
 
 
-# How deep a late run's parts nest, and the depth guard against JSON.parse on its g0 as sent.
-static func _depth_numbers() -> void:
+# A late run's g0 as sent (compact, bin_keys): its size, and per step the median of TIMED in usec:
+# the host's encode (key_shape and var2bytes), its own decode of the bytes (RunPipeline.value_of)
+# against a deep copy of what it encoded, and the client's check of a patched copy (var2bytes,
+# hash, MD5).
+static func _part_numbers() -> void:
 	var parts := RunPipeline.split(RunStateCodec.serialize())
-	var deepest := 0
-	for key in parts:
-		var text := RunPipeline.encode(key, parts[key])
-		var levels := JsonDepth.STEP
-		while not JsonDepth.within(text, levels):
-			levels += JsonDepth.STEP
-		deepest = int(max(deepest, levels))
-	var gear := RunPipeline.encode("g0", RunPipeline.compact("g0", parts.g0, RunGearIds.new()))
-	var started := OS.get_ticks_usec()
-	for _i in 5:
-		JsonDepth.within(gear)
-	var guard := (OS.get_ticks_usec() - started) / 5
-	started = OS.get_ticks_usec()
-	for _i in 5:
-		JSON.parse(gear)
-	print(
-		(
-			"  info: late parts nest at most %d levels; g0 as sent (%d KB): guard %d usec, parse %d"
-			% [deepest, gear.length() / 1024, guard, (OS.get_ticks_usec() - started) / 5]
-		)
-	)
+	var gear = RunPipeline.compact("g0", parts.g0, RunGearIds.new())
+	var bytes := RunPipeline.encode("g0", RunPipeline.shape(gear))
+	var times := {"encode": [], "decode": [], "copy": [], "bytes": [], "hash": [], "md5": []}
+	for _i in TIMED:
+		var started := OS.get_ticks_usec()
+		var shaped = RunPipeline.shape(gear)
+		RunPipeline.encode("g0", shaped)
+		times.encode.append(OS.get_ticks_usec() - started)
+		started = OS.get_ticks_usec()
+		var value = RunPartCodec.from_bytes(bytes)[0]
+		times.decode.append(OS.get_ticks_usec() - started)
+		started = OS.get_ticks_usec()
+		shaped.duplicate(true)
+		times.copy.append(OS.get_ticks_usec() - started)
+		started = OS.get_ticks_usec()
+		var again := var2bytes(value)
+		times.bytes.append(OS.get_ticks_usec() - started)
+		started = OS.get_ticks_usec()
+		hash(value)
+		times.hash.append(OS.get_ticks_usec() - started)
+		started = OS.get_ticks_usec()
+		RunPipeline.md5(again)
+		times.md5.append(OS.get_ticks_usec() - started)
+	var line := "  info: late g0 as sent: %d KB;" % (bytes.size() / 1024)
+	for step in times:
+		times[step].sort()
+		line += " %s %d" % [step, times[step][TIMED / 2]]
+	print(line + " usec")
 
 
 # The client's time in RunGearIds.accept over a sequence's later states (once per id and session:

@@ -4,21 +4,22 @@ extends Reference
 # (docs/implementation.md, "Run state pipeline").
 #
 # Host (RunCache.update, pack_all): split(data) -> per part whose hash changed compact(key, part)
-#   (gear and shop entries by id, RunGearIds) -> encode(key, part) -> id(part_hash, encoded);
-#   entry() keeps the result as the host sends it. RunSender makes a patch of it per peer.
-# Client (RunStore._raw, state_for): decode(size, data) -> expand(key, raw) -> join(parts).
+#   (gear and shop entries by id, RunGearIds) -> shape(part) -> encode(key, shaped) (bin_keys,
+#   RunPartCodec) -> id(bytes); entry() keeps the result as the host sends it. RunSender makes a
+#   patch of it per peer (patch()), from the entries' values as a client decodes them.
+# Client (RunStore._raw, state_for): decode(size, data) -> expand(key, raw) -> join(parts); a
+#   patched part is checked against the host's bytes (check()).
 #   RunStore.state_for joins only the players whose parts changed (RunParts.put_back and
 #   RunParts.merge, join's pieces) and keeps the others.
 
-const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
-const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
 const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
-const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
-const RunStateCodec := preload(
-	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
+const RunPartCodec := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 )
+const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const MAX_ANNOUNCE := 1024  # base checks in one run (RunSender); a client ignores more
+const MAX_KEYS := 32  # parts in one run (RunStore refuses more: each decodes to MAX_SIZE)
 const HOST_GEAR_IDS := "bt_host_gear_ids"  # Engine meta: the host's RunGearIds
 
 
@@ -38,7 +39,7 @@ static func host_gear_ids():
 	return held
 
 
-# A part as it travels, before its text is printed: the entries of "g<N>" and "s" by id
+# A part as it travels, before it is encoded: the entries of "g<N>" and "s" by id
 # (RunGearIds.compact_part, full_ids: those in full), other parts as they are. gear_ids null: the
 # part itself. Shares data with part: read only.
 static func compact(key: String, part, gear_ids = null, full_ids := {}):
@@ -47,30 +48,99 @@ static func compact(key: String, part, gear_ids = null, full_ids := {}):
 	return gear_ids.compact_part(key, part, full_ids)
 
 
-# The part as text: what its id measures and what is compressed. key: the part's name in the
-# warning paths of FiniteJson ("" in none).
-static func encode(key: String, part) -> String:
-	return FiniteJson.to_text(part, key)
+# part with string keys where the game's deserializer reads them (RunPartCodec.key_shape: a
+# player's effects and active_sets). Copies only those; read only.
+static func shape(part):
+	return RunPartCodec.key_shape(part)
 
 
-# A part's id: [hash(part), length of its encoded text]. Ids are compared, never the content.
-static func id(part_hash: int, encoded: String) -> Array:
-	return [part_hash, encoded.length()]
+# shape()'s result as it travels (bin_keys): what its id measures and what is compressed. key: the
+# part's name in the survey's paths.
+static func encode(key: String, shaped) -> PoolByteArray:
+	return RunPartCodec.to_bytes(shaped, RunPartCodec.Format.BIN_KEYS, key, true)
 
 
-# A part as the host keeps it: {hash, id, size, data, text} (encoded and compressed once; text:
-# its encode() when already done).
-static func entry(part, part_hash: int, text := "") -> Dictionary:
-	if text == "":
-		text = encode("", part)
-	var packed := RunStateCodec.pack(text)
+# A part's id: [hash, size] of the bytes sent. Ids are compared, never the content.
+static func id(bytes: PoolByteArray) -> Array:
+	return [hash(bytes), bytes.size()]
+
+
+# A part as the host keeps it: {hash (of the part as split() made it), id, size, data, bytes}
+# (encoded and compressed once; bytes: its encode() when already done).
+static func entry(part, part_hash: int, bytes := PoolByteArray()) -> Dictionary:
+	if bytes.empty():
+		bytes = encode("", shape(part))
+	var packed := RunPartCodec.pack(bytes)
 	return {
 		"hash": part_hash,
-		"id": id(part_hash, text),
+		"id": id(bytes),
 		"size": packed.size,
 		"data": packed.data,
-		"text": text,
+		"bytes": bytes,
 	}
+
+
+# An entry's part as a client decodes it, decoded from its bytes once (null when they do not
+# decode). The host diffs these, not what it encoded: those share containers with the game's data,
+# which changes some of them in place later (RunData.elites_spawn's entries, for one).
+static func value_of(entry: Dictionary):
+	if not entry.has("value"):
+		entry["value"] = RunPartCodec.from_bytes(entry.bytes)[0]
+	return entry.value
+
+
+# The patch from entry old (what the peer has) to new as it travels ({size, data, base, check,
+# bytes, md5}: base old's id, check hash() of new's value, bytes [hash, size] and md5 of new's
+# bytes: a peer's variant of a part has the part's id, not its own), or null when its bytes are not
+# under half of new's.
+static func patch(old: Dictionary, new: Dictionary):
+	var before = value_of(old)
+	var after = value_of(new)
+	if before == null or after == null:
+		return null
+	var bytes := var2bytes(RunDiff.diff(before, after, RunDiff.STRICT))
+	if bytes.size() * 2 >= new.size:
+		return null
+	var packed := RunPartCodec.pack(bytes)
+	if not new.has("md5"):
+		new["md5"] = md5(new.bytes)
+	return {
+		"size": packed.size,
+		"data": packed.data,
+		"base": old.id.duplicate(),
+		"check": hash(after),
+		"bytes": id(new.bytes),
+		"md5": new.md5,
+	}
+
+
+# "" when value (a part patched on a client) is what the host encoded: the same bytes ([hash,
+# size], the patch's bytes), the same hash() of the value (its check) and the same MD5 of the
+# bytes; else why not. hash() of bytes is linear and of a value blind to some changes (null and
+# false, docs/implementation.md, "Patches"); MD5 is not.
+static func check(value, part: Dictionary) -> String:
+	if typeof(part.get("check")) != TYPE_INT or typeof(part.get("md5")) != TYPE_RAW_ARRAY:
+		return "the patch has no check"
+	var sum = part.get("bytes")
+	if typeof(sum) != TYPE_ARRAY or sum.size() != 2:
+		return "the patch has no check"
+	var bytes = var2bytes(value)
+	if typeof(bytes) != TYPE_RAW_ARRAY:
+		return "the patched part does not encode"
+	if not RunParts.same_id(id(bytes), sum):
+		return "the patched part's bytes are not the host's"
+	if hash(value) != part.check:
+		return "the patched part does not hash as the host's"
+	if md5(bytes) != part.md5:
+		return "the patched part's MD5 is not the host's"
+	return ""
+
+
+static func md5(bytes: PoolByteArray) -> PoolByteArray:
+	var context := HashingContext.new()
+	context.start(HashingContext.HASH_MD5)
+	context.update(bytes)
+	return context.finish()
 
 
 # Every part of data in the wire format (RunParts' header) with the base checks of the ids it
@@ -82,7 +152,7 @@ static func pack_all(data: Dictionary, gear_ids = null) -> Dictionary:
 	var run := {"ids": {}, "parts": {}, "bases": {}}
 	for key in parts:
 		var part = compact(key, parts[key], gear_ids)
-		var packed := entry(part, hash(parts[key]), encode(key, part))
+		var packed := entry(part, hash(parts[key]), encode(key, shape(part)))
 		run.ids[key] = packed.id
 		run.parts[key] = {"size": packed.size, "data": packed.data}
 		for my_id in RunGearIds.ids_in(key, part):
@@ -90,20 +160,10 @@ static func pack_all(data: Dictionary, gear_ids = null) -> Dictionary:
 	return run
 
 
-# A stored part's or a patch's value: [value, ""], or [null, why] when it cannot be read. The text
-# is not parsed when it nests deeper than JsonDepth.MAX_DEPTH.
+# A stored part's or a patch's value: [value, ""], or [null, why] when it cannot be read
+# (RunPartCodec.decode: size capped, objects off, at most 1024 levels deep).
 static func decode(size: int, data: PoolByteArray) -> Array:
-	var text := data.decompress(size, File.COMPRESSION_ZSTD).get_string_from_utf8()
-	if not JsonDepth.within(text):
-		var why := "nested deeper than %d levels, or brackets that do not pair"
-		return [null, why % JsonDepth.MAX_DEPTH]
-	var result := JSON.parse(text)
-	if result.error != OK:
-		return [
-			null,
-			"%s (JSON error %d at line %d)" % [result.error_string, result.error, result.error_line],
-		]
-	return [result.result, ""]
+	return RunPartCodec.decode({"size": size, "data": data})
 
 
 # A decoded part as split() made it: {"value": the part or null, "need": ids gear_ids cannot
@@ -188,9 +248,57 @@ static func _list(
 			for i in range(start + deleted, old.size()):
 				list.append(old[i])
 			return [true, list]
+		RunDiff.SPLICES:
+			return _splices(key, field, old, new, node, level, gear_ids, result)
 		RunDiff.ELEMENTS:
 			return _elements_patched(key, field, old, new, node, level, gear_ids, result)
 	return [false, null]
+
+
+# _list for several splices: only the values they insert are expanded.
+static func _splices(
+	key: String, field: String, old: Array, new: Array, node: Array, level: int, gear_ids,
+	result: Dictionary
+) -> Array:
+	if node.size() != 2 or typeof(node[1]) != TYPE_ARRAY:
+		return [false, null]
+	var plan := []  # [old index to copy up to, deleted, new index of the inserted, count]
+	var at := 0
+	var shift := 0
+	var inserted := []
+	for splice in node[1]:
+		if typeof(splice) != TYPE_ARRAY or splice.size() != 3 or typeof(splice[2]) != TYPE_ARRAY:
+			return [false, null]
+		var start := int(splice[0])
+		var deleted := int(splice[1])
+		var count: int = splice[2].size()
+		if start < at or deleted < 0 or start + deleted > old.size():
+			return [false, null]
+		if start + shift + count > new.size():
+			return [false, null]
+		for i in count:
+			inserted.append(new[start + shift + i])
+		plan.append([start, deleted, count])
+		shift += count - deleted
+		at = start + deleted
+	if old.size() + shift != new.size():
+		return [false, null]
+	var made := _elements(key, field, inserted, level, gear_ids, result)
+	if not made[0]:
+		return made
+	var list := []
+	var next := 0
+	at = 0
+	for step in plan:
+		for i in range(at, step[0]):
+			list.append(old[i])
+		for i in step[2]:
+			list.append(made[1][next + i])
+		next += step[2]
+		at = step[0] + step[1]
+	for i in range(at, old.size()):
+		list.append(old[i])
+	return [true, list]
 
 
 static func _elements_patched(

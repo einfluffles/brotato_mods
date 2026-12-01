@@ -40,6 +40,9 @@ const BIG_PART := 400 * 1024  # characters of JSON text
 const SMALL_PATCH := 200  # bytes, before compression
 const SHOWN := 3  # failing cases named per check
 const AMPLIFY_MSEC := 1000  # a refusal is immediate; the probes took 20 s and 118 s before
+const SPLICES := "m"  # RunDiff.SPLICES
+const LONG_LIST := 20000
+const LONG_LIST_MSEC := 3000
 
 var _t: Node = null
 var _rng := RandomNumberGenerator.new()
@@ -62,6 +65,9 @@ func run(_together: Node):
 	_test_malformed()
 	_test_limits()
 	_test_fuzz()
+	_test_lists()
+	_test_list_fuzz()
+	_test_list_cost()
 	_fixture.setup(_t)
 	yield(_test_fixture(), "completed")
 	_fixture.teardown()
@@ -320,6 +326,16 @@ func _test_malformed() -> void:
 		[dict, ["d", {"a": ["a", [[0, ["q"]]]]}, []], "a bad node deep inside"],
 		[list, ["a", [[1, replace], [1, replace]]], "an index twice"],
 		[list, ["a", [[2, replace], [0, replace]]], "indices descending"],
+		[list, ["m", []], "no splices"],
+		[list, ["m", 5], "splices that are not a list"],
+		[list, ["m", [[0, 0]]], "a splice without values in m"],
+		[list, ["m", [5]], "a splice that is not a list in m"],
+		[list, ["m", [[0, 2, []], [1, 0, [4]]]], "splices that overlap"],
+		[list, ["m", [[2, 0, []], [0, 1, []]]], "splices descending"],
+		[list, ["m", [[2, 2, []]]], "a splice in m past the end"],
+		[list, ["m", [[-1, 0, []]]], "a negative splice in m"],
+		[list, ["m", [[0, 0, []]], 1], "m with one more value"],
+		[dict, ["m", [[0, 0, []]]], "splices for a dictionary"],
 	]
 	for case in cases:
 		var before := var2bytes(case[0])
@@ -415,6 +431,166 @@ func _test_limits() -> void:
 		RunDiff.try_apply(zeros, ["a", pairs], RunDiff.STRICT)[1] != "",
 		"limits: a patch of %d nodes is refused" % (RunDiff.MAX_NODES + 1)
 	)
+
+
+# The game's list edits that keep a list's size (an item consumed or mutated: removed from the
+# middle, its successor appended), an insert in the middle and a few others: patches that send only
+# what was added, and apply to new.
+func _test_lists() -> void:
+	var items := _items(60)
+	var added := {"my_id": "item_new", "value": 99, "effects": [{"key": "stat_luck", "value": 3}]}
+	var shifted: Array = items.duplicate()
+	shifted.remove(20)
+	shifted.append(added)
+	var inserted: Array = items.duplicate()
+	inserted.insert(30, added)
+	var twice: Array = items.duplicate()
+	twice.remove(40)
+	twice.remove(10)
+	twice.append(added)
+	twice.append(items[0])
+	var front: Array = items.duplicate()
+	front.pop_front()
+	front.append(added)
+	var in_place: Array = items.duplicate(true)
+	in_place[25].value += 1
+	var cases := [
+		["one removed from the middle, one appended", shifted, SPLICES, 1],
+		["one inserted in the middle", inserted, RunDiff.SPLICE, 1],
+		["two removed, two appended", twice, SPLICES, 2],
+		["the first removed, one appended", front, SPLICES, 1],
+		["one changed in place", in_place, RunDiff.ELEMENTS, 1],
+	]
+	for case in cases:
+		for mode in [RunDiff.STRICT, RunDiff.AS_JSON]:
+			var patch = RunDiff.diff(items, case[1], mode)
+			var sent := _sets(patch)
+			var ok: bool = (
+				typeof(patch) == TYPE_ARRAY
+				and patch[0] == case[2]
+				and sent.size() == case[3]
+				and _applies(items, patch, case[1], mode)
+				and _applies(items, bytes2var(var2bytes(patch)), case[1], mode)
+			)
+			_t._check(
+				ok,
+				"lists, mode %d: %s: %s, %d values sent (%d B)"
+				% [mode, case[0], patch[0] if patch else null, sent.size(), var2bytes(patch).size()]
+			)
+	var rerolled := _items(60, "other")
+	var patch = RunDiff.diff(items, rerolled, RunDiff.STRICT)
+	_t._check(
+		_applies(items, patch, rerolled, RunDiff.STRICT),
+		"lists: every element replaced (a reroll) still applies (%s)" % patch[0]
+	)
+
+
+# Random edits of lists (removals, inserts, appends, changes in place, moves) of small values,
+# items and duplicates: apply(old, diff(old, new)) is new in both modes, also after var2bytes.
+func _test_list_fuzz() -> void:
+	var bad := []
+	var tags := {}
+	for i in PAIRS:
+		var old := []
+		for _j in _rng.randi_range(0, 40):
+			old.append(_list_value())
+		var new: Array = old.duplicate(true)
+		for _edit in _rng.randi_range(1, 6):
+			var at := _rng.randi_range(0, new.size())
+			match _rng.randi() % 6:
+				0:
+					if at < new.size():
+						new.remove(at)
+				1:
+					new.insert(at, _list_value())
+				2:
+					new.append(_list_value())
+				3:
+					if at < new.size():
+						new[at] = _list_value()
+				4:
+					if at < new.size():
+						var moved = new[at]
+						new.remove(at)
+						new.insert(_rng.randi_range(0, new.size()), moved)
+				_:
+					if at < new.size() and typeof(new[at]) == TYPE_DICTIONARY:
+						new[at]["value"] = _rng.randi_range(0, 3)
+		var mode: int = RunDiff.STRICT if i % 2 == 0 else RunDiff.AS_JSON
+		var before := var2bytes(old)
+		var patch = RunDiff.diff(old, new, mode)
+		if patch != null:
+			tags[patch[0]] = tags.get(patch[0], 0) + 1
+		var ok := _applies(old, patch, new, mode) and var2bytes(old) == before
+		if mode == RunDiff.STRICT:
+			ok = ok and _applies(old, bytes2var(var2bytes(patch)), new, mode)
+		if not ok:
+			bad.append(i)
+	_t._check(
+		bad.empty(),
+		"list fuzz: %d edited lists, patch(old) is new %s (nodes %s)" % [PAIRS, _shown(bad), tags]
+	)
+
+
+func _list_value():
+	match _rng.randi() % 4:
+		0:
+			return _rng.randi_range(0, 5)
+		1:
+			return ["item_%d" % _rng.randi_range(0, 5)]
+	return {"my_id": "item_%d" % _rng.randi_range(0, 8), "value": _rng.randi_range(0, 3)}
+
+
+# The diff of long lists stays linear: one removal and an append in 20000 elements, and more edits
+# than RunDiff.MAX_EDITS spread over them (the edit script search gives up).
+func _test_list_cost() -> void:
+	var long := []
+	for i in LONG_LIST:
+		long.append(["item_%d" % i])
+	var shifted: Array = long.duplicate()
+	shifted.remove(LONG_LIST / 2)
+	shifted.append(["item_new"])
+	var scattered: Array = long.duplicate()
+	for i in range(0, LONG_LIST, LONG_LIST / (RunDiff.MAX_EDITS * 2)):
+		scattered[i] = ["changed_%d" % i]
+	for case in [["one removal and an append", shifted], ["scattered changes", scattered]]:
+		var started := OS.get_ticks_msec()
+		var patch = RunDiff.diff(long, case[1], RunDiff.STRICT)
+		var msec := OS.get_ticks_msec() - started
+		_t._check(
+			_applies(long, patch, case[1], RunDiff.STRICT) and msec < LONG_LIST_MSEC,
+			"list cost: %d elements, %s: %d ms (%s, %d B)"
+			% [LONG_LIST, case[0], msec, patch[0], var2bytes(patch).size()]
+		)
+
+
+func _items(count: int, prefix := "item") -> Array:
+	var items := []
+	for i in count:
+		items.append({"my_id": "%s_%d" % [prefix, i], "value": i, "effects": [{"key": "k", "value": i}]})
+	return items
+
+
+# The values a patch sends whole: "=" nodes and splice values.
+static func _sets(node) -> Array:
+	var found := []
+	if typeof(node) != TYPE_ARRAY or node.empty():
+		return found
+	match node[0]:
+		RunDiff.SET:
+			found.append(node[1])
+		RunDiff.DICT:
+			for key in node[1]:
+				found.append_array(_sets(node[1][key]))
+		RunDiff.ELEMENTS:
+			for pair in node[1]:
+				found.append_array(_sets(pair[1]))
+		RunDiff.SPLICE:
+			found.append_array(node[3])
+		SPLICES:
+			for splice in node[1]:
+				found.append_array(splice[2])
+	return found
 
 
 # Patches of random pairs with random damage, applied to their base or to another value: no

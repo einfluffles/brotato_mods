@@ -1,7 +1,7 @@
 extends Reference
 # Structural patches of run state values (docs/implementation.md, "Patches"): diff(old, new) gives
 # a patch that turns old into new, apply(base, patch) applies one. Ported from PoC 1's
-# poc_diff.gd (branch poc/run-state-delta). Nothing sends patches yet.
+# poc_diff.gd (branch poc/run-state-delta). RunSender and RunStore send run parts with it.
 #
 # A patch node is an array:
 #   ["=", value]                     the value replaced
@@ -10,6 +10,9 @@ extends Reference
 #   ["a", [[index, node], ...]]      an array of unchanged size: these elements patched, indices
 #                                    strictly ascending
 #   ["x", start, deleted, [values]]  an array splice (an append is ["x", size, 0, [...]])
+#   ["m", [[start, deleted, [values]], ...]]  several splices, starts in base's indices, each at
+#                                    or after the end of the one before (a removal from the middle
+#                                    and an append: the elements between keep their values)
 # diff gives null when old and new are equal, and apply(base, null) is base.
 #
 # Two comparison modes, chosen by the caller (the same one for diff and apply):
@@ -45,6 +48,10 @@ const SET := "="
 const DICT := "d"
 const ELEMENTS := "a"
 const SPLICE := "x"
+const SPLICES := "m"
+# Edits (removals plus insertions) an array diff looks for between the common start and end of
+# two lists; more go as one splice or element by element. Its work grows with list size times this.
+const MAX_EDITS := 16
 # Types same() compares with ==; the others (but containers and floats) by var2bytes.
 const PLAIN_TYPES := [TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_STRING, TYPE_OBJECT]
 
@@ -243,13 +250,6 @@ static func _order_kept(old: Dictionary, new: Dictionary) -> bool:
 static func _diff_array(old: Array, new: Array, ctx: Dictionary, depth: int):
 	var old_size := old.size()
 	var new_size := new.size()
-	if old_size == new_size:
-		var subs := []
-		for i in old_size:
-			var sub = _diff(old[i], new[i], ctx, depth + 1)
-			if sub != null:
-				subs.append([i, sub])
-		return _node(ctx, [ELEMENTS, subs]) if not subs.empty() else null
 	var common := int(min(old_size, new_size))
 	var start := 0
 	while start < common and same(old[start], new[start], ctx.mode):
@@ -259,10 +259,141 @@ static func _diff_array(old: Array, new: Array, ctx: Dictionary, depth: int):
 	var last_new := new_size - 1
 	while tail < common - start and same(old[last_old - tail], new[last_new - tail], ctx.mode):
 		tail += 1
-	var inserted := []
+	var old_hashes := _hashes(old, start, old_size - tail)
+	var new_hashes := _hashes(new, start, new_size - tail)
+	var differing := 0  # equal size: elements whose hash moved
+	if old_size == new_size:
+		for i in old_hashes.size():
+			differing += 1 if old_hashes[i] != new_hashes[i] else 0
+	var hunks = _hunks(old_hashes, new_hashes)
+	var kept := old_hashes.size()
+	if hunks != null and not hunks.empty() and _matched(old, new, start, hunks, kept, ctx.mode):
+		var inserted := 0
+		var edits := 0
+		for hunk in hunks:
+			inserted += hunk[3]
+			edits += hunk[1] + hunk[3]
+		if (old_size == new_size and edits <= differing) or (
+			old_size != new_size and inserted < new_hashes.size()
+		):
+			return _splices(new, start, hunks, ctx)
+	if old_size == new_size:
+		var subs := []
+		for i in range(start, old_size - tail):
+			var sub = _diff(old[i], new[i], ctx, depth + 1)
+			if sub != null:
+				subs.append([i, sub])
+		return _node(ctx, [ELEMENTS, subs]) if not subs.empty() else null
+	var values := []
 	for i in range(start, new_size - tail):
-		inserted.append(new[i])
-	return _node(ctx, [SPLICE, start, old_size - tail - start, inserted])
+		values.append(new[i])
+	return _node(ctx, [SPLICE, start, old_size - tail - start, values])
+
+
+static func _hashes(list: Array, from: int, to: int) -> Array:
+	var hashes := []
+	hashes.resize(to - from)
+	for i in hashes.size():
+		hashes[i] = hash(list[from + i])
+	return hashes
+
+
+# The shortest edit script from a to b (lists of hashes) with at most MAX_EDITS removals plus
+# insertions (Myers' greedy algorithm, its work at most the lists' sizes times MAX_EDITS), as
+# hunks [a's index, removed, b's index, inserted] in ascending order; null when it takes more.
+static func _hunks(a: Array, b: Array):
+	var n := a.size()
+	var m := b.size()
+	var offset := MAX_EDITS + 1
+	var v := []
+	v.resize(2 * offset + 1)
+	for i in v.size():
+		v[i] = 0
+	var trace := []
+	for d in MAX_EDITS + 1:
+		trace.append(v.duplicate())
+		for k in range(-d, d + 1, 2):
+			var x: int
+			if k == -d or (k != d and v[offset + k - 1] < v[offset + k + 1]):
+				x = v[offset + k + 1]
+			else:
+				x = v[offset + k - 1] + 1
+			var y := x - k
+			while x < n and y < m and a[x] == b[y]:
+				x += 1
+				y += 1
+			v[offset + k] = x
+			if x >= n and y >= m:
+				return _backtrack(trace, n, m, offset)
+	return null
+
+
+static func _backtrack(trace: Array, n: int, m: int, offset: int) -> Array:
+	var edits := []  # [a's index, b's index, removal], last first
+	var x := n
+	var y := m
+	for d in range(trace.size() - 1, -1, -1):
+		var v: Array = trace[d]
+		var k := x - y
+		var prev_k: int
+		if k == -d or (k != d and v[offset + k - 1] < v[offset + k + 1]):
+			prev_k = k + 1
+		else:
+			prev_k = k - 1
+		var prev_x: int = v[offset + prev_k]
+		var prev_y := prev_x - prev_k
+		while x > prev_x and y > prev_y:
+			x -= 1
+			y -= 1
+		if d > 0:
+			edits.append([prev_x, prev_y, x != prev_x])
+		x = prev_x
+		y = prev_y
+	edits.invert()
+	var hunks := []
+	for edit in edits:
+		var last = hunks.back() if not hunks.empty() else null
+		if last == null or edit[0] != last[0] + last[1] or edit[1] != last[2] + last[3]:
+			last = [edit[0], 0, edit[1], 0]
+			hunks.append(last)
+		if edit[2]:
+			last[1] += 1
+		else:
+			last[3] += 1
+	return hunks
+
+
+# Whether the elements hunks keep (equal by hash) are equal in mode: a hash collision must not
+# make a patch that drops a change.
+# size: old's elements between the common start and end.
+static func _matched(
+	old: Array, new: Array, start: int, hunks: Array, size: int, mode: int
+) -> bool:
+	var i := 0
+	var j := 0
+	for hunk in hunks + [[size, 0, 0, 0]]:
+		while i < hunk[0]:
+			if not same(old[start + i], new[start + j], mode):
+				return false
+			i += 1
+			j += 1
+		i += hunk[1]
+		j += hunk[3]
+	return true
+
+
+# The node for hunks (in the lists' indices from start): one splice as "x", more as "m".
+static func _splices(new: Array, start: int, hunks: Array, ctx: Dictionary) -> Array:
+	var splices := []
+	for hunk in hunks:
+		var values := []
+		for i in hunk[3]:
+			values.append(new[start + hunk[2] + i])
+		splices.append([start + hunk[0], hunk[1], values])
+	if splices.size() == 1:
+		return _node(ctx, [SPLICE, splices[0][0], splices[0][1], splices[0][2]])
+	ctx.nodes += splices.size() - 1
+	return _node(ctx, [SPLICES, splices])
 
 
 # Ends apply with why (the first refusal counts).
@@ -295,6 +426,8 @@ static func _apply(base, node, ctx: Dictionary, depth: int):
 			return _apply_elements(base, node, ctx, depth)
 		SPLICE:
 			return _apply_splice(base, node, ctx, depth)
+		SPLICES:
+			return _apply_splices(base, node, ctx, depth)
 	return _fail(ctx, "an unknown tag", depth)
 
 
@@ -352,21 +485,37 @@ static func _apply_splice(base, node: Array, ctx: Dictionary, depth: int):
 		return _fail(ctx, "a splice for a value of type %d" % typeof(base), depth)
 	if node.size() != 4 or typeof(node[3]) != TYPE_ARRAY:
 		return _fail(ctx, "a splice of another shape", depth)
+	return _apply_splices(base, [SPLICES, [[node[1], node[2], node[3]]]], ctx, depth)
+
+
+# Each splice's start at or after the end of the one before: base is copied once.
+static func _apply_splices(base, node: Array, ctx: Dictionary, depth: int):
+	if typeof(base) != TYPE_ARRAY:
+		return _fail(ctx, "a splice for a value of type %d" % typeof(base), depth)
+	if node.size() != 2 or typeof(node[1]) != TYPE_ARRAY or node[1].empty():
+		return _fail(ctx, "splices of another shape", depth)
 	var size: int = base.size()
-	var start := _index(node[1], size, ctx.mode)
-	var deleted := _index(node[2], size, ctx.mode)
-	if start < 0 or deleted < 0 or start + deleted > size:
-		return _fail(ctx, "a splice out of range", depth)
-	var values: Array = node[3]
 	var copy := []
-	copy.resize(size - deleted + values.size())
-	for i in start:
-		copy[i] = base[i]
-	for i in values.size():
-		copy[start + i] = values[i]
-	var shift := values.size() - deleted
-	for i in range(start + deleted, size):
-		copy[i + shift] = base[i]
+	var at := 0
+	for n in node[1].size():
+		var splice = node[1][n]
+		if typeof(splice) != TYPE_ARRAY or splice.size() != 3 or typeof(splice[2]) != TYPE_ARRAY:
+			return _fail(ctx, "a splice of another shape", depth)
+		ctx.nodes += 1 if n > 0 else 0  # the node itself counted the first, as diff does
+		if ctx.nodes > MAX_NODES:
+			return _fail(ctx, "more than %d nodes" % MAX_NODES, depth)
+		var start := _index(splice[0], size, ctx.mode)
+		var deleted := _index(splice[1], size, ctx.mode)
+		if start < 0 or deleted < 0 or start + deleted > size:
+			return _fail(ctx, "a splice out of range", depth)
+		if start < at:
+			return _fail(ctx, "splices that overlap or do not ascend", depth)
+		for i in range(at, start):
+			copy.append(base[i])
+		copy.append_array(splice[2])
+		at = start + deleted
+	for i in range(at, size):
+		copy.append(base[i])
 	return copy
 
 

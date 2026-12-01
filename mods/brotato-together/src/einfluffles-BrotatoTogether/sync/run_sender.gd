@@ -3,10 +3,11 @@ extends Reference
 # what that peer lacks. One for BATTLE_START, the shop and the level-up panels (mod_main.gd): a
 # part a peer has from one of them is not sent again by another.
 #
-# A part the peer has another version of goes as a patch (RunDiff, AS_JSON) from the version it
-# has to the new one, both as the client parses their texts, when the patch's text is under half
-# the part's; else whole. A patch names the id of its base and carries hash() of the host's parse
-# of the new text, which the client checks after applying it. Gear and shop entries travel by id
+# A part the peer has another version of goes as a patch (RunDiff, STRICT) from the version it
+# has to the new one, both as the client decodes their bytes, when the patch's bytes are under half
+# the part's; else whole (RunPipeline.patch). A patch names the id of its base and carries hash()
+# of the new value and MD5 of its bytes, which the client checks after applying it with the bytes
+# of the result against the part's id (RunPipeline.check). Gear and shop entries travel by id
 # (RunCache compacts them): the base check of an id goes to a peer once, with the first part that
 # names it, at most RunPipeline.MAX_ANNOUNCE per run (the rest go to that peer in full), and an id
 # the peer asked for in full (its game has another base) is sent to it in full from then on.
@@ -25,9 +26,6 @@ const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
 )
-const RunStateCodec := preload(
-	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
-)
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
 )
@@ -44,7 +42,7 @@ var _session: Object = null
 var _stream: Object = null  # StateStream: resends the shop or panels to a peer that asked
 var _cache = null  # the RunCache whose parts run_for offers
 # steam_id -> {key: form it has}. A form is a RunCache entry, or the peer's variant of one
-# (_form), with parsed (its text parsed, once a patch needs it) and patches (made to it).
+# (_form), with value (its bytes decoded, once a patch needs it) and patches (made to it).
 var _sent := {}
 var _announced := {}  # steam_id -> {my_id: true}: base checks it was sent
 var _full := {}  # steam_id -> {my_id: true}: ids it gets in full
@@ -281,7 +279,7 @@ func _announce(steam_id: int, entry: Dictionary, bases: Dictionary) -> void:
 
 
 # The entry as this peer gets it: the entry itself, or (an id of it to go in full) its variant,
-# made from the entry's text: expanded with the host's own bases, compacted again with the
+# made from the entry's value: expanded with the host's own bases, compacted again with the
 # peer's full ids. The variant keeps the entry's id: the peer stores it under that id.
 func _form(steam_id: int, key: String, entry: Dictionary) -> Dictionary:
 	var full: Dictionary = _full.get(steam_id, {})
@@ -296,11 +294,11 @@ func _form(steam_id: int, key: String, entry: Dictionary) -> Dictionary:
 	if kept != null and kept[0] == entry and kept[1] == full.size():
 		return kept[2]
 	gear_ids.accept(gear_ids.checks(entry.ids))  # the host expands with its own bases
-	var expanded: Dictionary = gear_ids.expand_part(key, _parsed(entry))
+	var expanded: Dictionary = gear_ids.expand_part(key, RunPipeline.value_of(entry))
 	var form: Dictionary = entry
 	if expanded.value != null:
 		var part = RunPipeline.compact(key, expanded.value, gear_ids, full)
-		form = RunPipeline.entry(part, entry.hash, RunPipeline.encode(key, part))
+		form = RunPipeline.entry(part, entry.hash, RunPipeline.encode(key, RunPipeline.shape(part)))
 		form.id = entry.id
 		form["ids"] = RunGearIds.ids_in(key, part)
 	elif not _form_failed:  # the peer gets what it refused and asks again: not to be expected
@@ -314,40 +312,18 @@ func _form(steam_id: int, key: String, entry: Dictionary) -> Dictionary:
 	return form
 
 
-# The patch from old (what the peer has) to form as it travels ({size, data, base, check}), or
-# null when its text is not under half of form's. Made once per pair of forms; form keeps it under
-# old's serial, not old itself, so that no form keeps the versions before it alive.
+# The patch from old (what the peer has) to form as it travels (RunPipeline.patch), or null when
+# it is not under half of form's bytes. Made once per pair of forms; form keeps it under old's
+# serial, not old itself, so that no form keeps the versions before it alive.
 func _patch(old: Dictionary, form: Dictionary):
 	if not form.has("patches"):
 		form["patches"] = {}
 	if not old.has("serial"):
 		old["serial"] = _serial
 		_serial += 1
-	if form.patches.has(old.serial):
-		return form.patches[old.serial]
-	var result = null
-	var before = _parsed(old)
-	var after = _parsed(form)
-	if before != null and after != null:
-		var text := JSON.print(RunDiff.diff(before, after, RunDiff.AS_JSON))
-		if text.length() * 2 < form.text.length():
-			var packed := RunStateCodec.pack(text)
-			result = {
-				"size": packed.size,
-				"data": packed.data,
-				"base": old.id.duplicate(),
-				"check": hash(after),
-			}
-	form.patches[old.serial] = result
-	return result
-
-
-# A form's text as a client parses it (null when it does not parse).
-static func _parsed(form: Dictionary):
-	if not form.has("parsed"):
-		var result := JSON.parse(form.text)
-		form["parsed"] = result.result if result.error == OK else null
-	return form.parsed
+	if not form.patches.has(old.serial):
+		form.patches[old.serial] = RunPipeline.patch(old, form)
+	return form.patches[old.serial]
 
 
 func _on_message(steam_id: int, msg_type: int, body) -> void:

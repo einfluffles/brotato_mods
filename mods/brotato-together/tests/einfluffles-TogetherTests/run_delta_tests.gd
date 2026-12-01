@@ -17,6 +17,9 @@ const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
 )
+const RunPartCodec := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
+)
 const RunSender := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_sender.gd")
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
@@ -171,10 +174,11 @@ func run(_together: Node):
 
 
 # JSON.parse has no depth limit: a received text nested deeper than JsonDepth.MAX_DEPTH is refused
-# before it is parsed (a few hundred thousand levels overflow the stack).
+# before it is parsed (a few hundred thousand levels overflow the stack): the menus' run state and
+# a crate item's text. Run parts are bin_keys since protocol 38: their decoder stops at 1024 levels.
 func _test_depth() -> void:
 	var limit: int = JsonDepth.MAX_DEPTH
-	var part := RunPipeline.encode("g0", RunStateCodec.serialize().players_data[0])
+	var part := JSON.print(RunStateCodec.serialize().players_data[0])
 	var inside := "[%s]" % JSON.print(JsonDepth.repeated("[", limit + 10) + "{")
 	var cases := [
 		["[]", true, "an empty array"],
@@ -196,15 +200,16 @@ func _test_depth() -> void:
 	t._check(wrong.empty(), "depth guard: as JSON nests, strings left out (%s)" % [wrong])
 	var deep := _nest(200000)
 	var packed := RunStateCodec.pack(deep)
+	var nested := _nested_bytes(2000)
 	var started := OS.get_ticks_usec()
-	var decoded := RunPipeline.decode(packed.size, packed.data)
+	var decoded := RunPipeline.decode(nested.size, nested.data)
 	var usec := OS.get_ticks_usec() - started
 	t._check(
-		decoded[0] == null and "nested deeper" in decoded[1],
-		"depth guard: 200000 levels refused before JSON.parse (%d ms)" % (usec / 1000)
+		decoded[0] == null and decoded[1] != "",
+		"depth: a run part nested 2000 levels deep is refused (%d ms, %s)" % [usec / 1000, decoded[1]]
 	)
 	var store = RunStore.new()
-	var run := {"ids": {"c": [1, deep.length()]}, "parts": {"c": packed}}
+	var run := {"ids": {"c": [1, nested.size]}, "parts": {"c": nested}}
 	store.ingest(run)
 	t._check(
 		store.raws(run.ids).c == null and store.unreadable == 1 and store.has_unreadable(run.ids),
@@ -221,6 +226,17 @@ func _test_depth() -> void:
 
 static func _nest(levels: int) -> String:
 	return JsonDepth.repeated("[", levels) + JsonDepth.repeated("]", levels)
+
+
+# A part of levels nested arrays as bin_keys bytes ({size, data}), built byte by byte: var2bytes
+# fails past 1024 levels.
+static func _nested_bytes(levels: int) -> Dictionary:
+	var level := var2bytes([null]).subarray(0, 7)  # an array's header, one element
+	var bytes := PoolByteArray()
+	for _i in levels:
+		bytes.append_array(level)
+	bytes.append_array(var2bytes(null))
+	return RunPartCodec.pack(bytes)
 
 
 # levels nested arrays, each with an empty array before the next: no long run of "[".
@@ -281,15 +297,15 @@ static func _spoil(part: Dictionary, how: String) -> void:
 		"base":
 			part.base = [part.base[0] + 1, part.base[1]]
 		"shape":
-			var packed := RunStateCodec.pack('["a", [[0, ["=", 1]]]]')
+			var packed := RunPartCodec.pack(var2bytes(["a", [[0, ["=", 1]]]]))
 			part.size = packed.size
 			part.data = packed.data
 		"text":
-			var packed := RunStateCodec.pack('["d", {"gold": ')
+			var packed := RunPartCodec.pack(var2bytes(["d", {"gold": 1}, []]).subarray(0, 20))
 			part.size = packed.size
 			part.data = packed.data
 		"deep":
-			var packed := RunStateCodec.pack(_nest(300))
+			var packed := _nested_bytes(1100)
 			part.size = packed.size
 			part.data = packed.data
 		"no check":
@@ -649,8 +665,8 @@ func _test_front() -> void:
 	client.host = false
 	var lone = RunStore.new()
 	lone.session = client
-	var common := RunStateCodec.pack(JSON.print({"has_run_state": true}))
-	var empty := RunStateCodec.pack("{}")
+	var common := RunPartCodec.pack(var2bytes({"has_run_state": true}))
+	var empty := RunPartCodec.pack(var2bytes({}))
 	var bad := {
 		"ids": {"c": [1, 2], "s": [3, 2], "t": [4, 2]},
 		"parts": {"c": common, "s": empty, "t": empty},

@@ -2,14 +2,16 @@ extends Reference
 # One sequence of captured run states (replay_sequences.gd) sent from a host to one client through
 # brotato:together's production code, as the shop and the level-up panels send them:
 #   host:   RunCache.update (the part loop of RunCache.refresh, after the game's serialize: split,
-#           compact, encode, compress, ids), RunSender.offer, run_for and commit
+#           compact, encode (bin_keys), compress, ids), RunSender.offer, run_for (patches) and
+#           commit
 #   wire:   var2bytes of the run as run_for made it (the run of one state body)
-#   client: bytes2var ("decode"), RunStore.ingest and raws ("parse": decompress and parse what is
-#           new), RunStore.state_for ("deserialize": the game's deserializer, kept items)
+#   client: bytes2var ("decode"), RunStore.ingest and raws ("parse": decompress, decode and check
+#           what is new), RunStore.state_for ("deserialize": the game's deserializer, kept items)
 # The game's serialize is the same whatever happens after it and not in the host's time (the
 # sequence has it per state). The first replay also checks every state: the client's run state
 # against the host's under RunOracle ("exact"), and the parts the client holds, joined, against
-# the host's serialized run state as the client parses it ("parts").
+# the host's serialized run state, both printed and parsed as JSON ("parts": by-id entries expand to
+# their base's JSON-typed values, full ones keep the host's ints).
 
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunPipeline := preload(
@@ -112,7 +114,7 @@ static func replay(seq: Dictionary, check: bool) -> Array:
 			row["mismatch"] = RunOracle.mismatch(step.data, state)
 			row["exact"] = row.mismatch.empty()
 			var joined: Dictionary = RunPipeline.join(store.raws(ids)) if complete else {}
-			row["parts"] = RunOracle.same(joined, RunOracle.parsed(step.data))
+			row["parts"] = RunOracle.same(RunOracle.parsed(joined), RunOracle.parsed(step.data))
 		rows.append(row)
 	return rows
 

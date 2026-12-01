@@ -1,8 +1,10 @@
 extends Reference
 # Suite non_finite: a NaN or infinite number in the run state. Godot's JSON.print writes it as
-# nan / inf / -inf, which JSON.parse rejects. The host sends it as 0 (sync/finite_json.gd), and a
-# client keeps its run state when a part cannot be read (RunStore), so its level-up panels
-# still show. client_panels runs inside suite upgrades_change, which has the panels up.
+# nan / inf / -inf, which JSON.parse rejects. A JSON text the host sends (the menus' run state, a
+# crate item) has 0 there (sync/finite_json.gd); run parts are bin_keys since protocol 38 and carry
+# the value as it is. A client keeps its run state when a part cannot be read (RunStore), so its
+# level-up panels still show. client_panels runs inside suite upgrades_change, which has the panels
+# up.
 
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
@@ -11,12 +13,18 @@ const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
+const RunPartCodec := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
+)
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
 )
 const LATE_ITEMS := 250
 const SCANS := 20
-const BAD_TEXT := '{"a":nan}'  # a part as a host without FiniteJson printed it
+const BAD_TEXT := '{"a":nan}'  # a part that does not decode (JSON text, here unprinted)
 
 var _t: Node = null
 
@@ -155,7 +163,7 @@ func _test_warn_limits(warnings: Dictionary) -> void:
 	)
 
 
-# The host's run parts: valid JSON, the value as 0 under its path, RunData untouched.
+# The host's run parts: they decode, with the values as they are, RunData untouched.
 func _test_cache() -> void:
 	var luck: Dictionary = RunData.get_player_effects(0)
 	var max_hp: Dictionary = RunData.get_player_effects(1)
@@ -169,26 +177,32 @@ func _test_cache() -> void:
 	cache.refresh(screen)
 	var valid: bool = not cache.parts.empty()
 	for key in cache.parts:
-		valid = valid and JSON.parse(cache.parts[key].text).error == OK
-	var p0 = JSON.parse(cache.parts.p0.text).result
-	var p1 = JSON.parse(cache.parts.p1.text).result
+		valid = valid and RunPipeline.value_of(cache.parts[key]) != null
+	var p0 = RunPipeline.value_of(cache.parts.p0)
+	var p1 = RunPipeline.value_of(cache.parts.p1)
+	var luck_sent = p0.effects.get(str(Keys.stat_luck_hash))
+	var max_hp_sent = p1.effects.get(str(Keys.stat_max_hp_hash))
 	_t._check(
-		valid
-		and p0.effects.get(str(Keys.stat_luck_hash)) == 0.0
-		and p1.effects.get(str(Keys.stat_max_hp_hash)) == 0.0
-		and p1.get("current_xp") == 0.0,
-		"non-finite: the host's run parts are valid JSON, with 0 for NaN, inf and -inf"
+		(
+			valid
+			and is_nan(luck_sent)
+			and is_inf(max_hp_sent)
+			and max_hp_sent < 0
+			and is_inf(p1.get("current_xp"))
+		),
+		"non-finite: the host's run parts decode, with NaN, inf and -inf as they are"
 	)
 	_t._check(
 		is_nan(luck[Keys.stat_luck_hash]) and is_inf(max_hp[Keys.stat_max_hp_hash])
 		and is_inf(RunData.players_data[1].current_xp),
 		"non-finite: RunData keeps its values"
 	)
-	var logged: Dictionary = Engine.get_meta(FiniteJson.META_KEY).logged
+	var logged: Dictionary = (
+		Engine.get_meta(FiniteJson.META_KEY).logged if Engine.has_meta(FiniteJson.META_KEY) else {}
+	)
 	_t._check(
-		logged.has("p0.effects.stat_luck") and logged.has("p1.effects.stat_max_hp")
-		and logged.has("p1.current_xp"),
-		"non-finite: the warnings name the part and the path"
+		not logged.has("p0.effects.stat_luck") and not logged.has("p1.current_xp"),
+		"non-finite: no warning for run parts (nothing replaced)"
 	)
 	luck[Keys.stat_luck_hash] = saved[0]
 	max_hp[Keys.stat_max_hp_hash] = saved[1]
@@ -223,7 +237,7 @@ func _test_fingerprint() -> void:
 # A part that does not parse: parsed once, logged once, told apart from a missing one.
 func _test_store() -> void:
 	var store = RunStore.new()
-	var good := RunStateCodec.pack('{"x":1}')
+	var good := RunPartCodec.pack(var2bytes({"x": 1}))
 	var bad := RunStateCodec.pack(BAD_TEXT)
 	var ids := {"c": [1, 7], "p0": [2, 9]}
 	var run := {
@@ -299,12 +313,12 @@ func client_panels(suite) -> void:
 	effects[Keys.stat_luck_hash] = saved
 	var valid := true
 	for key in suite._cache.parts:
-		valid = valid and JSON.parse(suite._cache.parts[key].text).error == OK
-	_t._check(valid, "non-finite: the panels' run parts are valid JSON with a NaN in the run")
+		valid = valid and RunPipeline.value_of(suite._cache.parts[key]) != null
+	_t._check(valid, "non-finite: the panels' run parts decode with a NaN in the run")
 	_client_apply(upgrades, suite._main, body, true)
 	_t._check(
 		upgrades._local_active and upgrades.run_store.unreadable == 0,
-		"non-finite, client: the own panel runs with a NaN in the host's run (sent as 0)"
+		"non-finite, client: the own panel runs with a NaN in the host's run (sent as NaN)"
 	)
 	var newer: Dictionary = body.duplicate(true)  # a later state with an unreadable part
 	var bad := RunStateCodec.pack(BAD_TEXT)

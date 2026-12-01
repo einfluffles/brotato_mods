@@ -294,16 +294,15 @@ static func _under(emulator) -> String:
 	return control.item.my_id
 
 
-# msg with the run as it is now. A part whose JSON text did not change keeps its id: the objects
-# the client deserialized can hash differently (an int read back as a float) with the same text.
+# msg with the run as it is now. A part whose bytes did not change keeps its id.
 func _with_run(msg: Dictionary, other_page := 1) -> Dictionary:
 	var parts := RunParts.split(RunStateCodec.serialize())
 	var run := {"ids": {}, "parts": {}}
 	for key in parts:
-		var text := JSON.print(parts[key])
+		var bytes := RunPipeline.encode(key, RunPipeline.shape(parts[key]))
 		var part = _parts.get(key)
-		if part == null or part.text != text:
-			part = RunPipeline.entry(parts[key], hash(parts[key]), text)
+		if part == null or part.bytes != bytes:
+			part = RunPipeline.entry(parts[key], hash(parts[key]), bytes)
 			_parts[key] = part
 		run.ids[key] = part.id
 		run.parts[key] = {"size": part.size, "data": part.data}

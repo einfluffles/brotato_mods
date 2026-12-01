@@ -576,9 +576,9 @@ func _measure(label: String, slow_calls: int) -> float:
 		(
 			"  info: upgrades send, %s: before %.0f usec (the run encoded in every body);"
 			+ " now key %.0f usec unchanged (capture %.0f), a send reusing the run %.0f usec,"
-			+ " safety net %.0f usec once a second, a change %.0f usec (%d B of JSON)"
+			+ " safety net %.0f usec once a second, a change %.0f usec (%d B encoded)"
 		)
-		% [label, before, key, capture, reuse, net, change, _cache.text_size()]
+		% [label, before, key, capture, reuse, net, change, _cache.byte_size()]
 	)
 	return before
 

@@ -491,9 +491,9 @@ func _measure(label: String, slow_calls: int) -> void:
 	print(
 		(
 			"  info: shop check, %s: before %.0f usec per check, now %.0f usec unchanged;"
-			+ " safety net %.0f usec once a second; a change %.0f usec (%d B of JSON)"
+			+ " safety net %.0f usec once a second; a change %.0f usec (%d B encoded)"
 		)
-		% [label, before, now, net, change, _cache.text_size()]
+		% [label, before, now, net, change, _cache.byte_size()]
 	)
 	_measure_client(label, slow_calls <= 5)
 

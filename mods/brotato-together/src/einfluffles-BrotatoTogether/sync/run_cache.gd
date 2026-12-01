@@ -1,8 +1,8 @@
 extends Reference
 # Host: a section's run state, serialized only when a cheap fingerprint of it changed, a check
-# was forced, or SAFETY_NET_MSEC passed (JSON.print of a late run costs tens of ms). Only a part
-# (RunPipeline.split) whose hash changed is compacted (gear by id) and printed, and only one whose
-# text changed too is compressed and gets a new id.
+# was forced, or SAFETY_NET_MSEC passed (serializing a late run costs tens of ms). Only a part
+# (RunPipeline.split) whose hash changed is compacted (gear by id) and encoded, and only one whose
+# bytes changed too is compressed and gets a new id.
 
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
@@ -12,6 +12,9 @@ const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
 )
+const RunPartCodec := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
+)
 const LOG_NAME := "einfluffles-BrotatoTogether:RunCache"
 # What the fingerprint cannot see (a stat or effect written directly) is at most this late.
 const SAFETY_NET_MSEC := 1000
@@ -20,9 +23,9 @@ const MISS_PATHS := 6  # paths the miss warning lists
 
 var label := ""  # the screen, for the miss warning and RunSender's counters
 var title := ""  # the screen as its provider names it (the log line when it closes)
-# key -> RunPipeline.entry ({hash, id, size, data, text}) of the run state as of the last change,
+# key -> RunPipeline.entry ({hash, id, size, data, bytes}) of the run state as of the last change,
 # in RunPipeline.split's order, with ids (the item ids its compact form names, RunGearIds.ids_in).
-# RunSender adds parsed (its text as a client parses it) and patches (the patches made to it).
+# RunPipeline.value_of adds value (its bytes decoded), RunSender patches (the patches made to it).
 var parts := {}
 var gear_ids = null  # the RunGearIds it compacts with (null: RunPipeline.host_gear_ids())
 var rev := 0  # bumped whenever an id of parts changes
@@ -30,6 +33,7 @@ var serialized := 0
 var packs := 0  # parts compressed
 var missed := 0  # changes only a forced check or the safety net found
 var last_miss := ""  # the warning of the last miss
+var too_big := false  # a part over RunPartCodec.MAX_SIZE was logged (once per cache)
 
 var _screen_id := 0  # instance id of the screen parts belong to (0: none)
 var _fingerprint := []
@@ -96,13 +100,14 @@ func update(data: Dictionary, unchanged := false) -> bool:
 			fresh[key] = old
 			continue
 		var part = RunPipeline.compact(key, split[key], gear_ids)
-		var text := RunPipeline.encode(key, part)
-		if old != null and text == old.text:
-			old.hash = part_hash  # a value's type or last bits moved, not its text: same id
+		var bytes := RunPipeline.encode(key, RunPipeline.shape(part))
+		if old != null and bytes == old.bytes:
+			old.hash = part_hash  # the same compact form (an int where the base has a float)
 			fresh[key] = old
 			continue
-		fresh[key] = RunPipeline.entry(part, part_hash, text)
+		fresh[key] = RunPipeline.entry(part, part_hash, bytes)
 		fresh[key]["ids"] = RunGearIds.ids_in(key, part)
+		_check_size(key, bytes.size())
 		packs += 1
 		changed = changed or old == null or old.id != fresh[key].id
 	changed = changed or fresh.size() != parts.size()
@@ -136,6 +141,20 @@ static func same_values(a: Array, b: Array) -> bool:
 	return true
 
 
+# A part a client refuses (over RunPartCodec.MAX_SIZE): logged once per cache.
+func _check_size(key: String, size: int) -> void:
+	if size <= RunPartCodec.MAX_SIZE or too_big:
+		return
+	too_big = true
+	ModLoaderLog.error(
+		(
+			"Run part %s is %d bytes, more than a client reads (%d); it cannot follow this run"
+			% [key, size, RunPartCodec.MAX_SIZE]
+		),
+		LOG_NAME
+	)
+
+
 # The paths that moved between two sets of parts ({key: RunPipeline.entry}), for the miss warning:
 # entries by id expanded (gear_ids: the RunGearIds that compacted them, null: the host's).
 static func miss_paths(before: Dictionary, after: Dictionary, gear_ids = null) -> Array:
@@ -155,18 +174,18 @@ static func miss_paths(before: Dictionary, after: Dictionary, gear_ids = null) -
 	return RunParts.changed_paths(old, new, MISS_DEPTH)
 
 
-# A part's text parsed, its entries by id expanded with the host's own bases.
+# A part as a client decodes it, its entries by id expanded with the host's own bases.
 static func _readable(key: String, entry: Dictionary, gear_ids):
-	var parsed = JSON.parse(entry.text).result
+	var decoded = RunPipeline.value_of(entry)
 	if entry.get("ids", []).empty():
-		return parsed
+		return decoded
 	gear_ids.accept(gear_ids.checks(entry.ids))
-	var expanded: Dictionary = gear_ids.expand_part(key, parsed)
-	return expanded.value if expanded.value != null else parsed
+	var expanded: Dictionary = gear_ids.expand_part(key, decoded)
+	return expanded.value if expanded.value != null else decoded
 
 
-# "a, b, c, d, e, f, +3 more" (MISS_PATHS paths at most); "no value" when the texts differ but
-# not what they parse to.
+# "a, b, c, d, e, f, +3 more" (MISS_PATHS paths at most); "no value" when the bytes differ but
+# not the hashes of what they decode to.
 static func miss_text(paths: Array) -> String:
 	if paths.empty():
 		return "no value"
@@ -176,8 +195,8 @@ static func miss_text(paths: Array) -> String:
 	return text
 
 
-# The length of the run state's JSON text, all parts.
-func text_size() -> int:
+# The run state's bytes as encoded, all parts (uncompressed).
+func byte_size() -> int:
 	var size := 0
 	for key in parts:
 		size += parts[key].id[1]

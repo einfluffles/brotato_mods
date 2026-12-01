@@ -1,9 +1,10 @@
 extends Reference
 # A run part (RunParts.split's parts, or any other plain value of the run state) as bytes and
 # back, in one of two formats (docs/implementation.md, "Part encodings"):
-#   JSON:     FiniteJson.to_text (NaN and inf as 0), UTF-8, zstd; JSON.parse. Today's wire format.
+#   JSON:     FiniteJson.to_text (NaN and inf as 0), UTF-8, zstd; JSON.parse. Protocol 37's wire
+#             format, kept for comparisons (tests).
 #   BIN_KEYS: var2bytes(key_shape(part)), zstd; decoded with objects off. Ints stay ints, floats
-#             keep every digit, NaN and inf stay what they are.
+#             keep every digit, NaN and inf stay what they are. The wire format since protocol 38.
 # Both compress with zstd at the engine's defaults (its settings are read at startup only).
 #
 # key_shape: var2bytes keeps dictionary keys as they are, and the game's deserializer reads a
@@ -17,14 +18,15 @@ extends Reference
 # time_shifter_wave_mapping: int(wave)).
 #
 # What decode guarantees: no script error, nothing instantiated, the size capped, a bounded depth.
-# The declared size is capped (RunStateCodec.is_payload), objects are off (an object comes back as
-# an EncodedObjectAsID at most, never instantiated), and only a Dictionary or an Array is a value.
-# Nesting deeper than the engine's 1024 levels fails in BIN_KEYS only: JSON.parse has no depth
-# limit, and a few hundred thousand "[" overflow the stack (a crash, today on the JSON wire too).
-# Not guaranteed, in either format: time. Crafted input can make the engine's decoders quadratic
-# (dictionary keys that collide in their hash, a huge pool array of empty strings in BIN_KEYS,
-# colliding string keys in JSON) and hang a client for seconds to minutes within the size cap. An
-# accepted risk from a hostile host for now, recorded for R5.
+# The declared size is capped (MAX_SIZE), objects are off (an object comes back as an
+# EncodedObjectAsID at most, never instantiated), and only a Dictionary or an Array is a value.
+# BIN_KEYS stops at the engine's 1024 levels of nesting, JSON text past JsonDepth.MAX_DEPTH is not
+# parsed (JSON.parse has no limit and overflows the stack).
+# Not guaranteed, in either format: time. Dictionary keys that collide in their hash make the
+# engine's decoders quadratic (625 KB of them: 3 s). Every message from the host goes through the
+# same decoder (Protocol.decode, up to Steam's 512 KB per message), so a hostile host can stall a
+# client that way already. MAX_SIZE (half of the JSON parts' 8 MB) bounds a part at 8 times a
+# message's bytes; an accepted risk (docs/implementation.md, "bin_keys on the wire").
 # bytes2var itself is not used on received bytes: on bad bytes it is a script error that ends the
 # calling function in a debug build and returns the error message as a String in the game's
 # release build. StreamPeerBuffer.get_var runs the same decoder and returns null in both.
@@ -33,16 +35,16 @@ extends Reference
 # that JSON would have changed and bin_keys does not: a non-string dictionary key outside the
 # places key_shape knows and those the game casts (CAST_KEYS), a value of a type JSON lacks
 # (Vector2, an Object, a pool array, ...).
-# For a new mod's data, before R5's switch is trusted with it.
+# For a new mod's data (bin_keys sends it as the host has it).
 
 enum Format { JSON, BIN_KEYS }
 
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
-const RunStateCodec := preload(
-	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
-)
+const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:RunPartCodec"
-const MAX_SIZE := RunStateCodec.MAX_UNCOMPRESSED_SIZE
+# Uncompressed bytes of a part or patch: 6 times a late run's largest part in full (a player's
+# gear, 288 items: 660 KB), about the items today's 8 MB of JSON text held once gear goes by id.
+const MAX_SIZE := 4 * 1024 * 1024
 # Engine meta: {on, logged {path: true}}; paths are logged once per game, at most MAX_SURVEY_PATHS.
 const SURVEY_META := "bt_run_part_survey"
 const MAX_SURVEY_PATHS := 256
@@ -61,45 +63,71 @@ static func encode(part, format: int = Format.BIN_KEYS, key := "") -> Dictionary
 	return pack(to_bytes(part, format, key))
 
 
-# part's uncompressed bytes: what a part id measures (R5: [hash(bytes), bytes.size()]) and what
-# a host compares to tell an unchanged part.
-static func to_bytes(part, format: int = Format.BIN_KEYS, key := "") -> PoolByteArray:
+# part's uncompressed bytes: what a part id measures ([hash(bytes), bytes.size()]) and what a host
+# compares to tell an unchanged part. shaped: part is key_shape's result already.
+static func to_bytes(
+	part, format: int = Format.BIN_KEYS, key := "", shaped := false
+) -> PoolByteArray:
 	if format == Format.JSON:
 		return FiniteJson.to_text(part, key).to_utf8()
-	var shaped = key_shape(part)
+	if not shaped:
+		part = key_shape(part)
 	if survey_on():
-		report(survey(shaped, key))
-	return var2bytes(shaped)
+		report(survey(part, key))
+	return var2bytes(part)
 
 
 static func pack(bytes: PoolByteArray) -> Dictionary:
 	return {"size": bytes.size(), "data": bytes.compress(File.COMPRESSION_ZSTD)}
 
 
-# A received part's value (a Dictionary or an Array), or null when payload is not one of
-# encode's in that format: not {size, data}, a size over MAX_SIZE, data that does not decompress
-# to it, bytes that do not decode, or a value of another type.
-static func decode(payload, format: int = Format.BIN_KEYS):
-	if not RunStateCodec.is_payload(payload):
-		return null
+# A received part's value: [a Dictionary or an Array, ""], or [null, why] when payload is not one
+# of encode's in that format: not {size, data}, a size over MAX_SIZE, data that does not
+# decompress to it, bytes that do not decode, or a value of another type.
+static func decode(payload, format: int = Format.BIN_KEYS) -> Array:
+	if not is_payload(payload):
+		return [null, "not a part of at most %d bytes" % MAX_SIZE]
 	var bytes: PoolByteArray = payload.data.decompress(payload.size, File.COMPRESSION_ZSTD)
 	if bytes.size() != payload.size:
-		return null
+		return [null, "does not decompress to its size"]
 	return from_bytes(bytes, format)
 
 
-# to_bytes' bytes back to the value (a Dictionary or an Array), or null.
-static func from_bytes(bytes: PoolByteArray, format: int = Format.BIN_KEYS):
+# {size, data} with an int size from 1 to MAX_SIZE and data as bytes.
+static func is_payload(payload) -> bool:
+	return (
+		typeof(payload) == TYPE_DICTIONARY
+		and typeof(payload.get("size")) == TYPE_INT
+		and typeof(payload.get("data")) == TYPE_RAW_ARRAY
+		and payload.size > 0
+		and payload.size <= MAX_SIZE
+	)
+
+
+# to_bytes' bytes back to the value: [a Dictionary or an Array, ""], or [null, why].
+static func from_bytes(bytes: PoolByteArray, format: int = Format.BIN_KEYS) -> Array:
 	if bytes.empty() or bytes.size() > MAX_SIZE:
-		return null
-	var value = _from_json(bytes) if format == Format.JSON else _from_binary(bytes)
+		return [null, "%d bytes" % bytes.size()]
+	if format == Format.JSON:
+		return _from_json(bytes)
+	var value = _from_binary(bytes)
 	var kind := typeof(value)
-	return value if kind == TYPE_DICTIONARY or kind == TYPE_ARRAY else null
+	if kind != TYPE_DICTIONARY and kind != TYPE_ARRAY:
+		return [null, "not decodable (got type %d)" % kind]
+	return [value, ""]
 
 
-static func _from_json(bytes: PoolByteArray):
-	var parsed := JSON.parse(bytes.get_string_from_utf8())
-	return parsed.result if parsed.error == OK else null
+static func _from_json(bytes: PoolByteArray) -> Array:
+	var text := bytes.get_string_from_utf8()
+	if not JsonDepth.within(text):
+		return [null, "nested deeper than %d levels" % JsonDepth.MAX_DEPTH]
+	var parsed := JSON.parse(text)
+	if parsed.error != OK:
+		return [null, "%s (JSON error %d)" % [parsed.error_string, parsed.error]]
+	var kind := typeof(parsed.result)
+	if kind != TYPE_DICTIONARY and kind != TYPE_ARRAY:
+		return [null, "not a JSON object or array"]
+	return [parsed.result, ""]
 
 
 # bytes2var(bytes, false) that returns null on bad bytes in every build. get_var reads a 32-bit
