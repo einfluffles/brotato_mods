@@ -24,9 +24,14 @@ const CURSED_TAG := "cursed"  # see BattleHost._type_key
 const DESPAWN_GRACE_MSEC := 1000
 # A jump faster than this is a pooled node reused for a new entity under an old id: no lerp.
 const MAX_INTERP_SPEED := 6000.0  # px/s
-# Past its newest position an entity moves on at the speed of its last two for at most this long:
-# the host sends a moving entity's position every SnapshotBudget.MAX_AGE snapshots at least.
-const MAX_MOVE_ON_MSEC := 8 * 1000.0 / 30.0
+# Past its newest position an entity moves on at the speed of its last two for at most this long,
+# or for SnapshotBudget.MAX_AGE + 1 of the host's snapshot intervals if that is longer: the host
+# sends a moving entity's position every MAX_AGE snapshots at least.
+const MAX_MOVE_ON_MSEC := 9 * 1000.0 / 30.0
+# Between two positions sent a jump longer than this is not slid over: it waits at the older one,
+# then jumps (and a spawn marker starts again), whatever the time between them.
+const TELEPORT_PX := 400.0
+const BLEND_MSEC := 100.0  # a correction (a stop, a turn) is blended in over this long
 const MAX_POOLED_PER_TYPE := 128  # non-Entity puppets (projectiles, gold, consumables)
 const BRACHIOSAURUS_FOOT := (
 	"res://entities/units/enemies/jungle/bosses/brachiosaurus/"
@@ -39,6 +44,9 @@ const KIND_PROJECTILE := 2  # its rotation is the host's angle (sync/facing.gd)
 const KIND_BIRTH := 4  # a spawn marker: started when it appears
 const KIND_ANIMATED := 8  # has an update_animation of its own (pets)
 const KIND_POSE := 16  # its scene has parts sync/pose.gd moves
+const SnapshotBudget := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot_budget.gd"
+)
 
 var render_t := 0.0  # host time drawn last
 
@@ -53,7 +61,8 @@ var _puppet_pool := {}  # type idx -> pooled non-Entity puppets (out of the tree
 var _last_positions := {}  # net id / "p<i>" -> Vector2
 var _despawned := {}  # net id -> [node, expires msec], for late damage events
 # net id -> [position, velocity (px/ms), from host t, until host t, at most ms, newest t of its
-# track]: how an entity without a position in the two snapshots around render time moves (_motion)
+# track, correction, host t it started at]: how an entity without a position in one of the two
+# snapshots around render time moves (_moved_on)
 var _motions := {}
 
 
@@ -93,6 +102,8 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 	var tracks: Dictionary = _client._resolve_cache.get("tracks", {})
 	var rt: float = from.t + alpha * (to.t - from.t)
 	render_t = rt
+	var interval: float = _client._resolve_cache.get("interval", 0.0)
+	var horizon: float = max(MAX_MOVE_ON_MSEC, (SnapshotBudget.MAX_AGE + 1) * interval)
 	for i in ids.size():
 		var id := ids[i]
 		var node = _entities.get(id)
@@ -131,16 +142,17 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 		if node_flags & Snapshot.FLAG_REST or j >= 0 and _rests(from.flags, j):
 			# Not sent in one of the two snapshots: on from its positions sent (Snapshot.resolve).
 			var track = tracks.get(id)
-			if track != null:
-				var motion = _motions.get(id)
-				if motion == null or rt < motion[2] or rt >= motion[3] or track[-2] != motion[5]:
-					motion = _motion(track, rt)
-					_motions[id] = motion
-				position = motion[0] + motion[1] * clamp(rt - motion[2], 0.0, motion[4])
+			var at = _moved_on(id, track, rt, horizon) if track != null else null
+			if at != null:
 				moved_on = true
+				if at.distance_to(_last_positions.get(id, at)) > TELEPORT_PX:
+					_last_positions.erase(id)  # see the teleport below
+					placed = false
+				position = at
+				var velocity: Vector2 = _motions[id][1]
 				if kind & KIND_PROJECTILE and facing == null and not kind & KIND_POSE:
-					if motion[1] != Vector2.ZERO and node.rotation != motion[1].angle():
-						node.rotation = motion[1].angle()
+					if velocity != Vector2.ZERO and node.rotation != velocity.angle():
+						node.rotation = velocity.angle()
 		if j >= 0 and not moved_on:
 			var start := from_positions[j]
 			if start != position:
@@ -203,31 +215,69 @@ static func _rests(flags: PoolByteArray, i: int) -> bool:
 	return ((flags[bit >> 3] >> (bit & 7)) & Snapshot.FLAG_REST) != 0
 
 
-# How an entity moves around render time rt (host msec), from its track (Snapshot.resolve):
-# toward the next position sent after rt at the speed that takes it there in time, or past the
-# newest one at the speed of the last two, for at most MAX_MOVE_ON_MSEC. A jump faster than
-# MAX_INTERP_SPEED waits at the older position. See _motions for the entries.
-static func _motion(track: Array, rt: float) -> Array:
+# Where an entity is at render time rt (host msec) from its track (Snapshot.resolve), or null
+# when every position kept is newer than rt (the caller takes the snapshots' own then). A change
+# of course (a new position, a stop, a turn) is blended in over BLEND_MSEC, a teleport is not.
+func _moved_on(id: int, track: Array, rt: float, horizon: float):
+	var motion = _motions.get(id)
+	if motion == null or rt < motion[2] or rt >= motion[3] or track[-2] != motion[5]:
+		var next = _motion(track, rt, horizon)
+		if next == null:
+			_motions.erase(id)
+			return null
+		if motion != null:
+			var correction: Vector2 = _at(motion, rt) - _at(next, rt)
+			if correction.length() <= TELEPORT_PX:
+				next[6] = correction
+				next[7] = rt
+		motion = next
+		_motions[id] = motion
+	return _at(motion, rt)
+
+
+# A correction never takes it past the position it moves toward.
+static func _at(motion: Array, rt: float) -> Vector2:
+	var velocity: Vector2 = motion[1]
+	var at: Vector2 = motion[0] + velocity * clamp(rt - motion[2], 0.0, motion[4])
+	var fade: float = 1.0 - (rt - motion[7]) / BLEND_MSEC
+	if fade <= 0.0:
+		return at
+	var corrected: Vector2 = at + motion[6] * fade
+	if motion[3] < INF and velocity != Vector2.ZERO:
+		var end: Vector2 = motion[0] + velocity * motion[4]
+		if (corrected - end).dot(velocity) > 0.0:
+			return end
+	return corrected
+
+
+# Toward the next position sent after rt at the speed that takes it there in time, or past the
+# newest at the speed of the last two for at most horizon ms. A jump longer than TELEPORT_PX (or
+# faster than MAX_INTERP_SPEED) waits at the older position. See _motions for the entries.
+static func _motion(track: Array, rt: float, horizon: float):
 	var newest: int = track[-2]
 	var k: int = track.size() - 2
 	while k >= 0 and track[k] > rt:
 		k -= 2
-	if k < 0:  # nothing sent up to rt yet: where it first appears
-		return [track[1], Vector2.ZERO, rt, float(track[0]), 0.0, newest]
+	if k < 0:
+		return null
 	var t: int = track[k]
 	var position: Vector2 = track[k + 1]
 	var velocity := Vector2.ZERO
 	if k + 2 < track.size():
 		var span: int = track[k + 2] - t
-		velocity = (track[k + 3] - position) / float(span)
-		if velocity.length() > MAX_INTERP_SPEED / 1000.0:
-			velocity = Vector2.ZERO
-		return [position, velocity, float(t), float(track[k + 2]), float(span), newest]
+		if _slides(track[k + 3] - position, span):
+			velocity = (track[k + 3] - position) / float(span)
+		return [position, velocity, float(t), float(track[k + 2]), float(span), newest, Vector2(), 0.0]
 	if k >= 2:
-		velocity = (position - track[k - 1]) / float(max(t - track[k - 2], 1))
-		if velocity.length() > MAX_INTERP_SPEED / 1000.0:
-			velocity = Vector2.ZERO
-	return [position, velocity, float(t), INF, MAX_MOVE_ON_MSEC, newest]
+		var span: int = max(t - track[k - 2], 1)
+		if _slides(position - track[k - 1], span):
+			velocity = (position - track[k - 1]) / float(span)
+	return [position, velocity, float(t), INF, horizon, newest, Vector2(), 0.0]
+
+
+static func _slides(jump: Vector2, msec: int) -> bool:
+	var length := jump.length()
+	return length <= TELEPORT_PX and length <= MAX_INTERP_SPEED * msec / 1000.0
 
 
 # What a puppet needs every frame, decided once when it spawns.

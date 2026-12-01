@@ -12,9 +12,9 @@ extends Node
 # snapshot instead of asking the node again. X / Y: its position in the last snapshot, SENT_*:
 # the last one sent (SENT_AT: snapshot count, -1: never), SENT_SPEED: what the clients move it on
 # with (wire units per snapshot, -1 after the first), SYNCED: the last snapshot the clients had it
-# where it was, WEIGHT and VIEW (SEEN | FIRST): sync/snapshot_budget.gd's.
+# where it was, WEIGHT and FIRST: sync/snapshot_budget.gd's.
 enum Rec {
-	ID, TYPE, KIND, NODE, X, Y, STILL, SENT_X, SENT_Y, SENT_AT, SENT_SPEED, SYNCED, WEIGHT, VIEW
+	ID, TYPE, KIND, NODE, X, Y, STILL, SENT_X, SENT_Y, SENT_AT, SENT_SPEED, SYNCED, WEIGHT, FIRST
 }
 
 const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
@@ -69,12 +69,11 @@ const KIND_BOSS := 64  # bosses and elites: first for a position (sync/snapshot_
 const KIND_PROJECTILE := 128
 const KIND_SHOT := 256  # a player's projectile
 const SENDS := 1  # per entity of a snapshot being built: its position goes out
-const SEEN := 2  # it is in a player's view
-const FIRST := 4  # its position goes before the others' (a boss, a projectile near a player)
 const WEIGH_EVERY := 4  # snapshots
+const NO_POSITION := 1 << 20  # a record's X before its first snapshot (out of the wire's range)
+const SENT_LAYOUT := [Rec.X, Rec.Y, Rec.SENT_X, Rec.SENT_Y, Rec.SENT_AT, Rec.SENT_SPEED, Rec.SYNCED]
 const POSITION_BYTES := SnapshotBudget.POSITION_BYTES
 const NEAR_2 := SnapshotBudget.NEAR * SnapshotBudget.NEAR
-const VIEW_RADIUS_2 := SnapshotBudget.VIEW_RADIUS * SnapshotBudget.VIEW_RADIUS
 # Snapshot time runs with the simulation; it is set back onto the wall clock when they part
 # (a pause, a long hitch, a host that cannot keep 8 physics steps per frame).
 const MAX_CLOCK_DRIFT_MSEC := 250.0
@@ -481,24 +480,24 @@ func _build_snapshot() -> Array:
 		recs.append(record)
 	var listed := _list_entities(view, order, groups, recs)
 	var entries: Array = listed[0]
-	var states: PoolByteArray = listed[1]
+	var states: PoolByteArray = listed[1]  # SENDS or 0 per entity
 	var flags: Array = listed[2]
 	var sends: Array = listed[3]  # indices of the positions sent whatever the budget
 	var budget := position_budget
+	var engaged: bool = _budget.engaged
 	var chosen := []
 	var base := 0
-	if budget > 0:
+	if engaged:
 		base = SnapshotBudget.base_bytes(view.players, listed[4], listed[5], entries.size(), view.poses)
 		var room: int = budget - base - _budget.guess_extras(budget) - sends.size() * POSITION_BYTES
-		chosen = _budget.choose(room)
-		for index in _budget.due:
-			states[index] |= SENDS
-		for index in chosen:
-			states[index] |= SENDS
-	_capture_entities(entries, states, budget > 0)
+		chosen = _budget.choose(room, listed[6])
+		for list in [_budget.due, chosen]:
+			for index in list:
+				states[index] = SENDS
+	_capture_entities(entries, states, engaged)
 	_records = records
 	_fresh_ids.clear()
-	_live_ids = listed[6]
+	_live_ids = listed[7]
 	_anim_mirror.end_snapshot()
 	# Nobody to send it to: new FX nodes wait in FxHost's pending list.
 	var fx_wanted := false
@@ -518,42 +517,44 @@ func _build_snapshot() -> Array:
 	_numbers.sent(view.events)
 	view["looks"] = _looks.end_snapshot()
 	view["angles"] = _facing.end_snapshot()
-	if budget > 0:
-		for index in _fit(base, view, sends.size(), chosen):
-			states[index] &= ~SENDS
-	_budget.stats.budget = budget
-	_budget.stats.forced = sends.size() + _budget.due.size()
-	_budget.stats.sent = _budget.stats.forced + chosen.size()
-	_budget.stats.oldest = 0
-	if budget > 0:
-		for list in [sends, _budget.due, chosen]:
-			for index in list:
-				_note_sent(entries[index])
+	if engaged:
+		var forced: int = sends.size() + _budget.due.size()
+		for index in _budget.fit(base, view, forced, chosen, budget):
+			states[index] = 0
+		_budget.note_sent(entries, [sends, _budget.due, chosen], _snapshot_count, SENT_LAYOUT)
 	for index in entries.size():
-		if not states[index] & SENDS:
+		if states[index] == 0:
 			flags[index] |= Snapshot.FLAG_REST
 	view.flags = Snapshot.pack_flags(flags)
+	var body := Snapshot.encode(view)
+	if not engaged:
+		_budget.stats.sent = sends.size()
+	_budget.decide(_snapshot_count, budget, body, view.events, base)
+	_report.budget(_budget.stats)
 	_events = []
 	_snapshot_count += 1
-	return [Protocol.Msg.SNAPSHOT, Snapshot.encode(view)]
+	return [Protocol.Msg.SNAPSHOT, body]
 
 
-# Lists every entity in wire order (ids, types, positions and poses into the view) and sorts the
-# moving ones into the budget's lists (sync/snapshot_budget.gd). Per entity, so without calls.
-# Returns [records by index, SEEN / SENDS per index, flags, indices sent whatever the budget,
-# type runs, bytes of the ids, live net ids].
+# Lists every entity in wire order (ids, types, positions and poses into the view); with the
+# budget engaged, sorts the moving ones into its lists (sync/snapshot_budget.gd). Per entity, so
+# without calls but the few weights worked out again. Returns [records by index, SENDS or 0 per
+# index, flags, indices sent whatever the budget, type runs, bytes of the ids, moving ones among
+# those, live net ids].
 func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Array) -> Array:
-	var budget_on := position_budget > 0
-	_budget.begin(_main, view.players)
-	var view_rect: Rect2 = _budget.view_rect
+	var engaged: bool = _budget.engaged
+	_budget.begin(view.players)
 	var players_at: Array = _budget.players_at
-	var first: Array = _budget.first
 	var others: Array = _budget.others
 	var ages: Array = _budget.ages
 	var due: Array = _budget.due
 	var spares: Array = _budget.spares
 	var threshold: float = _budget.threshold
+	var engaged_at: int = _budget.engaged_at
+	var resend_until: int = _budget.resend_until
 	var waiting := 0
+	var wanted := 0
+	var first := 0
 	var count := _snapshot_count
 	var entries := []
 	var states := PoolByteArray()
@@ -584,10 +585,6 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			types.append(type_idx)
 			positions.append(position)
 			entries.append(record)
-			# As Snapshot.encode writes them: 1 byte for a delta of 0 to 63.
-			var delta := net_id - previous
-			ids_bytes += 1 if delta >= 0 and delta < 64 else SnapshotBudget.id_bytes(delta)
-			previous = net_id
 			# Facing is host state: behaviors turn units toward their target, and knockback would
 			# flip a puppet that faced its interpolated motion (JumpAttackBehavior turns it toward
 			# its landing spot). Hidden: e.g. stampede dinos before their charge.
@@ -609,40 +606,57 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			var x := int(round(position.x * Snapshot.POS_SCALE))
 			var y := int(round(position.y * Snapshot.POS_SCALE))
 			var speed: int = abs(x - record[Rec.X]) + abs(y - record[Rec.Y])
+			if engaged and record[Rec.SENT_AT] < engaged_at and record[Rec.X] != NO_POSITION:
+				# Every position went out before: clients have the last one and move it on as since.
+				record[Rec.SENT_X] = record[Rec.X]
+				record[Rec.SENT_Y] = record[Rec.Y]
+				record[Rec.SENT_AT] = count - 1
+				record[Rec.SYNCED] = count - 1
+				record[Rec.SENT_SPEED] = 0.0 if record[Rec.STILL] >= REST_AFTER else float(speed)
 			if speed != 0:
 				record[Rec.X] = x
 				record[Rec.Y] = y
 				record[Rec.STILL] = 0
 			else:
 				record[Rec.STILL] += 1
-			if not budget_on:  # as before the budget: SENT_* and SYNCED are not kept
-				if state != 0 or record[Rec.STILL] < REST_AFTER or (count + net_id) % REST_REFRESH == 0:
+			# Unmoved for REST_AFTER snapshots its position is left out (clients keep the last one),
+			# except in a refresh every REST_REFRESH snapshots for clients that missed it.
+			if not engaged:
+				if (
+					state != 0
+					or record[Rec.STILL] < REST_AFTER
+					or (count + net_id) % REST_REFRESH == 0
+					or count < resend_until
+				):
 					state = SENDS
 					sends.append(index)
 				states.append(state)
 				continue
-			# Where the clients have it and not moving on: unmoved for REST_AFTER snapshots it is
-			# left out, except in a refresh every REST_REFRESH snapshots for clients that missed it.
+			states.append(0)  # set for the positions sent once the budget has chosen
 			var moving := false
 			if state != 0 or record[Rec.SENT_AT] < 0 or record[Rec.SENT_SPEED] < 0:
 				state = SENDS  # its first position, and its second: the speed clients move it on at
 			elif x == record[Rec.SENT_X] and y == record[Rec.SENT_Y] and record[Rec.SENT_SPEED] == 0:
+				# Where the clients have it and not moving on.
 				if record[Rec.STILL] >= REST_AFTER:
 					if (count + net_id) % REST_REFRESH == 0:
 						state = SENDS
 				else:
 					spares.append(index)
+					wanted += 1
 			else:
 				moving = true
 			if not moving:
 				record[Rec.SYNCED] = count
 				if state != 0:
 					sends.append(index)
-				states.append(state | (SEEN if view_rect.has_point(position) else 0))
+					states[index] = SENDS
+					wanted += 1
 				continue
-			# Priority: weight (kind * distance * speed) * snapshots since the clients had it right.
-			# The weight is worked out when it starts to move or was just sent and every WEIGH_EVERY
-			# snapshots (staggered by net id).
+			wanted += 1
+			# Weight (kind * distance * speed), worked out when it starts to move or was just sent and
+			# every WEIGH_EVERY snapshots (staggered by net id). A boss or a projectile near a player
+			# is first: in every snapshot.
 			if record[Rec.SYNCED] == count - 1 or (count + net_id) % WEIGH_EVERY == 0:
 				var near := INF
 				for at in players_at:
@@ -654,24 +668,14 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 					weight = SnapshotBudget.KIND_FIRST
 				elif kind & (KIND_UNIT | KIND_PROJECTILE):
 					weight = SnapshotBudget.KIND_HOSTILE
-				var found := 0
-				if near <= VIEW_RADIUS_2 or view_rect.has_point(position):
-					found = SEEN
-				if near <= NEAR_2:
-					weight *= SnapshotBudget.NEAR_FACTOR
-					if kind & KIND_PROJECTILE:
-						found |= FIRST
-				elif found == 0:
-					weight *= SnapshotBudget.AWAY_FACTOR
-				if kind & KIND_BOSS:
-					found |= FIRST
-				var moved: float = max(speed, record[Rec.SENT_SPEED]) / SnapshotBudget.SPEED_UNIT
-				record[Rec.WEIGHT] = weight * clamp(
-					moved, SnapshotBudget.MIN_SPEED, SnapshotBudget.MAX_SPEED
-				)
-				record[Rec.VIEW] = found
-			var sight: int = record[Rec.VIEW]
-			states.append(sight & SEEN)
+				var moved: float = max(speed, record[Rec.SENT_SPEED])
+				record[Rec.WEIGHT] = SnapshotBudget.weight(weight, near, moved)
+				record[Rec.FIRST] = kind & KIND_BOSS or (kind & KIND_PROJECTILE and near <= NEAR_2)
+			if record[Rec.FIRST]:
+				sends.append(index)
+				states[index] = SENDS
+				first += 1
+				continue
 			var age: int = count - record[Rec.SYNCED]
 			if age >= SnapshotBudget.MAX_AGE:
 				due.append(index)
@@ -679,34 +683,34 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			if age >= SnapshotBudget.OLD_AGE:
 				ages[age].append(index)
 			var priority: float = record[Rec.WEIGHT] * age
-			if sight & FIRST or priority >= threshold:
+			if priority >= threshold:
 				var fixed := int(min(priority * SnapshotBudget.PRIORITY_SCALE, SnapshotBudget.MAX_PRIORITY))
-				var key: int = (
+				others.append(
 					(fixed << SnapshotBudget.PRIORITY_SHIFT)
 					| (((net_id * 7 + count) & SnapshotBudget.INDEX_MASK) << SnapshotBudget.TURN_SHIFT)
 					| index
 				)
-				if sight & FIRST:
-					first.append(key | SnapshotBudget.FIRST_TIER)
-				else:
-					others.append(key)
 			else:
 				waiting += 1
+	if engaged:  # as Snapshot.encode writes them: 1 byte for a delta of 0 to 63
+		var last := 0
+		for net_id in ids:
+			var delta: int = net_id - last
+			ids_bytes += 1 if delta >= 0 and delta < 64 else SnapshotBudget.id_bytes(delta)
+			last = net_id
 	_budget.waiting = waiting
+	_budget.wanted = wanted
 	view.ids = ids
 	view.types = types
 	view.positions = positions
-	return [entries, states, flags, sends, runs, ids_bytes, live]
+	return [entries, states, flags, sends, runs, ids_bytes, first, live]
 
 
-# Animations and looks of the entities the players see or get a position of, angles of those that
-# get a position (of all of them without a budget).
-func _capture_entities(entries: Array, states: PoolByteArray, budget_on: bool) -> void:
+# Animations and looks of every entity; angles of those whose position goes out (the others keep
+# their last angle on the host and on clients).
+func _capture_entities(entries: Array, states: PoolByteArray, engaged: bool) -> void:
 	var count := _snapshot_count
 	for index in entries.size():
-		var state: int = states[index] if budget_on else SENDS
-		if state == 0:
-			continue
 		var record: Array = entries[index]
 		var node: Node2D = record[Rec.NODE]
 		var kind: int = record[Rec.KIND]
@@ -717,39 +721,11 @@ func _capture_entities(entries: Array, states: PoolByteArray, budget_on: bool) -
 			var entity: bool = kind & KIND_ENTITY
 			var unit: bool = kind & KIND_UNIT
 			_looks.capture(node, net_id, index, count, entity, unit)
-		if kind & KIND_FACING and state & SENDS:
-			_facing.capture(node, net_id, index, count)
-
-
-# The looks, angles and FX are known now: if the guess of their bytes was short, the last chosen
-# positions (the least urgent) wait for the next snapshot. Returns them, taken out of chosen.
-func _fit(base: int, view: Dictionary, forced: int, chosen: Array) -> Array:
-	var extras := SnapshotBudget.extra_bytes(view.looks, view.angles, view.fx)
-	_budget.note_extras(extras)
-	var positions: int = forced + _budget.due.size() + chosen.size()
-	var over: int = base + extras + positions * POSITION_BYTES - position_budget
-	var dropped := []
-	while over > 0 and not chosen.empty():
-		dropped.append(chosen.pop_back())
-		over -= POSITION_BYTES
-		positions -= 1
-	_budget.stats.bytes = base + extras + positions * POSITION_BYTES
-	return dropped
-
-
-func _note_sent(record: Array) -> void:
-	var x: int = record[Rec.X]
-	var y: int = record[Rec.Y]
-	var at: int = record[Rec.SENT_AT]
-	var speed := -1  # one position: no speed yet
-	if at >= 0:
-		speed = (abs(x - record[Rec.SENT_X]) + abs(y - record[Rec.SENT_Y])) / max(1, _snapshot_count - at)
-		_budget.stats.oldest = int(max(_budget.stats.oldest, _snapshot_count - record[Rec.SYNCED]))
-	record[Rec.SENT_X] = x
-	record[Rec.SENT_Y] = y
-	record[Rec.SENT_AT] = _snapshot_count
-	record[Rec.SYNCED] = _snapshot_count
-	record[Rec.SENT_SPEED] = speed
+		if kind & KIND_FACING:
+			if not engaged or states[index] != 0:
+				_facing.capture(node, net_id, index, count)
+			else:
+				_facing.keep(net_id)
 
 
 func _fx_template_body(idx: int) -> Dictionary:
@@ -785,9 +761,9 @@ func _record(node: Node, key: int) -> Array:
 		kind |= KIND_FACING  # a laser's aim is a pose value
 	if Looks.can_have_look(node):
 		kind |= KIND_LOOK
-	# X / Y: no position yet (out of the wire's range); never sent: the first snapshot sends it.
-	var record := [node.get_meta(NET_ID_META), _type_idx(_type_key(node)), kind, node, 1 << 20, 0]
-	return record + [0, 1 << 20, 0, -1, 0, -1, 0.0, 0]
+	# No position yet, never sent: the first snapshot sends it.
+	var record := [node.get_meta(NET_ID_META), _type_idx(_type_key(node)), kind, node, NO_POSITION]
+	return record + [0, 0, NO_POSITION, 0, -1, 0.0, -1, 0.0, false]
 
 
 func _capture_players() -> Array:

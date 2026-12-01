@@ -25,6 +25,13 @@ func capture(node: Node2D, net_id: int, index: int, snapshot_count: int) -> void
 		_sent[index] = rotation
 
 
+# Host: not captured this snapshot (its position is not sent, BattleHost): its last angle stands.
+func keep(net_id: int) -> void:
+	var last = _last.get(net_id)
+	if last != null:
+		_next[net_id] = last
+
+
 func end_snapshot() -> Dictionary:
 	var sent := _sent
 	_last = _next

@@ -613,6 +613,9 @@ static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 		var updated := {}
 		for i in view.ids.size():
 			updated[view.ids[i]] = view.positions[i]
+		if cache.t >= 0:  # the host's snapshot interval, smoothed (sync/entity_mirror.gd)
+			var interval: float = view.t - cache.t
+			cache["interval"] = lerp(cache.get("interval", interval), interval, 0.1)
 		cache.t = view.t
 		cache.positions = updated
 		cache.resolved += 1

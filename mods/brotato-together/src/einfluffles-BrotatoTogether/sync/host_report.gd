@@ -1,6 +1,7 @@
 extends Reference
 # The host's telemetry in its own log, one instance per BattleHost: a line per 10 s of battle
-# (what building a snapshot cost, of which the FX capture, its bytes, entities and FX nodes),
+# (what building a snapshot cost, of which the FX capture, its bytes, entities and FX nodes, and
+# while the position budget was engaged, the positions sent, past it, and the oldest),
 # and a line at the battle's end with the code-made visual nodes clients did not get, by reason
 # and mod. Nothing personal goes in: numbers, engine class names, fixed reasons and mod ids (the
 # <id> of res://mods-unpacked/<id>/, plain characters only).
@@ -66,6 +67,7 @@ var _templates := 0
 var _types := 0
 var _started := 0  # usec
 var _fx_usec := 0  # of the snapshot being built
+var _budget := []  # of the window's snapshots with the budget engaged: count, sent, past it, oldest
 
 
 func _init() -> void:
@@ -96,6 +98,16 @@ func capture_fx(
 	var entries: Array = fx.capture(main, live, snapshot_count, type_idx, new_template)
 	_fx_usec = _now() - started
 	return entries
+
+
+# SnapshotBudget.stats of the snapshot just built (sync/snapshot_budget.gd).
+func budget(stats: Dictionary) -> void:
+	if _main_id == 0 or not stats.engaged:
+		return
+	_budget[0] += 1
+	_budget[1] += stats.sent
+	_budget[2] += stats.forced
+	_budget[3] = int(max(_budget[3], stats.oldest))
 
 
 # After the snapshot is encoded: its bytes and entities, the battle's FxHost, its type count.
@@ -137,6 +149,7 @@ func _add(stat: int, value: int) -> void:
 
 func _new_window() -> void:
 	_n = 0
+	_budget = [0, 0, 0, 0]
 	_sum = []
 	_max = []
 	for _i in Stat.size():
@@ -269,6 +282,11 @@ func _window_line(counters: Dictionary) -> String:
 	]
 	_spawned_at = spawned
 	_describes_at = describes
+	if _budget[0] > 0:
+		var engaged := float(_budget[0])
+		line += "; budget engaged in %d: positions avg %d, past it avg %d, oldest %d snapshots" % [
+			_budget[0], round(_budget[1] / engaged), round(_budget[2] / engaged), _budget[3]
+		]
 	return line
 
 

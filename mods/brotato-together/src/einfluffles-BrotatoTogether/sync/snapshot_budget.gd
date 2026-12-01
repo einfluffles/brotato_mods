@@ -1,60 +1,74 @@
 extends Reference
-# Host: which moving entities a snapshot carries a position for. Every entity stays listed; one
-# without a position is FLAG_REST, which clients read as "where it was last sent" and move on from
-# there at the speed of its last two positions (sync/entity_mirror.gd). Each moving entity gains
-# priority every snapshot it is not sent, by kind, distance to the nearest player and speed;
-# positions go out by priority until the snapshot reaches budget bytes without its events.
-# Positions it cannot do without are sent past the budget: an entity's first, a posed one's, a
-# resting one's periodic refresh, and as many of the oldest moving ones as keep every one within
-# MAX_AGE snapshots of its last. One instance per BattleHost; BattleHost._list_entities fills the
-# lists (per entity, without calls), choose() picks from them.
+# Host: which moving entities a snapshot carries a position for. Until a snapshot with every
+# position would be over BUDGET_BYTES without its events, every position goes out as before the
+# budget; then the budget engages, and it lets go again once every position would fit under
+# RELEASE of it. Every entity stays listed: one without a position is FLAG_REST, which clients read
+# as "where it was last sent" and move on from at the speed of its last two positions
+# (sync/entity_mirror.gd). Engaged, positions go out:
+# - whatever the budget: an entity's first two (the second gives clients its speed), a posed one's,
+#   a resting one's refresh, bosses and projectiles near a player, moving ones MAX_AGE snapshots
+#   after the clients last had them right, and the oldest ones until an eighth of the moving ones
+#   is sent (so that the MAX_AGE ones do not come due together);
+# - then the others by priority (weight * snapshots since the clients had them right) while bytes
+#   are left, then old-style rest confirmations.
+# BattleHost._list_entities sorts the entities into the lists (per entity, without calls),
+# choose() and fit() pick from them, decide() engages and releases.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
+const SnapshotEvents := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot_events.gd"
+)
 const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
-const BUDGET_BYTES := 2400  # two packets of about 1200 B
+# Three packets of about 1200 B with the events. 2400 B cannot hold once the listing alone (about
+# 1.5 B an entity) and the positions that keep every entity within MAX_AGE need more.
+const BUDGET_BYTES := 3400
+const RELEASE := 0.9
+# After a release, every position for this many snapshots: clients get equal ones of an entity
+# that stopped while it was not sent, and stop moving it on.
+const REST_RESEND := 4
 const MAX_AGE := 8  # snapshots between two positions of a moving entity, at most
 const OLD_AGE := 5  # from this age on an entity can be sent early to spread the MAX_AGE ones
 const POSITION_BYTES := 4
-# var2bytes of [message type, PoolByteArray] around the encoded snapshot, padding included.
-const WIRE_OVERHEAD := 27
-const NEAR := 400.0  # px to a player: "near"
-const VIEW_RADIUS := 1100.0  # px to a player: in view whatever the camera shows
-const VIEW_MARGIN := 64.0  # px around the host camera's rect
-# Weight = kind * distance * speed, added to the priority every snapshot an entity is not sent.
+# var2bytes of [message type, PoolByteArray] around the encoded snapshot, without the padding of
+# its bytes to a multiple of 4.
+const WIRE_OVERHEAD := 24
+const NEAR := 400.0  # px to a player: first for a position (projectiles), and weighs more
+const FAR := 1100.0  # px to every player: weighs less
 const KIND_FIRST := 4.0  # the players' shots and bosses
 const KIND_HOSTILE := 2.0  # enemies and their shots
 const KIND_OTHER := 1.0
 const NEAR_FACTOR := 4.0
-const VIEW_FACTOR := 1.0
-const AWAY_FACTOR := 0.25  # out of every player's view
+const FAR_FACTOR := 0.25
 const SPEED_UNIT := 20.0  # wire units (1/POS_SCALE px) a snapshot that weigh 1: 300 px/s
 const MIN_SPEED := 0.25
 const MAX_SPEED := 2.0
-# Sort keys: FIRST_TIER | priority (fixed point) << 26 | a tie-break that turns with the snapshot
-# count << 13 | the entity's index (Snapshot.MAX_ENTITIES: 13 bits).
+# Sort keys: priority (fixed point) << 26 | a tie-break that turns with the snapshot count << 13 |
+# the entity's index (Snapshot.MAX_ENTITIES: 13 bits).
 const PRIORITY_SCALE := 64.0
-const MIN_KEYS := 16
-const MIN_THRESHOLD := 0.25
 const MAX_PRIORITY := (1 << 30) - 1
 const PRIORITY_SHIFT := 26
 const TURN_SHIFT := 13
 const INDEX_MASK := (1 << TURN_SHIFT) - 1
-const FIRST_TIER := 1 << 58  # bosses and projectiles near a player: before every other entity
+const MIN_KEYS := 16
+const MIN_THRESHOLD := 0.25
 
-var view_rect := Rect2()  # the host camera's, grown by VIEW_MARGIN; empty without a camera
+var engaged := false
+var engaged_at := -1  # snapshot count: records not sent since get what clients have from X / Y
+var resend_until := -1  # snapshot count: after a release every position goes out until then
 var players_at := []  # Vector2 of every player
-var first := []  # sort keys of the first tier
-var others := []  # sort keys of the other moving entities
-var ages := []  # snapshots since its last position (OLD_AGE on) -> indices of the moving ones
+var others := []  # sort keys of the moving entities that are not forced
+var ages := []  # snapshots since the clients had it right (OLD_AGE on) -> indices of the others
 var waiting := 0  # moving entities below the threshold: no sort key
-# Priority the others need for a sort key, so that the sort holds about what can be sent; follows
-# the bytes left in each snapshot.
+# Priority the others need for a sort key, so that the sort holds about what can be sent: 0 after
+# a snapshot that had bytes left.
 var threshold := 0.0
 var spares := []  # indices of positions sent only if bytes are left (old-style rest confirmations)
 var due := []  # indices of moving entities sent past the budget to keep them within MAX_AGE
-# Of the last snapshot, for the tests and the late_load harness: positions sent, of which past the
-# budget, the oldest a sent position was, and its bytes without the events as counted here.
-var stats := {"sent": 0, "forced": 0, "oldest": 0, "bytes": 0, "budget": BUDGET_BYTES}
+var wanted := 0  # positions a snapshot without the budget would carry
+# Of the last snapshot (host report, tests): positions sent, of which past the budget, of which
+# chosen within it, the oldest a moving entity's position was (snapshots), its bytes without the
+# events as counted here, and whether the budget was engaged.
+var stats := {"sent": 0, "forced": 0, "chosen": 0, "oldest": 0, "bytes": 0, "engaged": false}
 var _extras := 0  # bytes of the looks, angles and FX of the last snapshot: this one's guess
 
 
@@ -63,33 +77,36 @@ func _init() -> void:
 		ages.append([])
 
 
-func begin(main: Node, players: Array) -> void:
-	first.clear()
+func begin(players: Array) -> void:
 	others.clear()
 	for list in ages:
 		list.clear()
 	spares.clear()
 	due.clear()
 	waiting = 0
+	wanted = 0
 	players_at.clear()
 	for entry in players:
 		players_at.append(entry[Snapshot.PlayerField.POSITION])
-	view_rect = Rect2()
-	var camera = main.get("_camera")
-	if is_instance_valid(camera) and camera is Camera2D:
-		var size: Vector2 = Vector2(Utils.project_width, Utils.project_height) * camera.zoom
-		view_rect = Rect2(camera.get_camera_screen_center() - size / 2.0, size).grow(VIEW_MARGIN)
 
 
-# Indices to send within the budget, most urgent first. room: budget bytes left after the forced
-# positions. The first tier goes first. Then the moving entities at MAX_AGE (in `due`) and, so
-# that they do not all come due together, the oldest others until a MAX_AGE-th of the moving ones
-# is sent: all added to `due`, past the budget if need be. Then the others by priority.
-func choose(room: int) -> Array:
+# kind: KIND_*; near: squared px to the nearest player; moved: wire units a snapshot.
+static func weight(kind: float, near: float, moved: float) -> float:
+	if near <= NEAR * NEAR:
+		kind *= NEAR_FACTOR
+	elif near > FAR * FAR:
+		kind *= FAR_FACTOR
+	return kind * clamp(moved / SPEED_UNIT, MIN_SPEED, MAX_SPEED)
+
+
+# Indices to send besides the forced ones, most urgent first. room: budget bytes left after the
+# forced positions. The moving entities at MAX_AGE are in `due`; so that they do not all come due
+# together, the oldest others join them until an eighth of the moving ones is sent (forced: all
+# past the budget if need be). forced_moving: moving entities forced already (first tier).
+func choose(room: int, forced_moving: int) -> Array:
 	var chosen := []
-	room = _take(first, room, chosen, {})
-	var moving: int = first.size() + others.size() + due.size() + waiting
-	var short: int = int(ceil(moving / float(MAX_AGE))) - chosen.size() - due.size()
+	var moving: int = others.size() + due.size() + waiting + forced_moving
+	var short: int = int(ceil(moving / float(MAX_AGE))) - forced_moving - due.size()
 	var taken := {}
 	for age in range(MAX_AGE - 1, OLD_AGE - 1, -1):
 		for index in ages[age]:
@@ -99,12 +116,18 @@ func choose(room: int) -> Array:
 			taken[index] = true
 			short -= 1
 	room -= due.size() * POSITION_BYTES
-	var before := chosen.size()
-	room = _take(others, room, chosen, taken)
-	var filled := chosen.size() - before
+	if room >= POSITION_BYTES and not others.empty():
+		others.sort()
+		for k in range(others.size() - 1, -1, -1):
+			if room < POSITION_BYTES:
+				break
+			var index: int = others[k] & INDEX_MASK
+			if not taken.has(index):
+				chosen.append(index)
+				room -= POSITION_BYTES
 	if room >= POSITION_BYTES and waiting > 0:
 		threshold = 0.0
-	elif others.size() > 2 * filled + MIN_KEYS:
+	elif others.size() > 2 * chosen.size() + MIN_KEYS:
 		threshold = max(threshold * 1.25, MIN_THRESHOLD)
 	for index in spares:
 		if room < POSITION_BYTES:
@@ -114,18 +137,88 @@ func choose(room: int) -> Array:
 	return chosen
 
 
-static func _take(keys: Array, room: int, chosen: Array, taken: Dictionary) -> int:
-	if room < POSITION_BYTES or keys.empty():
-		return room
-	keys.sort()
-	for k in range(keys.size() - 1, -1, -1):
-		if room < POSITION_BYTES:
-			break
-		var index: int = keys[k] & INDEX_MASK
-		if not taken.has(index):
-			chosen.append(index)
-			room -= POSITION_BYTES
-	return room
+# The looks, angles and FX are known now: if the guess of their bytes was short, the last chosen
+# positions (the least urgent) wait for the next snapshot. Returns them, taken out of chosen.
+func fit(base: int, view: Dictionary, forced: int, chosen: Array, budget: int) -> Array:
+	var extras := extra_bytes(view.looks, view.angles, view.fx)
+	_extras = extras
+	var events := events_bytes(view.events)
+	var positions: int = forced + chosen.size()
+	var bytes := wire_bytes(base + extras + positions * POSITION_BYTES, events)
+	var dropped := []
+	while bytes > budget and not chosen.empty():
+		dropped.append(chosen.pop_back())
+		positions -= 1
+		bytes = wire_bytes(base + extras + positions * POSITION_BYTES, events)
+	stats.bytes = bytes
+	stats.forced = forced
+	stats.chosen = chosen.size()
+	stats.sent = positions
+	return dropped
+
+
+# After a snapshot: engaged for the next one or not. body: the encoded snapshot; base: its bytes
+# without positions, looks, angles and FX (engaged only).
+func decide(count: int, budget: int, body: PoolByteArray, events: Array, base: int) -> void:
+	stats.engaged = engaged
+	if not engaged:
+		stats.forced = 0
+		stats.chosen = 0
+		stats.oldest = 0
+		var events_size := events_bytes(events)
+		stats.bytes = wire_bytes(body.size() + WIRE_OVERHEAD - events_size, events_size)
+		if budget > 0 and stats.bytes > budget:
+			engaged = true
+			engaged_at = count + 1
+		return
+	var unbudgeted: int = base + _extras + wanted * POSITION_BYTES
+	if budget <= 0 or unbudgeted < budget * RELEASE:
+		engaged = false
+		resend_until = count + 1 + REST_RESEND
+		threshold = 0.0
+
+
+# What the clients have of the entities whose position goes out (records: BattleHost.Rec, layout:
+# BattleHost.SENT_LAYOUT): the speed they move one on at (wire units a snapshot, -1 after its first
+# position), and how old the oldest such position was.
+func note_sent(entries: Array, lists: Array, count: int, layout: Array) -> void:
+	var x_at: int = layout[0]
+	var y_at: int = layout[1]
+	var sent_x: int = layout[2]
+	var sent_y: int = layout[3]
+	var sent_at: int = layout[4]
+	var sent_speed: int = layout[5]
+	var synced: int = layout[6]
+	var oldest := 0
+	for list in lists:
+		for index in list:
+			var record: Array = entries[index]
+			var x: int = record[x_at]
+			var y: int = record[y_at]
+			var at: int = record[sent_at]
+			var speed := -1.0
+			if at >= 0:
+				var moved: int = abs(x - record[sent_x]) + abs(y - record[sent_y])
+				speed = moved / float(max(1, count - at))
+				oldest = int(max(oldest, count - record[synced]))
+			record[sent_x] = x
+			record[sent_y] = y
+			record[sent_at] = count
+			record[synced] = count
+			record[sent_speed] = speed
+	stats.oldest = oldest
+
+
+# On the wire without the events: bytes (with WIRE_OVERHEAD) plus the padding of the encoded
+# snapshot, events included, to a multiple of 4.
+static func wire_bytes(bytes: int, events: int) -> int:
+	return bytes + (4 - (bytes - WIRE_OVERHEAD + events) % 4) % 4
+
+
+# At most a quarter of the budget: after a snapshot of many new entities (all with their angles)
+# the next would leave no room. fit() takes back what this guess makes too much.
+func guess_extras(budget: int) -> int:
+	return int(min(_extras, budget / 4))
 
 
 # The snapshot's bytes on the wire without its events, positions, looks, angles and FX.
@@ -151,6 +244,17 @@ static func extra_bytes(looks: Dictionary, angles: Dictionary, fx: Array) -> int
 	return sparse_bytes(looks, 1) + sparse_bytes(angles, 2) + buf.get_size()
 
 
+# The events section as Snapshot.encode writes it.
+static func events_bytes(events: Array) -> int:
+	var buf := StreamPeerBuffer.new()
+	buf.put_u8(events.size())
+	var seq := 0
+	for event in events:
+		SnapshotEvents._put_event(buf, event, seq)
+		seq = Snapshot.number_seq(event, seq)
+	return buf.get_size()
+
+
 # Keys in ascending order, as the host adds them.
 static func sparse_bytes(values: Dictionary, value_bytes: int) -> int:
 	var bytes := varint_bytes(values.size())
@@ -172,13 +276,3 @@ static func varint_bytes(value: int) -> int:
 # Bytes of a net id delta as Snapshot.encode writes it.
 static func id_bytes(delta: int) -> int:
 	return varint_bytes(delta * 2 if delta >= 0 else -delta * 2 - 1)
-
-
-# At most a quarter of the budget: after a snapshot of many new entities (all with their angles)
-# the next would leave no room. _fit takes back what this guess makes too much.
-func guess_extras(budget: int) -> int:
-	return int(min(_extras, budget / 4))
-
-
-func note_extras(bytes: int) -> void:
-	_extras = bytes
