@@ -30,6 +30,9 @@ upload; three of them are marked where the upload may have differed.
   player's items (used up on a reroll, mutated, hatched) no longer makes the host send that
   player's whole gear again. Clients also get the host's exact numbers. Host and clients need this
   update (protocol 38).
+- Online co-op: late in a run, clients stutter less on buys, rerolls and level-up choices. A client
+  now updates only what changed in its copy of the run (a bought item, the offered items, gold and
+  stats) instead of rebuilding the players and the shop.
 
 ## 2026-11-29 19:32 UTC
 

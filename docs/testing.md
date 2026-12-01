@@ -396,7 +396,11 @@ with a `*`, and "asked again" counts the parts the client asked for whole (`RUN_
 sends them in the same row): a clean replay has none. Since protocol 38 the parts are bin_keys, and
 the client's "parse" is zstd, the binary decode and a patch's check over the bytes; the parts it
 holds are compared with the host's state as JSON sees both. The client is new for every sequence,
-so its parse includes the base checks of every item id it sees for the first time.
+so its parse includes the base checks of every item id it sees for the first time. Since R6 a
+checked replay runs before the timed ones: its client compares every run state it builds from the
+last one (`sync/run_apply.gd`) with a whole deserialize under the oracle, and a difference makes
+that state not exact; the `-n` timed replays run without that check. "partial" counts the states
+built that way.
 
 ```
 MSYS_NO_PATHCONV=1 wsl.exe -e sh -c 'cd /mnt/c/<worktree> && CONTAINER=docker \

@@ -982,7 +982,7 @@ deserializer, one function per stage, so that each later change replaces one sta
 | host | `entry(part, hash, bytes)` | `{hash, id, size, data, bytes}`, zstd once | `RunCache.update` |
 | host | `value_of(entry)`, `patch(old, new)` | the entry's bytes decoded once; a `RunDiff` patch (`STRICT`) between two of them | `RunSender._patch`, `RunCache.miss_paths` |
 | client | `decode(size, data)` | `RunPartCodec.decode`: zstd, size cap, `get_var` with objects off: `[value, ""]` or `[null, why]` | `RunStore._read`, `_apply_patch` |
-| client | `check(value, part, bytes)` | a patched part against the host's bytes, `hash()` and MD5 | `RunStore._apply_patch` |
+| client | `check(value, part, bytes)`, `check_sum` | a patched part against the host's bytes, `hash()` and MD5 (since R6 the MD5 over the base's chunks, `tree_sum`) | `RunStore._apply_patch` |
 | client | `expand(key, raw)` | entries by id expanded (`RunGearIds.expand_part`); `expand_patched` for a patched part | `RunStore._raw`, `_apply_patch` |
 | client | `join(parts)` | `RunParts.join` | the replay's parts check |
 
@@ -1433,8 +1433,10 @@ review: MD5 covers it, and it saved 0.15 ms per late gear part.) `var2bytes` tel
 closed: the `run_delta` suite forges a patch that leaves `null` where `false` belongs, which hashes
 as the host's part, and the client refuses it. For a dictionary patch the result's bytes are put
 together from the base's entries (each top-level key's `var2bytes` of key and value, kept per
-version, `RunPipeline.entries_of`, `dict_bytes`): only the patched entries are encoded. The suite
-checks that this gives `var2bytes`' bytes for every part of the fixture run. Costs on a late gear
+version): only the patched entries are encoded. Since R6 one level deeper and without joining
+them (`RunPipeline.tree`, `patched`, `tree_sum`, see
+[Partial apply on a client](#partial-apply-on-a-client)). The suite checks that this gives
+`var2bytes`' bytes for every part of the fixture run. Costs on a late gear
 part (213 KB, `tools/check.sh` container): `var2bytes` 1.9 ms, `hash()` 0.13 ms, MD5 0.3 ms. An xp
 step of a late player part: 1.1 ms on the client the first time (its base's entries are encoded),
 0.4 ms after.
@@ -1519,7 +1521,131 @@ acceptance numbers and the survey of the real saves with the Cosmic mods (the re
 
 #### Partial apply on a client
 
-`sync/run_apply.gd` (not written yet).
+`sync/run_apply.gd`, `sync/run_store.gd`, `sync/run_pipeline.gd` (the check), R6 of the
+[next-wave plan](proposals/next-wave-plan.md). Client only, no wire change. When a run's parts
+moved by patches since the last `state_for`, the store builds the new run state from the last one's
+objects instead of the game's `deserialize_run_state` (`RunApply.build`); anything it does not
+follow goes the full way as before (`_full_state`: players whose parts moved deserialized, their
+unchanged items kept).
+
+**By part.** A patched version remembers the patches it was made by (`trail`: base id and patch,
+the last `RunStore.TRAIL` = 8), so a state can follow several bodies that arrived between two
+states.
+
+| Part | What `build` does |
+|---|---|
+| `c` | must not have moved; its raw fields are a fresh deep copy every time (the game writes into what it reads), background and challenges are taken from the last state |
+| `s` | scalar fields copied; offered and locked items deserialized again (as `deserialize_run_state` does, ids looked up in an index of `ItemService`'s lists that gives `get_element_safe`'s first match) only for a player whose list moved, compared by its bytes as it came (entries by id); the others keep their objects in new lists |
+| `t` | copied; `resume_from_state` makes `RunData.tracked_item_effects` from it as before |
+| `g<N>` items | the splices of the patches (`x`, `m`) and patched elements (`a`) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item the game left out) |
+| `g<N>` weapons | the player is deserialized (a weapon's effects are shared with the player's effects by identity, `PlayerRunData._get_or_deserialize_effect`), its items kept |
+| `p<N>` HOT fields | set on the kept `PlayerRunData` (`RunStore._set_hot`, as R4) |
+| `p<N>` WARM fields | set on the kept player as `PlayerRunData.deserialize` sets them: an effect's value (only of an effect the player has, that `_deserialize_effects` copies, converted by the game's own `Utils.convert_dictionary_to_hash`), `appearances`, `upgrades_taken`, `banned_items` |
+| `p<N>` other fields, or whole | the player is deserialized (`PlayerRunData.deserialize`), its items kept |
+
+`build` decides everything before it changes a kept object. A state built in place shares its
+player objects with the last one, as R4's hot values did; what `ShopSync` and `BaseShop` keep of
+a state (its offered lists) is never reused: the store keeps its own copies (`kept_of`).
+
+**Deviations from the brief.** (1) WARM: the brief has every field outside HOT deserialize the
+player. A buy and most rerolls of a late run change `effects` (an item that counts rerolls, the
+stats of the bought item), and `PlayerRunData.deserialize` spends about 3 of its 4.5 ms in
+`_deserialize_effects`: with HOT only a buy costs 7.2 ms on the client (target 5). `RunStore.warm =
+false` gives the brief's behaviour (the `run_delta` suite's R4 test uses it). (2) A player part that
+came whole is deserialized instead of falling back. (3) `t` is set in the run state the sections
+hand to `RunStateCodec.apply`, not on `RunData` directly: every section still calls
+`RunData.reset_run_caches` and `resume_from_state`, unchanged.
+
+**Falls back** (the full way, counted in `RunStore.fallbacks`, the last reason in `last_fallback`,
+logged as one info line at most every 60 s with the count per reason, no names): `c` moved (every
+wave start), parts added or removed, a gear part that came whole or a patch of it that is not a
+splice or element patch, a player whose items do not line up with its part, a field in a player
+part that `PlayerRunData.serialize` (game 1.2.0.4) does not write (another mod's), a mod's
+extension of `ProgressDataLoaderV3` (when `s` moved) or of `PlayerRunData` (the player is
+deserialized), an item that does not deserialize. A fallback after `build` changed a kept object
+deserializes the run whole (nothing kept).
+
+**Game caches** (the gate's list). Every section still runs `RunStateCodec.apply` on the state
+`build` returns, so all of `RunData`'s caches are refreshed as before:
+
+| Cache | Refreshed by | Partial path |
+|---|---|---|
+| item counts (`items_nb_cache`, `different_items_nb_cache`, `duplicate_items_cache`) | `RunData.reset_run_caches` in `RunStateCodec.apply` | unchanged |
+| `LinkedStats` | `resume_from_state` (`LinkedStats.reset()`) | unchanged |
+| `RunData.players_data` | `resume_from_state` (duplicates of the state's players) | unchanged |
+| unlocked pool, update data, `ZoneService.current_zone`, elites, bosses, events | `resume_from_state` | unchanged; `c` is a fresh copy, so its in-place conversions (`elites_spawn`) never touch a kept value |
+| `tracked_item_effects` (hashed keys, merged with the defaults) | `resume_from_state` | `t` copied as `deserialize_run_state` leaves it |
+| a player's effects (hashed keys, defaults merged) | `PlayerRunData.deserialize` | WARM sets only values of keys the player has, converted as the game does; keys added or removed, or effects that are objects: deserialized |
+| weapon effects shared with the player's effects | `_get_or_deserialize_effect` | a weapon change deserializes the player |
+| `active_sets` (int keys next to String keys), `active_set_effects`, `unique_effects`, tier effects | `PlayerRunData.deserialize` | not WARM: deserialized |
+| appearances, upgrades, bans | `PlayerRunData.deserialize` | WARM: made as deserialize makes them |
+| background, challenges (`my_id_hash` lookups) | `deserialize_run_state` | only when `c` is unchanged: taken from the last state |
+| offered and locked items | `deserialize_run_state` | per player whose list moved |
+| effects' custom args (`_custom_args_added`) | `EffectArgs.settle(state, false)` | settled for the new objects only |
+
+**Oracle.** With `RunStore.verify` (default: debug builds, which the tests' container runs), every
+state `build` makes is compared with the run deserialized whole from the same parts
+(`RunApply.whole_state`, nothing kept): by `RunStore.oracle` when set (`compare(partial, whole)`:
+the tests and the run state replay set `Replay.Compare`, `RunOracle` on both), else
+`RunApply.mismatch` (both serialized by the game; equal bytes, else compared key by key in any
+order, NaN equal to NaN). On a difference the whole state is used, `mismatches` counted and a
+warning logged. `run_oracle.gd` is in the dev mod, so `src/` never preloads it. A checked replay
+counts such a state as not exact; its timed replays run without the check.
+
+**The check of a patched part** (R5's review: the check cost 4.3 ms on a 406 KB gear part while
+decode, apply and expand took 0.1 ms). A version keeps its bytes in chunks (`RunPipeline.tree`): per
+top-level key its key's and value's bytes, and a list or dictionary in it that a patch touched
+split once more, per element or key. `patched()` takes every chunk the patch leaves alone from
+the base's tree and encodes the rest; a splice moves the element chunks. `tree_sum` feeds the
+chunks to one MD5 (`HashingContext`) without joining them, except a split dictionary (a player's
+effects, about 300 small values), which is joined once and kept: hundreds of small updates cost more
+than encoding it. The first patch of a version that came whole has no tree: it encodes the value
+whole, the lists and dictionaries it touches split. The result must equal MD5 of
+`var2bytes(result)`: the `run_apply` suite checks that over 300 chains of 6 random patches of
+random parts (NaN, -0.0, infinities, 64-bit ints, empty containers, int and String keys side by
+side) and every node shape; `run_part_codec` checks it on every part of the fixture run. `hash()`
+of the value is still compared (0.13 ms). `hash(bytes)` was dropped in R5's review.
+
+| Late gear part (216 KB as sent), an item consumed; now without `hash()` | before | now |
+|---|---|---|
+| first patch of a version that came whole | 4.0 ms | 2.2 ms (var2bytes and MD5 of the whole result: 2.0) |
+| a later patch | 2.1 ms | 0.42 ms |
+| player part (71 KB), xp: first / later | 0.9 / 0.2 ms | 0.7 / 0.14 ms |
+
+**Measured** (`tools/check.sh` container, stock Godot 3.6, the `run_delta` suite's late run: 240
+items per player, every other one cursed, medians of 5 timed replays; before: R5 after its review,
+the same states). Client = decode, parse (with the check) and deserialize:
+
+| sequence | client before | client now | of it parse / deserialize now | states built partially |
+|---|---|---|---|---|
+| late saves (wave to wave, 3) | 22.9 ms | 18.9 ms | 6.7 / 12.2 | 0 (`c` moves) |
+| late shop (16) | 82.5 ms | 38.0 ms | 19.6 / 18.4 | 15 |
+| late level-up panels (10) | 41.8 ms | 12.4 ms | 10.1 / 2.3 | 9 |
+| fixture saves (3) | 5.0 ms | 5.1 ms | 2.0 / 3.1 | 0 |
+| fixture shop (16) | 54.7 ms | 25.5 ms | 14.6 / 10.9 | 15 |
+| fixture level-up (10) | 11.1 ms | 5.7 ms | 3.9 / 1.7 | 9 |
+
+An xp step of a late player: 1.2 ms on the client the first time a player part is patched (parse
+1.0, of it 0.7 the check), 0.6 ms after (before: 1.2 and 0.6). The late shop's seven rerolls,
+parse and deserialize: 11.5, 3.2, 5.4, 2.7, 1.3, 3.3 and 2.1 ms (before 15.2, 9.5, 14.4, 9.1, 2.5,
+4.1, 3.4); the first uses up a Goldfish, a pet (its effect is an object: the player is
+deserialized) and is the first patch of that gear part. The fixture's buys in
+that sequence buy nothing (the prices at wave 40), so the `run_apply` suite times a reroll (a
+player's offers whole, gold), a buy (an item spliced in, gold and stats, an offer gone) and an
+upgrade on the same late run, medians of 5:
+
+| client | reroll | buy | upgrade |
+|---|---|---|---|
+| R6, in a session (ids seen, parts patched before) | 1.22 ms | 2.52 ms | 1.38 ms |
+| R6 with HOT only (the brief) | 1.23 ms | 7.24 ms | 6.43 ms |
+| R6, a new client (base checks, first split of the parts) | 2.98 ms | 5.20 ms | 1.50 ms |
+| the full way (R5's deserialize, with the new check) | 2.15 ms | 9.74 ms | 8.10 ms |
+
+What the reroll keeps above the plan's 1 ms: the game's own deserialize of the four new offers,
+about 0.2 ms each (`ItemParentData._deserialize_effect_array` looks each effect up by walking
+`ItemService.effects`), and the decode of the whole `s` part (0.3 ms). A new id costs its base
+check once per session (about 0.5 ms, R2). A weapon bought, a pet item or a set changed still
+deserializes the player (about 5 ms late in a run).
 
 ## 6. Battle
 
