@@ -157,17 +157,30 @@ func run(together: Node):
 			result.wrong.empty(),
 			(
 				"%s: the host counts each snapshot's bytes without events as they go out and"
-				+ " chooses none past %d B (engaged in %d) %s"
+				+ " chooses none past %d B but its %d (engaged in %d) %s"
 			)
-			% [result.name, budget, result.engaged, result.wrong.slice(0, 3)]
+			% [
+				result.name, budget, SnapshotBudget.MIN_CHOSEN, result.engaged,
+				result.wrong.slice(0, 3)
+			]
 		)
 		_t._check(
-			result.first_seen > 0 and result.first_missed == 0,
+			result.first_seen > 0 and result.first_missed == 0 and result.shot_seen > 0,
 			(
-				"%s: every projectile moving near a player (for %d snapshots) is in the snapshot (%d"
-				+ " seen, %d missed)"
+				"%s: every enemy shot moving near a player (for %d snapshots) is in the snapshot"
+				+ " (%d seen, %d missed); the players' own shots near one are at most %d snapshots"
+				+ " old (%d seen, at most %d)"
 			)
-			% [result.name, NEAR_SNAPSHOTS, result.first_seen, result.first_missed]
+			% [
+				result.name, NEAR_SNAPSHOTS, result.first_seen, result.first_missed,
+				SnapshotBudget.MAX_AGE, result.shot_seen, result.shot_age
+			]
+		)
+		var spread: Array = result.due.slice(2, result.due.size() - 1)  # 0, 1: engaging
+		_t._check(
+			not spread.empty() and spread.max() <= 2 * _mean(spread) + 32,
+			"%s: the positions forced for their age spread over the snapshots (%s)"
+			% [result.name, _spread(spread)]
 		)
 	for result in results:
 		_t._check(
@@ -198,7 +211,10 @@ func _record(host: Node, spec: Dictionary):
 	var build_usec := []
 	var oldest := 0  # snapshots since the last position of a moving entity, when sent again
 	var near := {}  # net id -> [snapshots a projectile has moved near a player, its position]
-	var budget := {"engaged": 0, "wrong": [], "first_seen": 0, "first_missed": 0}
+	var budget := {
+		"engaged": 0, "wrong": [], "first_seen": 0, "first_missed": 0, "shot_seen": 0,
+		"shot_age": 0, "due": [], "sent_at": {}
+	}
 	var frames := []  # the host's whole frames
 	var harness := []  # of which the top-ups and flights of this suite, per snapshot
 	var mix := {"enemies": [], "projectiles": [], "gold": [], "structures": []}
@@ -549,8 +565,9 @@ func _print_summary(results: Array) -> void:
 
 
 # With the budget engaged: the host's count of the bytes against the wire and its choice against
-# the budget, and the projectiles that moved near a player for NEAR_SNAPSHOTS (the host weighs an
-# entity again every 4th snapshot) against the snapshot.
+# the budget, the positions it forced for their age, and the projectiles that moved near a player
+# for NEAR_SNAPSHOTS (the host weighs an entity again every 4th snapshot) against the snapshot:
+# enemy shots in every one, the players' own never older than MAX_AGE.
 func _check_budget(main: Node, host: Node, message: Array, near: Dictionary, budget: Dictionary):
 	var stats: Dictionary = host._budget.stats
 	var snap := Snapshot.parse(message[1])
@@ -574,18 +591,28 @@ func _check_budget(main: Node, host: Node, message: Array, near: Dictionary, bud
 			if before[1] == node.global_position:  # resting: clients have it where it is
 				continue
 			still_near[id] = [before[0] + 1, node.global_position]
-			if stats.engaged and still_near[id][0] >= NEAR_SNAPSHOTS:
-				var i := Snapshot.index_of(snap, id)
+			if not stats.engaged or still_near[id][0] < NEAR_SNAPSHOTS:
+				continue
+			var i := Snapshot.index_of(snap, id)
+			var sent: bool = i >= 0 and not Snapshot.get_flags(snap.flags, i) & Snapshot.FLAG_REST
+			if node is PlayerProjectile:  # ranked: never older than MAX_AGE
+				budget.shot_seen += 1
+				if sent:
+					budget.sent_at[id] = host._snapshot_count
+				var age: int = host._snapshot_count - budget.sent_at.get(id, host._snapshot_count)
+				budget.shot_age = int(max(budget.shot_age, age))
+			else:
 				budget.first_seen += 1
-				if i < 0 or Snapshot.get_flags(snap.flags, i) & Snapshot.FLAG_REST:
-					budget.first_missed += 1
+				budget.first_missed += 0 if sent else 1
 	near.clear()
 	near.merge(still_near)
 	if not stats.engaged:
 		return
 	budget.engaged += 1
+	budget.due.append(stats.due)
 	var wire: int = var2bytes(message).size() - SnapshotBudget.events_bytes(snap.events)
-	if wire != stats.bytes or wire > host.position_budget and stats.chosen > 0:
+	var past: bool = wire > host.position_budget and stats.chosen > SnapshotBudget.MIN_CHOSEN
+	if wire != stats.bytes or past:
 		budget.wrong.append([wire, stats.bytes, stats.chosen])
 
 

@@ -68,10 +68,13 @@ var threshold := 0.0
 var spares := []  # indices of positions sent only if bytes are left (old-style rest confirmations)
 var due := []  # indices of moving entities sent past the budget to keep them within MAX_AGE
 var wanted := 0  # positions a snapshot without the budget would carry
-# Of the last snapshot (host report, tests): positions sent, of which past the budget, of which
-# chosen within it, the oldest a moving entity's position was (snapshots), its bytes without the
-# events as counted here, and whether the budget was engaged.
-var stats := {"sent": 0, "forced": 0, "chosen": 0, "oldest": 0, "bytes": 0, "engaged": false}
+# Of the last snapshot (host report, tests): positions sent, of which forced (sent whatever the
+# budget), chosen by priority and due for their age (forced), the oldest a moving entity's
+# position was (snapshots), its bytes without the events as counted here (-1: not counted), and
+# whether the budget was engaged.
+var stats := {
+	"sent": 0, "forced": 0, "chosen": 0, "due": 0, "oldest": 0, "bytes": 0, "engaged": false
+}
 var _extras := 0  # bytes of the looks, angles and FX of the last snapshot: this one's guess
 
 
@@ -159,6 +162,7 @@ func fit(base: int, view: Dictionary, forced: int, chosen: Array, budget: int) -
 	stats.forced = forced
 	stats.chosen = chosen.size()
 	stats.sent = positions
+	stats.due = due.size()
 	return dropped
 
 
