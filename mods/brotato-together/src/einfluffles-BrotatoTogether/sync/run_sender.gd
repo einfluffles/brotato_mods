@@ -47,7 +47,7 @@ var _sent := {}
 var _announced := {}  # steam_id -> {my_id: true}: base checks it was sent
 var _full := {}  # steam_id -> {my_id: true}: ids it gets in full
 var _variants := {}  # steam_id -> {key: [entry, size of its full ids, form]}
-var _offers := {}  # steam_id -> {label, ids, has {key: form}, keys, patches, bases, bytes}
+var _offers := {}  # steam_id -> what its last run_for offered (run_for has the fields)
 var _forgotten := {}  # steam_id -> idle frame of its last forget
 var _serial := 0  # the next form's serial (_patch)
 
@@ -107,16 +107,19 @@ func run_for(steam_id: int) -> Dictionary:
 		"patches": patches,
 		"bases": bases.keys(),
 		"bytes": var2bytes(run).size(),
+		"frame": Engine.get_idle_frames(),
 	}
 	return run
 
 
-# The last run_for for the peer went out. view_bytes: the rest of the body, for the counters.
+# The last run_for for the peer went out. view_bytes: the rest of the body, for the counters. Only
+# a run_for of this idle frame counts: the senders commit right after the send, and an older offer
+# (one built and not sent; then a null body went out) was never sent.
 func commit(steam_id: int, view_bytes := 0) -> void:
 	var offer = _offers.get(steam_id)
-	if offer == null:
-		return
 	_offers.erase(steam_id)
+	if offer == null or offer.frame != Engine.get_idle_frames():
+		return
 	var had: Dictionary = _sent.get(steam_id, {})
 	var now := {}
 	for key in offer.ids:
@@ -328,6 +331,7 @@ func _on_message(steam_id: int, msg_type: int, body) -> void:
 func _on_peer_removed(steam_id: int) -> void:
 	forget(steam_id)
 	_full.erase(steam_id)
+	_forgotten.erase(steam_id)
 
 
 func _count(offer: Dictionary, view_bytes: int) -> void:

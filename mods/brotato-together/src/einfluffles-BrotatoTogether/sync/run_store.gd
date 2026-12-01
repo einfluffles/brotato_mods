@@ -80,12 +80,13 @@ func setup(netplay_session: Node) -> void:
 
 
 # ingest for a body as it arrives: a missing part is logged and the host asked for a full
-# resync, unless it is a part asked for again less than NEED_WAIT_MSEC ago. what: the section.
-func take(run, what: String) -> bool:
+# resync, unless it is a part asked for again less than NEED_WAIT_MSEC ago and wait (a section
+# whose state the host resends with the part). what: the section.
+func take(run, what: String, wait := true) -> bool:
 	var started := OS.get_ticks_usec()
 	var complete := ingest(run)
 	ClientReport.mark(ClientReport.Mark.PARSE, OS.get_ticks_usec() - started)
-	if complete or _waiting(run):
+	if complete or (wait and _waiting(run)):
 		return complete
 	ModLoaderLog.warning(
 		"The %s state names a run part this client does not have; asking for a resync" % what,
@@ -136,13 +137,20 @@ func ingest(run, latest := true) -> bool:
 		var part = parts.get(key)
 		if _is_part(part) and part.has("base"):
 			if _find(key, ids[key]).empty() and not _needed.has(key):
-				var why := _apply_patch(key, ids[key], part)
-				if why != "":
+				var why := _apply_patch(key, ids[key], part, latest)
+				if why != "" and latest:  # an older body's base may just be gone: no request
 					_refuse(key, why)
 					asked.append(key)
-		elif _is_part(part):
+		elif _is_part(part) and latest:
+			# Replaces a stored version of that id made by patches or with other bytes (a peer's
+			# own variant has the part's id): a resync also mends what hash() could not see.
+			var stored := _find(key, ids[key])
+			if not stored.empty() and (stored.size == 0 or stored.data != part.data):
+				_drop(key, ids[key])
 			_store(key, _version(ids[key], part))
 			_needed.erase(key)
+		elif _is_part(part) and _find(key, ids[key]).empty():
+			_store(key, _version(ids[key], part), false)
 		if _find(key, ids[key]).empty():
 			complete = false
 	if not asked.empty():
@@ -386,7 +394,7 @@ func gear_changed(p: int) -> bool:
 
 
 # The patched version of key stored under id, or why it cannot be.
-func _apply_patch(key: String, id: Array, part: Dictionary) -> String:
+func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> String:
 	if not _is_id(part.get("base")) or typeof(part.get("check")) != TYPE_INT:
 		return "the patch has no base or check"
 	var base := _find(key, part.base)
@@ -414,7 +422,7 @@ func _apply_patch(key: String, id: Array, part: Dictionary) -> String:
 	if base.value != null:  # else _raw expands it whole when it is read
 		var made := RunPipeline.expand_patched(key, base.value, applied[0], patch[0], gear_ids)
 		version.value = made.value
-	_store(key, version)
+	_store(key, version, latest)
 	patched += 1
 	return ""
 
@@ -533,18 +541,26 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 	}
 
 
-# Newest first; one already stored moves to the front with what it read.
-func _store(key: String, version: Dictionary) -> void:
+# Newest first; one already stored moves to the front with what it read. front false: a version of
+# a run ingested again (ids_for), kept right behind the newest one (one more than KEEP until the
+# next newest comes), so that it never pushes out the version the host made its patches against.
+func _store(key: String, version: Dictionary, front := true) -> void:
 	var versions: Array = _parts.get(key, [])
 	var stored := _find(key, version.id)
 	if stored.empty():
 		stored = version
 	else:
 		versions.erase(stored)
-	versions.push_front(stored)
-	if versions.size() > KEEP:
-		versions.resize(KEEP)
+	versions.insert(0 if front else int(min(1, versions.size())), stored)
+	if versions.size() > (KEEP if front else KEEP + 1):
+		versions.resize(KEEP if front else KEEP + 1)
 	_parts[key] = versions
+
+
+func _drop(key: String, id: Array) -> void:
+	var found := _find(key, id)
+	if not found.empty():
+		_parts[key].erase(found)
 
 
 static func _is_id(id) -> bool:

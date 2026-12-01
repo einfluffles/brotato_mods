@@ -29,6 +29,7 @@ const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_o
 const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const ReplayReport := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_report.gd")
 const Sequences := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_sequences.gd")
+const BattleRun := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_run.gd")
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
 const StateStreamTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/state_stream_tests.gd"
@@ -131,6 +132,8 @@ func run(_together: Node):
 	_test_hot_fields()
 	_test_hot_path()
 	_test_other_base()
+	_test_battle_start()
+	yield(_test_store_order(), "completed")
 	yield(_test_sequences(), "completed")
 	_fixture.teardown()
 	_fixture.setup(t)
@@ -490,6 +493,93 @@ func _test_half() -> void:
 		run.parts.has("g1") and not run.parts.g1.has("base") and not state.empty(),
 		"half: a part replaced whole goes whole"
 	)
+
+
+# A BATTLE_START no screen resends: one whose part is refused, or dropped when it is read (an id
+# whose base differs here), asks for a full resync.
+func _test_battle_start() -> void:
+	var client := StateStreamTests.FakeSession.new()
+	client.transport = StateStreamTests.FakeTransport.new()
+	client.host = false
+	var link := Link.new([P1])
+	var store = link.stores[P1]
+	store.session = client
+	link.update(RunStateCodec.serialize())
+	var first := {"run": link.send(P1)}
+	var took: bool = BattleRun.take(store, first)
+	RunData.add_gold(1, 0)
+	link.update(RunStateCodec.serialize())
+	var refused := {"run": link.send(P1)}
+	refused.run.parts.p0.check += 1
+	var waited: bool = not BattleRun.take(store, refused)
+	t._check(
+		took and waited and client.resyncs_asked == 1,
+		"battle start: a refused patch asks for a full resync, not only for the part"
+	)
+	var other = ItemService.items[7]
+	RunData.add_item(other, 0)
+	var fresh := Link.new([P1])
+	var data := RunStateCodec.serialize()
+	fresh.update(data)
+	other.value += 1  # the client's base of it, taken now, differs
+	fresh.stores[P1].session = client
+	var start := {"run": fresh.send(P1)}
+	var took_new: bool = BattleRun.take(fresh.stores[P1], start)
+	var state := BattleRun.state(fresh.stores[P1], start)
+	other.value -= 1
+	t._check(
+		took_new and state.empty() and client.resyncs_asked == 2 and fresh.asked.size() > 0,
+		"battle start: a part dropped as it is read asks for the part and a full resync"
+	)
+	client.free()
+	RunData.add_gold(-1, 0)
+
+
+# A run ingested again later (ids_for, a pending body) changes nothing the newest bodies rely on:
+# its whole parts go behind the newest versions, a patch that no longer fits asks nothing, and an
+# open request stays open. A whole part of an id already stored (a resync, a peer's variant)
+# replaces it. An offer built and not sent is not recorded when a later body goes out.
+func _test_store_order():
+	var link := Link.new([P1])
+	var store = link.stores[P1]
+	link.update(RunStateCodec.serialize())
+	var old := link.send(P1)
+	link.take(P1, old)
+	for gold in [1, 2]:
+		RunData.add_gold(gold, 0)
+		link.update(RunStateCodec.serialize())
+		link.take(P1, link.send(P1))
+	var newest: Array = store._parts.p0[0].id
+	store._parts.p0.resize(1)  # the old version is gone
+	store.ingest(old, false)
+	t._check(
+		store._parts.p0[0].id == newest and store._parts.p0.size() == 2 and link.asked.empty(),
+		"store: an older run ingested again goes behind the newest version"
+	)
+	var stale := link.send(P1)  # nothing changed: {}
+	RunData.add_gold(4, 0)
+	var data := RunStateCodec.serialize()
+	link.update(data)
+	link.sender.run_for(P1)  # built, never sent
+	yield(t.get_tree(), "idle_frame")
+	link.sender.commit(P1)  # a later null body's state_sent
+	var record: Dictionary = link.sender.sent_to(P1)
+	var run := link.send(P1)
+	t._check(
+		stale.empty() and run.parts.p0.has("base") and record.p0 == newest,
+		"sender: an offer of an earlier frame is not recorded as sent"
+	)
+	var state := link.take(P1, run)
+	var version: Dictionary = store._find("p0", run.ids.p0)
+	version.raw = {"tampered": true}
+	link.sender.forget(P1)
+	state = link.take(P1, link.send(P1))
+	t._check(
+		not store.raws({"p0": run.ids.p0}).p0.has("tampered")
+		and RunOracle.mismatch(data, state).empty(),
+		"store: a whole part replaces the stored version of its id (a resync mends it)"
+	)
+	RunData.add_gold(-7, 0)
 
 
 # _set_hot sets each hot value as PlayerRunData.deserialize sets it on a new player: the same

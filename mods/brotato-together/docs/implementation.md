@@ -1255,11 +1255,20 @@ expanded (an id whose base differs here, below) is dropped and asked for the sam
 in `full`. The host forgets that key for the peer and marks the shop and the level-up sections dirty
 for it when they are active (`StateStream.resend`): the next body carries the part whole. With
 neither active (the body was a `BATTLE_START`, or the screen closed meanwhile) it queues a full
-resync for that peer, which sends `BATTLE_START` again with every part whole. A body that lacks
-only parts asked for less than 3 s ago waits for them; any other missing part, or one asked for
-longer ago, still asks for a full resync (`RunStore.take`). The host logs a warning per request ("Peer ... asked
-for run parts [p0] again ..."), the client one per dropped part with the reason; a clean session has
-none.
+resync for that peer, which sends `BATTLE_START` again with every part whole. A shop or panels body
+that lacks only parts asked for less than 3 s ago waits for them; any other missing part, or one
+asked for longer ago, still asks for a full resync (`RunStore.take`). A `BATTLE_START` never waits:
+no screen resends it, so a part it lacks, or one dropped when its run is read, asks for a full
+resync at once (`BattleRun`). The host logs a warning per request ("Peer ... asked for run parts
+[p0] again ..."), the client one per dropped part with the reason; a clean session has none.
+
+A whole part replaces a stored version of the same id that patches made or whose bytes differ (a
+resync then mends what `hash()` let through, and a peer's variant replaces the shared text); an
+identical one keeps what it parsed. A run ingested again later (`ids_for`: a
+body that waited while newer ones arrived, or one fed to a section directly) keeps the newest
+version first: its parts go right behind it, a patch of it that no longer fits asks for nothing,
+and an open request stays open. `RunSender.commit` records only an offer of its own idle frame, so
+a `run_for` whose body never went out is not recorded by a later send.
 
 **What the check does not see.** The patched copy is compared by `hash()`, which does not tell
 `null` from `false` or `0`, `true` from `1`, `-0.0` from `0.0`, ints past 32 bits apart, and mixes
