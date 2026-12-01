@@ -1,6 +1,7 @@
 # brotato:together: plan for the next wave
 
-Status: plan of 2026-11-30, updated the same day with the state of the PRs. Tracking issue:
+Status: plan of 2026-11-30, status updated 2026-12-01: every open item but F2 is built, gate
+reviewed and in the stack. Tracking issue:
 [#201](https://github.com/einfluffles/brotato_mods/issues/201). Nothing of the stack below is
 merged yet; every merge needs the maintainer's explicit OK.
 
@@ -29,30 +30,33 @@ safe parallel work are.
 | F0 | split the FX mirror into host, client and rules | [#190](https://github.com/einfluffles/brotato_mods/pull/190) | in stack, reviewed |
 | F1 | FX template rules (allowlist, ranges, finite values, host pre-check) | [#199](https://github.com/einfluffles/brotato_mods/pull/199) | in stack, reviewed |
 | F2 | Panel and StyleBoxFlat | none | not started (paused) |
-| F3 | host capture cost | [#200](https://github.com/einfluffles/brotato_mods/pull/200) | reviewed, being rebased onto #199 |
+| F3 | host capture cost | [#200](https://github.com/einfluffles/brotato_mods/pull/200) | in stack, reviewed |
 | F4 | client apply cost and the twin fix | [#195](https://github.com/einfluffles/brotato_mods/pull/195) | in stack, reviewed |
 | F5 | tests for the real template path | [#197](https://github.com/einfluffles/brotato_mods/pull/197) | in stack, reviewed |
 | R0 | run parts split, pipeline seam, replay tool, run oracle | [#192](https://github.com/einfluffles/brotato_mods/pull/192) | in stack, reviewed |
 | R1 | `run_diff` library | [#196](https://github.com/einfluffles/brotato_mods/pull/196) | in stack, reviewed |
 | R2 | `run_gear_ids` library | [#198](https://github.com/einfluffles/brotato_mods/pull/198) | in stack, reviewed |
 | R3 | `run_part_codec` library (JSON and bin_keys) | [#194](https://github.com/einfluffles/brotato_mods/pull/194) | in stack, reviewed |
-| R4 | wiring: patches, items by id, hot values (wire change) | none | not started |
-| R5 | bin_keys switch (wire change) | none | not started |
-| R6 | partial client deserialize | none | not started |
-| T1 | host telemetry and the unsupported-node report | none | not started (after #189) |
+| R4 | wiring: patches, items by id, hot values (protocol 37) | [#211](https://github.com/einfluffles/brotato_mods/pull/211) | in stack, reviewed |
+| R5 | bin_keys switch, splices for shifted lists (protocol 38) | [#212](https://github.com/einfluffles/brotato_mods/pull/212) | in stack, reviewed |
+| R6 | partial client deserialize | [#213](https://github.com/einfluffles/brotato_mods/pull/213) | in stack, reviewed |
+| T1 | host telemetry and the unsupported-node report | [#207](https://github.com/einfluffles/brotato_mods/pull/207) | in stack, reviewed |
 | S0 | load harness for 420, 800 and 1300 entities | [#191](https://github.com/einfluffles/brotato_mods/pull/191) | in stack, reviewed |
-| S1 | room in `battle_client.gd` and `snapshot.gd` | none | not started (after #189) |
-| S2 | position budget with priorities | none | not started (gate: S0 plus T1 data) |
+| S1 | room in `battle_client.gd` and `snapshot.gd` | [#206](https://github.com/einfluffles/brotato_mods/pull/206) | in stack, reviewed |
+| S2 | position budget with priorities (protocol 39) | [#214](https://github.com/einfluffles/brotato_mods/pull/214) | in stack, reviewed; gate: T1 real-session data ([#203](https://github.com/einfluffles/brotato_mods/issues/203)) |
 | I1 | spike: wave-entry stall and level-up panels | none (report) | done: [report](wave-start-and-panels.md) |
-| W1 | keep `main.tscn` loaded for the session (from I1) | none | not started |
-| P1 | build the level-up gear rows during the wave (from I1) | none | not started |
-| P3 | cheaper own panel start (from I1) | none | not started |
-| W3 | fill the warm pools over several frames (from I1) | none | not started (after a real session with W1) |
+| W1 | keep `main.tscn`'s dependencies loaded for the session (from I1) | [#208](https://github.com/einfluffles/brotato_mods/pull/208) | in stack, reviewed |
+| P1 | build the level-up gear rows during the wave (from I1) | [#210](https://github.com/einfluffles/brotato_mods/pull/210) | in stack, reviewed |
+| P3 | cheaper own panel start (from I1) | [#210](https://github.com/einfluffles/brotato_mods/pull/210) | in stack, reviewed |
+| W3 | fill the warm pools over several frames (from I1) | [#209](https://github.com/einfluffles/brotato_mods/pull/209) | in stack, reviewed; real session open |
+| Tools | `check-window.ps1 -Engine game`, `check-pair.sh` in Windows worktrees | [#204](https://github.com/einfluffles/brotato_mods/pull/204), [#205](https://github.com/einfluffles/brotato_mods/pull/205) | in stack, reviewed |
 
 **Stack** (GitHub stack #193), bottom to top: #191 (S0), #192 (R0), #189 (FX mirror), #190 (F0),
-#194 (R3), #195 (F4), #197 (F5), #196 (R1), #198 (R2), #199 (F1). #200 (F3) is being rebased
-onto #199 and then joins the stack on top. S0 and R0 change nothing for players and can merge
-first.
+#194 (R3), #195 (F4), #197 (F5), #196 (R1), #198 (R2), #199 (F1), #200 (F3), #202 (this plan),
+#204 and #205 (tools), #206 (S1), #207 (T1), #208 (W1), #209 (W3), #210 (P1 + P3), #211 (R4),
+#212 (R5), #213 (R6), #214 (S2), then this status update. S0 and R0 change nothing for players
+and can merge first. What still needs Windows, late-run saves or real sessions is collected in
+[#203](https://github.com/einfluffles/brotato_mods/issues/203).
 
 ## 1. What the evidence says, in one page
 
@@ -423,7 +427,7 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
 - **Gate review:** every place the game compares a key with a String (`_deserialize_effects` and
   others in `reference/`); the type check on every decode path.
 
-### R4: wiring: patches, items by id, hot values (wire change; not started)
+### R4: wiring: patches, items by id, hot values (wire change) (#211)
 
 - **Base:** main with R1, R2 and R3 merged. Still on JSON text.
 - **Goal:** a changed part travels as a patch against the version the client has; gear by id; a
@@ -473,8 +477,13 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
   `state_stream.gd`; every exit of the client's patch path ends in a correct state or a request;
   the hot list against `PlayerRunData.deserialize` in `reference/` (each field read plainly);
   memory of kept versions per peer; the depth guard; replay numbers reproduced.
+- **As built (#211):** as decided, plus a 3 s wait for asked-for parts and a throttled `RUN_NEED`.
+  The "client parse at most 3 ms" target came from PoC 1's parse-only column; the replay tool's
+  "parse" now includes patch apply, check, expansion and base checks (PoC equivalent about 9 ms).
+  Judge R4 by bytes, exactness and the client total instead. Shifted lists (an item removed from
+  the middle) sent the gear part whole; R5 fixed that.
 
-### R5: bin_keys switch (wire change; not started)
+### R5: bin_keys switch (wire change) (#212)
 
 - **Base:** R4.
 - **Goal:** parts and patches travel as bin_keys; the host stops printing JSON for run parts.
@@ -510,8 +519,14 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
   every consumer of the parsed state (`shop_sync.gd`, `upgrades_sync.gd`, `upgrades_gear.gd`,
   `battle_client.gd`); the survey's output on the real saves with the Cosmic mods; the decode
   bounds.
+- **As built (#212):** the part id is 63 bits of MD5 of the bytes plus the size (`[hash(bytes),
+  size]` collided on plain int changes); the host diffs the decoded copy of its own bytes (the
+  game mutates `elites_spawn` in place); patches carry the result's MD5; a bounded Myers splice
+  node `m` (R1 follow-up) handles shifted lists; bounds: 4 MB per part, 4 players, 11 keys, 16 MB
+  held, by-id expansion weighed and capped at 32 MB. Accepted risk: hash-colliding dictionary keys
+  make the engine's decoder quadratic, as for every host message.
 
-### R6: partial client deserialize (not started)
+### R6: partial client deserialize (#213)
 
 - **Base:** R5 (or R4 if R5 is late; it is client only).
 - **Goal:** the largest remaining client cost goes: a change of `s` alone does not rebuild the run
@@ -532,8 +547,13 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
 - **Gate review:** every game cache that `resume_from_state` or `deserialize` refreshes (item
   counts, `LinkedStats`, sets) is refreshed by the partial path too; fallbacks are counted and
   logged.
+- **As built (#213):** also sets WARM player fields (existing effect values, appearances,
+  upgrades, bans) without a deserialize, else a buy stays at 7 ms; checks kept weapons against
+  the part every state, because the game writes `dmg_dealt_last_wave`, tracked values and
+  projectile effect values into them during a wave. Reroll 1.22 ms (target 1: the game's own item
+  deserialize).
 
-### T1: host telemetry and the unsupported-node report (not started)
+### T1: host telemetry and the unsupported-node report (#207)
 
 - **Base:** main after #189 merged.
 - **Goal:** real sessions log what the roadmap needs.
@@ -553,6 +573,9 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
   test counts itself.
 - **Do not:** touch client files or `fx_host.gd` beyond reading its counters.
 - **Gate review:** nothing personal in the log; the timing wraps the right calls.
+- **As built (#207):** counts unsupported code-made visual nodes itself (under `main`,
+  `_gpe_container` and the players; pooled containers not watched, to stay in budget); 4.4 us per
+  snapshot. A vanilla battle ends with a `parent (unknown)` baseline readers should subtract.
 
 ### S0: load harness for 1300 entities (#191)
 
@@ -568,10 +591,10 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
   `RECORDED_BYTES` moves with snapshot format changes such as S2's budget.
 - **Tools follow-up:** the game-engine numbers came from a private copy of `reference/` without
   the "steam" feature, as `tools\play-local.ps1` makes one. `tools\check-window.ps1` keeps that
-  feature in its game copy and so cannot run on `BrotatoLocal.exe`. A small tools PR should strip
-  it as `play-local.ps1` does, so S0's numbers can be rerun from the repo.
+  feature in its game copy and so could not run on `BrotatoLocal.exe`. Done in #204:
+  `tools\check-window.ps1 -Engine game`.
 
-### S1: room in battle_client.gd and snapshot.gd (not started)
+### S1: room in battle_client.gd and snapshot.gd (#206)
 
 - **Base:** main after #189 merged. Moves only.
 - **Decisions made:** the client's entity apply and spawn (`_apply_entities`, `_spawn`, `_despawn`
@@ -579,8 +602,10 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
   (`_put_event`, `_get_event` and their helpers) to `sync/snapshot_events.gd`. Target: both files
   under 800 lines.
 - **Gate review:** moves only; suite counts unchanged.
+- **As built (#206):** composition instead of inheritance (Godot 3 static code cannot read a base
+  script's constants); seven wire helpers copied into `snapshot_events.gd`, identical.
 
-### S2: position budget with priorities (not started)
+### S2: position budget with priorities (#214)
 
 - **Base:** S1, with S0's numbers and one real session of T1 data in hand. Decision gate first: if
   the host's build at 1300 entities is under 4 ms and bytes under 3 packets, S2 shrinks to the byte
@@ -603,6 +628,12 @@ the repo; see the repo README). Each PR passes a gate review before merge; the h
   updates stays within 16 px of the host's path for a walker at 300 px/s.
 - **Gate review:** fairness of the accumulator; hit numbers and pickups still find their entity;
   whether the changed motion needs a protocol bump.
+- **As built (#214):** engages only above 3400 B; 2400 B cannot hold with every entity listed and
+  the 8-snapshot floor. First tier as decided by the maintainer: bosses and enemy shots near a
+  player every snapshot, the players' own shots near a player ranked with at least 64 positions a
+  snapshot. Measured (headless): 800 entities 4852 to 3388 B, 1300 entities 7979 to 4421 B; host
+  build 122 to 126% while engaged, client mirror about +1 ms. The 60% host target is not reachable
+  with this design. Protocol 39. The T1 decision gate is still open (#203).
 
 ### I1 (spike, report only): wave-entry stall and level-up panels (done)
 
@@ -634,14 +665,14 @@ A release is not cut on headless numbers alone: each needs its real session, bec
 showed that debug and release builds fail differently and that a missing DLC or mod silently
 drops items.
 
-**Pair checks from Windows worktrees:** `tools/check-pair.sh` skips `version_mismatch_build`
-silently there (its `last_release` finds no tag through git.exe interop). Pass
-`PAIR_CLIENT_REF=<tag of another protocol>` explicitly, or fix `last_release` (a small tools PR).
+**Pair checks from Windows worktrees:** `tools/check-pair.sh` skipped `version_mismatch_build`
+silently there (git.exe drained `last_release`'s tag list from stdin). Fixed in #205; a remaining
+skip is a warning naming `PAIR_CLIENT_REF`.
 
 ## 7. Schedule
 
 ```text
-Done or in review:   F0 F1 F3 F4 F5   R0 R1 R2 R3   S0   I1   (stack #193)
+Done or in review:   F0 F1 F3 F4 F5   R0-R6   S0 S1 S2   T1   I1 W1 W3 P1 P3   (stack #193)
 After the FX stack and the local Kozmik check:  #189 merges (protocol 36)
 After #189 merges:             T1   S1                (2 in parallel)
 After F1 merged into #189:     F2 (paused)
@@ -686,5 +717,5 @@ PR are in that PR's brief above and in the PR text.
   `RunPipeline`.
 - Dev mods must not preload `src/` files at load time (rule 7 of the conflict map); R0's replay
   mod loads its scripts with `load()` only when a replay runs.
-- Two small tools PRs are open items, not part of any stream: `tools\check-window.ps1` on the
-  game's engine (see S0) and `tools/check-pair.sh` in Windows worktrees (see section 6).
+- The two small tools items are done: #204 (`tools\check-window.ps1` on the game's engine) and
+  #205 (`tools/check-pair.sh` in Windows worktrees).
