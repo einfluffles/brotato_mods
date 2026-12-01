@@ -33,6 +33,9 @@ upload; three of them are marked where the upload may have differed.
 - Online co-op: late in a run, clients stutter less on buys, rerolls and level-up choices. A client
   now updates only what changed in its copy of the run (a bought item, the offered items, gold and
   stats) instead of rebuilding the players and the shop.
+- Online co-op: in big late waves clients now see enemies and projectiles move smoothly between
+  updates instead of stopping and jumping, and the host sends about half the data a client needs
+  (in a wave of 1300 enemies and projectiles about 4 KB a snapshot instead of 8 KB).
 
 ## 2026-11-29 19:32 UTC
 

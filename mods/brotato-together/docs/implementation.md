@@ -45,7 +45,7 @@ which lists every message with its fields).
 | `mod_main.gd` | creates every module, installs the script extensions, switches a client between its own menus and the host's screens |
 | `net/` | Steam transport (`steam_transport.gd`), message list (`protocol.gd`), connection path and traffic logs |
 | `session/` | handshake, compatibility, puppet mode, DLC borrowing, sound relay, progress sharing, settings |
-| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd` with the puppets in `entity_mirror.gd`, `snapshot.gd` with its events in `snapshot_events.gd` and helpers, code-made visual nodes in `fx_host.gd`, `fx_client.gd`, `fx_rules.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
+| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd` with the puppets in `entity_mirror.gd`, `snapshot.gd` with its events in `snapshot_events.gd` and helpers, the position budget in `snapshot_budget.gd`, code-made visual nodes in `fx_host.gd`, `fx_client.gd`, `fx_rules.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
 | `ui/` | controls the mod adds to the game's screens (lobby, Co-op row, damage meter views) and helpers for cursors and scrolling |
 | `extensions/` | script extensions of game scripts (singletons, UI scenes, one effect, one weapon), and `script_backup.gd` for the Mod Loader's backups of them |
 
@@ -2659,6 +2659,92 @@ enemies) used to lose most of its numbers to the event cap, and a lost snapshot 
   `late_load_tests.gd` (2026-11-22): 180 enemies 43.2 KB/s per client (43.5 before), 400
   enemies a median of 24 events and 2808 B per snapshot (14 and 2700 B before), still 2 and 3
   packets.
+
+### Position budget
+
+Late endless waves reach 1200 to 1300 entities, nearly all of them moving projectiles: without a
+budget a snapshot is 8 KB in 7 packets. The host (`sync/snapshot_budget.gd`, driven by
+`BattleHost._list_entities`) sends positions by priority until the snapshot without its events is
+`BUDGET_BYTES` (2400 B, two packets); the client moves an entity on between its positions. The
+layout is unchanged: an entity without a position is `FLAG_REST`, which already meant "where it
+was last sent" (`Snapshot.resolve`).
+
+**Host.** Every entity stays listed (id, type, flags), so the listing alone costs about 1.5 B an
+entity. Per entity the record keeps the last position sent, when, the speed the clients move it on
+with (from its last two positions), and `SYNCED`, the last snapshot the clients had it right.
+
+- Sent whatever the budget: an entity's first two positions (the second gives clients its speed),
+  a posed one's (a pose goes with its position, and a missing pose means "parts gone"), a resting
+  one's refresh every `REST_REFRESH` snapshots, and moving ones at `MAX_AGE` (8) snapshots since
+  `SYNCED`. So that these do not come due together (a wave's first snapshot sends everything), each
+  snapshot also sends the oldest (from `OLD_AGE`, 5, on) until an eighth of the moving entities is
+  sent. All of these go past the budget if they must.
+- A moving entity (or one the clients still move on although it stopped) has a priority of weight
+  times its snapshots since `SYNCED`, so it grows every snapshot it is not sent. Weight: kind (the
+  players' shots and bosses 4, enemies and their shots 2, others 1) times distance (within 400 px
+  of a player 4, in view 1, out of every view 0.25) times speed (0.25 to 2, 1 at 300 px/s, the
+  larger of its own and the one clients move it on with). The weight is worked out again after a
+  send, when it starts to move and every 4th snapshot (staggered by net id), not every snapshot:
+  that is a host cost per entity.
+- Order: bosses and projectiles within 400 px of a player first (by priority), then the forced
+  ones above, then the others by priority, then old-style rest confirmations while bytes are left.
+  Only entities whose priority reaches an adaptive threshold get a sort key: about what fits.
+- Bytes are counted as `Snapshot.encode` writes them; the looks, angles and FX are known only after
+  the captures, so their bytes are guessed from the last snapshot and the least urgent positions
+  are taken back if the guess was short (`_fit`). In `late_load` the host's count and the wire
+  agree to the byte.
+- Looks, poses and animations are captured only for entities sent or in a player's view (the host
+  camera's rect plus 1100 px around each player); angles only for entities sent, so an angle goes
+  out with its position.
+- `position_budget` 0 is the host before the budget (every position, every capture), for the A/B
+  in `late_load`.
+
+**Client** (`sync/entity_mirror.gd`). `Snapshot.resolve` keeps each entity's last 4 positions sent
+with their host times (`cache.tracks`; a fresh entity under a known id starts a new track). Where
+one of the two snapshots around render time has no position for an entity, `_motion` moves it
+toward the next position sent after render time at the speed that gets it there in time, or past
+the newest at the speed of its last two for at most 267 ms (8 snapshots), and holds then. Entities
+with a position in both snapshots move as before. A jump faster than 6000 px/s waits at the old
+position (a reused node). Projectiles without an angle face their motion.
+
+**Gate topics.**
+- Fairness: the priority is weight times age, reset when sent; the floor sends every moving entity
+  within 8 snapshots and the oldest-first quota spreads that over the snapshots; ties turn with the
+  snapshot count. Low-weight entities (out of view, slow) go every 8 snapshots under load.
+- Hit numbers and pickups: entities stay listed, so `_entities` holds every puppet and a damage
+  event finds its target (suite `snapshot_budget`); pickups read the puppets and the newest
+  snapshot's positions, and resting gold is unchanged.
+- Protocol: the format is unchanged and a client of either version parses both hosts. A new client
+  with an old host moves exactly as before (all positions come; a stopped entity's repeated
+  positions give it speed 0). An old client with a new host freezes an entity between its
+  positions and jumps, up to 8 snapshots, in big waves. So Release C should bump
+  `Protocol.VERSION` (R4 / R5 own that file in this wave).
+- Joining mid-wave or a lost first position: a moving entity shows within 8 snapshots instead of 1;
+  a resting one as before within `REST_REFRESH`.
+
+**Measured** (`late_load_tests.gd`, headless, each wave recorded without and then with the budget
+in the same run; 2026-12-01). Bytes without events mean (max); host build mean:
+
+| Case | Without budget | With budget |
+|---|---|---|
+| crowd 400 | 2598 (2662) B, 6.7 ms | 2394 (2399) B, 6.9 ms |
+| mix 420 | 2527 (2650) B, 4.2 ms | 2390 (2400) B, 5.7 ms |
+| mix 800 | 4853 (5014) B, 7.4 ms | 2531 (2902) B, 8.3 ms |
+| mix 1300 | 7963 (8089) B, 7.1 packets, 12.2 ms | 4060 (4251) B, 4.0 packets, 13.2 ms |
+
+No moving entity's position was older than 8 snapshots. Against the plan's acceptance:
+- Bytes: held up to about 800 entities. At 1300 the listing (about 2 KB), the angles that go with
+  the positions sent, and the positions that keep every entity within 8 snapshots (an eighth of
+  about 1150 moving ones, with each new projectile's first two) need about 4 KB: 2400 B and 8
+  snapshots cannot both hold there without a layout change.
+- Host build: not lower. The coop camera shows nearly the whole zone (98% of the entities were in
+  view in `late_load`), so the view rule skips almost no captures; skipping the angles of unsent
+  projectiles and their encoding saves about 1.5 ms at 1300, and the ranking costs about as much.
+  The listing (collecting, ids, flags, the moved check) and the captures of everything in view are
+  per entity whatever the budget.
+- Client mirror: up to about 1 ms more per frame at 1300 (5.6 ms against 4.3 ms in S0's run).
+- The plan's gate (one real session of T1 data before S2) is still open: S2 was built on S0's
+  headless and game-engine numbers.
 
 ### Snapshot time and render delay
 
