@@ -37,8 +37,8 @@ upload; three of them are marked where the upload may have differed.
   updates instead of stopping and jumping, and the host sends about half the data a client needs
   (in a wave of 1300 enemies and projectiles about 4 KB a snapshot instead of 8 KB).
 - Online co-op: in very large late waves (several hundred enemies and projectiles) the host now
-  sends about a third to two fifths less data to each client; clients move the enemies and
-  projectiles it sends less often on between their updates.
+  sends a third to half less data to each client; clients move the enemies and projectiles it
+  updates less often on between their updates.
 
 ## 2026-11-29 19:32 UTC
 

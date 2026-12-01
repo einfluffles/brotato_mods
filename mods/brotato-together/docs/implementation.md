@@ -2753,22 +2753,24 @@ there the next time one is left out (a motion kept from before would draw it a s
   sent and forced (sent whatever the budget) on average, and the oldest position in snapshots.
 
 **Measured** (`late_load_tests.gd`, headless, each wave recorded with every position and then with
-the budget in the same run, 2026-12-01). Bytes without events mean (max); host build mean; client
-mirror mean per frame:
+the budget in the same run; the median of 3 runs, 2026-12-01). Bytes without events mean (max);
+host build mean; client mirror mean per frame:
 
 | Case | Every position | With the budget |
 |---|---|---|
-| crowd 400 | 2595 (2662) B, 6.1 ms | not engaged: the same |
-| mix 420 | 2508 (2618) B, 4.0 ms | not engaged: the same |
-| mix 800 | 4844 (4954) B, 4.1 packets, 7.0 ms, 3.7 ms | 3387 (3400) B, 3.0 packets, 8.7 ms, 4.5 ms |
-| mix 1300 | 7969 (8091) B, 7.1 packets, 15.1 ms, 5.8 ms | 5056 (6352) B, 5.1 packets, 15.4 ms, 6.8 ms |
+| crowd 400 | 2604 B, 6.3 ms | not engaged: 95% of the build (noise) |
+| mix 420 | 2525 B, 4.1 ms | not engaged: 99% of the build (noise) |
+| mix 800 | 4859 (5033) B, 7.2 ms, 3.8 ms | 3388 (3400) B, 9.5 ms (127%), 4.5 ms |
+| mix 1300 | 7974 (8117) B, 11.5 ms, 6.1 ms | 4167 (4399) B, 13.3 ms (118%), 6.7 ms |
 
-Over runs the host build with the budget engaged was 100% to 125% of the one without; the client
-mirror about 1 ms a frame more at 800 and 1300 entities (the moved-on entities' tracks). No moving
-entity's position was older than 8 snapshots, every projectile that moved near a player for 5
-snapshots was in the snapshot, and the host's byte count matched the wire in every engaged
-snapshot. The plan's gate (one real session of T1 data before S2) is still open: S2 was built on
-S0's headless and game-engine numbers.
+So engaged, the budget saves 30% of the bytes at 800 entities and 48% at 1300, and costs about a
+fifth more host build (the per-entity bookkeeping of the moving ones while listing them) and 0.6
+to 0.7 ms more client mirror a frame (their tracks). No moving entity's position was older than 8
+snapshots, every enemy shot that moved near a player for 5 snapshots was in the snapshot, the
+players' own were at most 4 snapshots old, the positions forced for their age spread over the
+snapshots, and the host's byte count matched the wire in every engaged snapshot. The plan's gate
+(one real session of T1 data before S2) is still open: S2 was built on S0's headless and
+game-engine numbers.
 
 ### Snapshot time and render delay
 
