@@ -393,8 +393,10 @@ parse, deserialize), and whether the client's run state is exact under the oracl
 are the median of `-n` replays (default 3); the game's random numbers are seeded before each
 capture, so two runs capture the same states. Since protocol 37 a part sent as a patch is marked
 with a `*`, and "asked again" counts the parts the client asked for whole (`RUN_NEED`; the replay
-sends them in the same row): a clean replay has none. The client is new for every sequence, so
-its parse includes the base checks of every item id it sees for the first time.
+sends them in the same row): a clean replay has none. Since protocol 38 the parts are bin_keys, and
+the client's "parse" is zstd, the binary decode and a patch's check over the bytes; the parts it
+holds are compared with the host's state as JSON sees both. The client is new for every sequence,
+so its parse includes the base checks of every item id it sees for the first time.
 
 ```
 MSYS_NO_PATHCONV=1 wsl.exe -e sh -c 'cd /mnt/c/<worktree> && CONTAINER=docker \
