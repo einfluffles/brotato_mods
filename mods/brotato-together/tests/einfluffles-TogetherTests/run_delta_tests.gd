@@ -29,6 +29,7 @@ const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_o
 const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const ReplayReport := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_report.gd")
 const Sequences := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_sequences.gd")
+const SessionScript := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/session.gd")
 const BattleRun := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_run.gd")
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
 const StateStreamTests := preload(
@@ -86,6 +87,31 @@ class Link:
 		asked.clear()
 
 
+# A client's transport for a real Session: messages counted, not sent.
+class ClientTransport:
+	extends Node
+	signal lobby_left
+	const CHANNEL_RELIABLE := 0
+	var host_id := 11
+	var local_id := 12
+	var sent := 0
+
+	func is_active() -> bool:
+		return true
+
+	func is_host() -> bool:
+		return false
+
+	func get_persona_name(_steam_id: int) -> String:
+		return "client"
+
+	func send(_steam_id: int, _channel: int, _data: PoolByteArray) -> void:
+		sent += 1
+
+	func connection_status(_steam_id: int) -> Dictionary:
+		return {}
+
+
 # The host's session as RunSender.setup sees it, with the full resyncs it was asked for.
 class HostSession:
 	extends "res://mods-unpacked/einfluffles-TogetherTests/state_stream_tests.gd".FakeSession
@@ -134,6 +160,8 @@ func run(_together: Node):
 	_test_other_base()
 	_test_battle_start()
 	yield(_test_store_order(), "completed")
+	_test_front()
+	_test_resync_retry()
 	yield(_test_sequences(), "completed")
 	_fixture.teardown()
 	_fixture.setup(t)
@@ -343,12 +371,24 @@ func _test_session() -> void:
 		not p0.empty() and not p0.has("base"),
 		"host: the resend carries the part whole (%d messages)" % host.sent.size()
 	)
-	provider.key = ""
-	stream.step(1.0)
+	provider.key = ""  # the shop closed, the stream has not checked it since
 	host.emit_signal("message", P1, Protocol.Msg.RUN_NEED, {"keys": ["p1"], "full": []})
 	t._check(
 		host.resyncs == [P1] and not stream._providers[StateStream.RUN_SHOP].dirty.has(P1),
-		"host: with no shop or panels to resend (a BATTLE_START), a full resync for that peer"
+		"host: with no shop or panels to resend (also one closed since its last check), a resync"
+	)
+	var logged: Array = sender._need_logs.get(P1, [])
+	t._check(
+		logged.size() == 2 and logged[1] == 1,
+		"host: RUN_NEED warnings at most one per peer and interval, the others counted (%s)" % [logged]
+	)
+	var named: String = link.cache.parts.g0.ids[0] if not link.cache.parts.g0.ids.empty() else ""
+	var long := JsonDepth.repeated("x", RunSender.MAX_ID_LENGTH + 1)
+	sender.need(P1, [], [named, long, "item_bt_named_nowhere"])
+	var full: Dictionary = sender._full.get(P1, {})
+	t._check(
+		named != "" and full.keys() == [named],
+		"host: ids in full only when short and named by a part (%s)" % [full.keys()]
 	)
 	stream.free()
 	host.free()
@@ -580,6 +620,70 @@ func _test_store_order():
 		"store: a whole part replaces the stored version of its id (a resync mends it)"
 	)
 	RunData.add_gold(-7, 0)
+
+
+# A patch whose target version the client already holds (a value set back) moves that version to
+# the front: it is what the host makes its next patch against. A run that makes no run state at a
+# battle start asks for a resync once, not with every resync's start again.
+func _test_front() -> void:
+	var link := Link.new([P1])
+	var store = link.stores[P1]
+	link.update(RunStateCodec.serialize())
+	link.take(P1, link.send(P1))
+	var first: Array = store._parts.p0[0].id
+	RunData.add_gold(3, 0)
+	link.update(RunStateCodec.serialize())
+	link.take(P1, link.send(P1))
+	RunData.add_gold(-3, 0)
+	var data := RunStateCodec.serialize()
+	link.update(data)
+	var run := link.send(P1)
+	var state := link.take(P1, run)
+	t._check(
+		run.parts.p0.has("base")
+		and store._parts.p0[0].id == first
+		and RunOracle.mismatch(data, state).empty(),
+		"store: a patch to a version already held moves it to the front"
+	)
+	var client := StateStreamTests.FakeSession.new()
+	client.host = false
+	var lone = RunStore.new()
+	lone.session = client
+	var common := RunStateCodec.pack(JSON.print({"has_run_state": true}))
+	var empty := RunStateCodec.pack("{}")
+	var bad := {
+		"ids": {"c": [1, 2], "s": [3, 2], "t": [4, 2]},
+		"parts": {"c": common, "s": empty, "t": empty},
+	}
+	for _i in 2:
+		BattleRun.state(lone, {"run": bad.duplicate(true)})
+	t._check(client.resyncs_asked == 1, "battle start: a run with no run state: one resync")
+	client.free()
+
+
+# A client's resync asked for within the interval of the last one goes out once it passed.
+func _test_resync_retry() -> void:
+	var session: Node = SessionScript.new()
+	session.transport = ClientTransport.new()
+	var host: int = session.transport.host_id
+	session.peers[host] = {
+		"name": "host", "ready": true, "rtt_ms": -1, "answer_ms": -1,
+		"last_seen_msec": OS.get_ticks_msec(), "resync": false, "last_resync_msec": -10000,
+	}
+	session.ask_resync()
+	session.ask_resync()
+	var sent: int = session.transport.sent
+	session.process_resyncs(OS.get_ticks_msec())
+	var early: int = session.transport.sent
+	session.peers[host].last_resync_msec -= session.RESYNC_INTERVAL_MSEC
+	session.process_resyncs(OS.get_ticks_msec())
+	t._check(
+		sent == 1 and early == 1 and session.transport.sent == 2 and not session.peers[host].resync,
+		"session: a resync asked for too soon goes out after the interval (%d, %d, %d)"
+		% [sent, early, session.transport.sent]
+	)
+	session.transport.free()
+	session.free()
 
 
 # _set_hot sets each hot value as PlayerRunData.deserialize sets it on a new player: the same
