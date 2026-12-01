@@ -130,7 +130,8 @@ func _input(event: InputEvent) -> void:
 # A screen that runs on this client itself: the local buttons also drive this player's slot
 # device, as the host applies a remote player's. Each owner ("shop", "upgrades") has its own
 # claim, so a late stop of one screen never turns off another's. The newest claim drives.
-func set_local_device(owner: String, device: int, reason := "") -> void:
+# later: its log lines next frame (info_later).
+func set_local_device(owner: String, device: int, reason := "", later := false) -> void:
 	var index := _claim_index(owner)
 	var old: int = _local_claims[index][1] if index >= 0 else -1
 	if index >= 0:
@@ -139,12 +140,19 @@ func set_local_device(owner: String, device: int, reason := "") -> void:
 		_local_claims.append([owner, device])
 	if old != device:
 		var what: String = "takes device %d" % device if device >= 0 else "gives up device %d" % old
-		info_later("Local device: %s %s (%s)" % [owner, what, reason])
-	_apply_local_claims("%s: %s" % [owner, reason])
+		_info("Local device: %s %s (%s)" % [owner, what, reason], later)
+	_apply_local_claims("%s: %s" % [owner, reason], later)
+
+
+func _info(text: String, later: bool) -> void:
+	if later:
+		info_later(text)
+	else:
+		ModLoaderLog.info(text, LOG_NAME)
 
 
 # A Mod Loader line opens and closes the log file (2 to 3 ms on Windows), too much for the frame
-# that starts a screen: written at the start of the next frame, in order.
+# that starts the own level-up panel: written at the start of the next frame, in order.
 func info_later(text: String, log_name := LOG_NAME) -> void:
 	_late_lines.append([text, log_name])
 	if not is_inside_tree():
@@ -179,7 +187,7 @@ func _claim_index(owner: String) -> int:
 	return -1
 
 
-func _apply_local_claims(why: String) -> void:
+func _apply_local_claims(why: String, later := false) -> void:
 	var device: int = _local_claims[-1][1] if not _local_claims.empty() else -1
 	if local_device() == device:
 		return
@@ -192,7 +200,7 @@ func _apply_local_claims(why: String) -> void:
 		_local_buttons.blocked = 1 << VirtualDevices.PAUSE_INDEX
 	last_local_change = why
 	var live: String = "device %d" % device if device >= 0 else "nothing"
-	info_later("Local buttons drive %s (%s)" % [live, why])
+	_info("Local buttons drive %s (%s)" % [live, why], later)
 
 
 # This client's own Esc menu is open (sync/pause_control.gd): the local buttons drive its slot

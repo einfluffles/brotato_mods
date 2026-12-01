@@ -814,7 +814,7 @@ func _on_own_panel_changed(ui: Node, container: Node, kind: String, on_weapon :=
 			var line := "Own level-up panel runs here (player %d, %s)" % [container.player_index, kind]
 			input_sync.info_later(line, LOG_NAME)
 			var device: int = CoopService.get_remapped_player_device(container.player_index)
-			input_sync.set_local_device(DEVICE_OWNER, device, "own panel shows %s" % kind)
+			input_sync.set_local_device(DEVICE_OWNER, device, "own panel shows %s" % kind, true)
 		if focus_sync != null:
 			focus_sync.set_local_emulator(DEVICE_OWNER, container.focus_emulator)
 		if is_instance_valid(_local_panel):

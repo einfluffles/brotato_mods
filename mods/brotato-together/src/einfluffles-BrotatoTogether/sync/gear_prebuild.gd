@@ -9,7 +9,8 @@ const UpgradesGear := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/upgrades_gear.gd"
 )
 const DELAY_MSEC := 1000  # past the wave entry
-const BUDGET_USEC := 1500  # per frame; at least one element
+const BUDGET_USEC := 1500  # per frame; at least one element or a row's start
+const LOG_NAME := "einfluffles-BrotatoTogether:GearPrebuild"
 
 var ui: Node = null  # the CoopUpgradesUI
 var delay_msec := DELAY_MSEC
@@ -39,8 +40,16 @@ func _process(_delta: float) -> void:
 	if OS.get_ticks_msec() < _start_msec:
 		return
 	if done or ui.visible:  # the level-up state builds what is left
-		done = true
 		set_process(false)
+		if done:  # all built; a frame after the last one (a Mod Loader line costs 2 to 3 ms)
+			ModLoaderLog.info(
+				(
+					"Level-up gear built during the wave: %d elements in %d frames, slowest %.1f ms"
+					% [spawned, frames, worst_usec / 1000.0]
+				),
+				LOG_NAME
+			)
+		done = true
 		return
 	var started := OS.get_ticks_usec()
 	if input_nodes == null:
@@ -81,7 +90,10 @@ func _build(until: int) -> void:
 			if _rows.empty():
 				done = true
 				return
+			# Its sort: a few ms for about 250 entries, a frame of its own then.
 			_row = _start_row(_rows.pop_front())
+			if OS.get_ticks_usec() >= until:
+				return
 		elif _row.next < _row.entries.size():
 			_spawn(_row)
 			if OS.get_ticks_usec() >= until:

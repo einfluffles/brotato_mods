@@ -27,6 +27,8 @@ const MARGINS := [MARGIN_LEFT, MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM]
 const PREBUILD_ITEMS := 120  # distinct items more per player for the prebuild's checks
 const PREBUILD_SAMPLES := 3  # of each way to the first level-up state; the fastest counts
 const PREBUILD_FRAMES := 600  # at most, for a prebuild to finish
+const CURSED_COPIES := 40  # per player, of one item
+const SORT_BY_TIER := SortInventoryButton.SortingType.BYTIERS
 
 var _t: Node = null
 var _parts := {}  # key -> RunPipeline.entry of the last _with_run
@@ -414,6 +416,7 @@ func _prebuild_checks(panels: Node, main: Node, msg: Dictionary):
 
 	var prebuild = yield(_prebuilt(panels, ui), "completed")
 	var built := _element_ids(ui)
+	var present := _input_nodes(ui)  # what main._ready turned off, before the first state
 	_t._check(
 		_rows_in_place(ui) == [true, true, true, true],
 		"gear prebuilt: sync_inventory keeps every row as it is (%s)" % [_rows_in_place(ui)]
@@ -427,11 +430,54 @@ func _prebuild_checks(panels: Node, main: Node, msg: Dictionary):
 			% [built.size(), prebuild.spawned]
 		)
 	)
-	_check_input_nodes(ui, prebuild)
+	_check_input_nodes(ui, prebuild, present)
 	yield(_same_as_built(panels, main, msg, "gear unchanged"), "completed")
 
+	# What the fast path must see: another tier of a weapon or a cursed item (same name, count
+	# and place), and an element out of its sorted place.
 	yield(_prebuilt(panels, ui), "completed")
-	var before := _change_gear()
+	var before := _saved_gear()
+	var swapped := _same_place_changes()
+	_t._check(
+		swapped and _rows_in_place(ui) == [true, false, false, true],
+		(
+			"gear prebuilt: (control) a weapon of the next tier and a cursed copy of an item"
+			+ " leave their rows not in place (%s)"
+		)
+		% [_rows_in_place(ui)]
+	)
+	panels.apply(main, _with_run(msg))
+	yield(_frames(2), "completed")
+	yield(_same_as_built(panels, main, msg, "same place, another tier or cursed"), "completed")
+	_restore_gear(before)
+	yield(_prebuilt(panels, ui), "completed")
+	var row = ui._get_player_container(1).player_gear_container.items_container._elements
+	row.move_child(row.get_child(1), 3)
+	_t._check(
+		_rows_in_place(ui) == [true, true, true, false],
+		"gear prebuilt: (control) a row out of its sorted order is not in place (%s)"
+		% [_rows_in_place(ui)]
+	)
+	panels.apply(main, _with_run(msg))
+	yield(_frames(2), "completed")
+	yield(_same_as_built(panels, main, msg, "two elements swapped"), "completed")
+
+	# Equal elements (the cursed copies) under other sorts: each must end where the game's own
+	# (unstable) sort puts it.
+	for sort in [[SortInventoryButton.SortingType.BYNAME, false], [SORT_BY_TIER, true]]:
+		_set_sort(ui, sort[0], sort[1])
+		yield(_prebuilt(panels, ui), "completed")
+		_t._check(
+			_rows_in_place(ui) == [true, true, true, true],
+			"gear prebuilt, sort %s: every row in place (%s)" % [sort, _rows_in_place(ui)]
+		)
+		panels.apply(main, _with_run(msg))
+		yield(_frames(2), "completed")
+		yield(_same_as_built(panels, main, msg, "sort %s" % [sort]), "completed")
+	_set_sort(ui, SORT_BY_TIER, false)
+
+	yield(_prebuilt(panels, ui), "completed")
+	before = _change_gear()
 	_t._check(
 		_rows_in_place(ui) == [true, false, false, false],
 		"gear prebuilt: (control) not the rows of changed gear (%s)" % [_rows_in_place(ui)]
@@ -563,16 +609,16 @@ static func _fastest(samples: Array) -> Array:
 
 
 # The own panel's start turns on _input where the game's walk would: every node of the panels
-# that defines it (main._ready had turned them off; a node added later has it on already).
-func _check_input_nodes(ui: Node, prebuild: Node) -> void:
+# that defines it. present: those there before the first state, which main._ready turned off
+# (all collected, whatever earlier suites left on); a node added later has it on already.
+func _check_input_nodes(ui: Node, prebuild: Node, present: Array) -> void:
 	var defined := _input_nodes(ui)
 	var missed := 0
-	for node in defined:
-		if not node in prebuild.input_nodes and not node.is_processing_input():
-			missed += 1
+	for node in present:
+		missed += 0 if node in prebuild.input_nodes else 1
 	for node in prebuild.input_nodes:
 		if is_instance_valid(node):  # the LocalPanel of the panels before
-			node.set_process_input(false)
+			node.set_process_input(false)  # as main._ready
 	UpgradesGear.enable_input(ui)
 	var off := 0
 	for node in defined:
@@ -780,7 +826,47 @@ func _add_gear() -> Array:
 				items.append(tumor)
 		for i in 3:
 			items.append(pool[(i * 7 + p * 3) % pool.size()])
+		for _i in CURSED_COPIES:  # elements the sorts find equal: each its own element
+			var copy = pool[-1].duplicate()
+			copy.is_cursed = true
+			items.append(copy)
 	return saved
+
+
+# Player 0: an item shown once becomes a cursed copy; player 1: its first weapon the next tier
+# of it (same name). Returns whether both were found.
+func _same_place_changes() -> bool:
+	var items: Array = RunData.get_player_items_ref(0)
+	var shown := {}
+	for item in items:
+		shown[item.my_id] = shown.get(item.my_id, 0) + 1
+	var cursed := false
+	for i in items.size():
+		var item = items[i]
+		if shown[item.my_id] == 1 and not item.is_cursed and not item is CharacterData:
+			var copy = item.duplicate()
+			copy.is_cursed = true
+			items[i] = copy
+			cursed = true
+			break
+	var weapons: Array = RunData.get_player_weapons_ref(1)
+	var next = weapons[0].upgrades_into if not weapons.empty() else null
+	if next != null and next.name == weapons[0].name:
+		weapons[0] = next.duplicate()
+	return cursed and next != null and weapons[0].my_id == next.my_id
+
+
+# The sort of every gear row (the rows' sort button is hidden on these panels).
+static func _set_sort(ui: Node, kind: int, reverse: bool) -> void:
+	for p in RunData.get_player_count():
+		var gear = ui._get_player_container(p).player_gear_container
+		for row in [gear.weapons_container, gear.items_container]:
+			var connections: Array = row._elements.get_signal_connection_list(
+				"need_to_sort_inventory"
+			)
+			var sorter = connections[0].target
+			sorter.select(sorter.get_item_index(kind))
+			sorter.reverse_order = reverse
 
 
 # What the first state brings that the prebuild did not see: player 0 one item more and one

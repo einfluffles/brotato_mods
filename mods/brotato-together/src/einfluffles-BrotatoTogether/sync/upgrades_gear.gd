@@ -10,7 +10,8 @@ const SORTS := {
 	SortInventoryButton.SortingType.BYTIERS: "sort_by_tier",
 	SortInventoryButton.SortingType.BYNAME: "sort_by_name",
 }
-const PREBUILD := "res://mods-unpacked/einfluffles-BrotatoTogether/sync/gear_prebuild.gd"
+const GAME_SORTER := "res://ui/menus/pages/sort_inventory_button.gd"
+const PREBUILD :="res://mods-unpacked/einfluffles-BrotatoTogether/sync/gear_prebuild.gd"
 const PREBUILD_NAME := "BrotatoTogetherGearPrebuild"
 
 
@@ -146,6 +147,8 @@ static func sync_inventory(inventory: Node, elements: Array, reverse: bool, firs
 		for i in entries.size():  # only the objects are new
 			var node = inventory.order_of_addition[i]
 			node.item = entries[i][0]
+			# As the full path does. No co-op row shows these marks (display_banned 0, no
+			# recently mutated icon), so on the level-up and shop rows this changes nothing.
 			_set_marks(node)
 		inventory.queue_set_focus_neighbours()  # a row they inherit from can have changed
 		return true
@@ -215,7 +218,7 @@ static func _in_place(inventory: Node, entries: Array, reverse: bool, first: boo
 			return false
 		if node.current_number != entries[i][1] or node.item.name != item.name:
 			return false
-		if shows(node.item) != shows(item):
+		if not _shows_same(node.item, item):
 			return false
 	var order = sorted_order(inventory, added, reverse, first)
 	return order != null and order == inventory.get_children()
@@ -239,7 +242,7 @@ static func sorted_order(inventory: Node, slots: Array, reverse: bool, first: bo
 	if sorters.empty():
 		return order
 	var sorter = sorters[0].target
-	if sorters.size() != 1 or not sorter is SortInventoryButton or sorter.selected < 0:
+	if sorters.size() != 1 or not _game_sorter(sorter) or sorter.selected < 0:
 		return null
 	var kind: int = sorter.get_item_id(sorter.selected)
 	if kind == BY_ADDITION:
@@ -256,6 +259,20 @@ static func sorted_order(inventory: Node, slots: Array, reverse: bool, first: bo
 	return order
 
 
+# The game's own sorter: a script extension (a mod's, through the Mod Loader it takes over the
+# path) can sort otherwise.
+static func _game_sorter(sorter) -> bool:
+	if not sorter is SortInventoryButton:
+		return false
+	var script = sorter.get_script()
+	return (
+		script.resource_path == GAME_SORTER
+		and script.get_base_script() == null
+		and sorter.has_method("_pin_first_elements")
+		and sorter.has_method("_move_locked_elements_last")
+	)
+
+
 # What an InventoryElement shows of item (InventoryElement.set_element).
 static func shows(item) -> String:
 	var icon = item.get_icon()
@@ -267,6 +284,14 @@ static func shows(item) -> String:
 		item.get("is_mutant"),
 		icon.get_instance_id() if icon != null else 0,
 	]
+
+
+# shows(a) == shows(b) without building the strings (the fast path compares every entry).
+static func _shows_same(a, b) -> bool:
+	for field in ["my_id", "tier", "is_cursed", "is_meca", "is_mutant"]:
+		if typeof(a.get(field)) != typeof(b.get(field)) or a.get(field) != b.get(field):
+			return false
+	return a.get_icon() == b.get_icon()
 
 
 # What set_element shows from the player's run rather than from the item, on a kept element:
