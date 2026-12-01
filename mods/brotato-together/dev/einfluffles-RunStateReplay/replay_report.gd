@@ -114,7 +114,7 @@ static func line(result: Dictionary) -> String:
 			ms(s.parse_usec),
 			ms(s.deserialize_usec),
 		]
-		+ "exact %d / %d, asked again %d" % [s.exact, s.states, s.asked]
+		+ "exact %d / %d, asked again %d, partial %d" % [s.exact, s.states, s.asked, s.partial]
 	)
 
 

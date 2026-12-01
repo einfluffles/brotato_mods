@@ -776,6 +776,7 @@ func _test_hot_path() -> void:
 		"hot path: gold then xp, one state_for: the player kept, values set, exact"
 	)
 	RunData.players_data[0].effects[Keys.stat_luck_hash] += 3
+	store.warm = false  # RunApply sets an effect's value too (run_apply suite)
 	data = RunStateCodec.serialize()
 	link.update(data)
 	state = link.take(P1, link.send(P1))

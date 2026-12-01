@@ -14,6 +14,12 @@ extends Reference
 # Hot values: a player part ("p<N>") made by patches that touched only HOT's keys since the
 # version state_for last built that player from sets those values on its PlayerRunData, as
 # PlayerRunData.deserialize reads them, instead of deserializing the player again.
+#
+# Partial apply (sync/run_apply.gd): a run whose parts moved by patches since the last state_for
+# is built from that state's objects; anything it does not follow falls back to the full
+# deserialize (counted, logged at most every FALLBACK_LOG_MSEC). With verify (debug builds), every
+# such state is compared with a whole deserialize (oracle, or RunApply.mismatch): on a difference
+# the whole one is used.
 
 signal parts_needed(keys, full_ids)  # asked for again (also sent to the host when a client)
 
@@ -31,6 +37,7 @@ const RunPipeline := preload(
 const RunPartCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 )
+const RunApply := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_apply.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:RunParts"
 const KEEP := 2  # versions per key: a body still pending in one section while another moved on
 # A player's fields PlayerRunData.deserialize reads plainly (_set_hot does as it does).
@@ -52,6 +59,8 @@ const HOT_NEEDED := [
 	"gold", "current_xp", "current_level", "chal_recycling_current", "consumables_picked_up_this_run"
 ]
 const HOT_CHAIN := 8  # older versions a hot version remembers
+const TRAIL := 8  # patches a version remembers it was made by (RunApply follows them)
+const FALLBACK_LOG_MSEC := 60000
 # Decoded bytes of all versions held (a late run's whole state is about 1.3 MB, two versions per
 # key): a part or a patched one past it is refused. Decoded values take up to about 7 times their
 # bytes (empty arrays).
@@ -71,14 +80,25 @@ var items_made := 0  # gear items deserialized (not kept from the last state)
 var patched := 0  # patches applied
 var refused := 0  # patches refused and parts not expandable (each asked for again)
 var hot_set := 0  # players whose hot values were set without a deserialize
+var partial := 0  # run states built by RunApply
+var fallbacks := 0  # run states RunApply could not build (the full deserialize instead)
+var mismatches := 0  # RunApply's states that verify found different from a whole deserialize
+var warm := true  # RunApply sets WARM fields too (false: HOT only, as the plan's R6 brief)
+var verify := OS.is_debug_build()
+var oracle: Object = null  # compare(partial, whole) -> differing paths; null: RunApply.mismatch
 var session: Object = null  # ask_resync on a missing part, RUN_NEED (session/session.gd)
 var gear_ids = RunGearIds.new()  # this side's: expands the entries by id
 # key -> [{id, size, data, raw (decoded, or null), value (expanded, or null), bad (unreadable),
-# hot (older ids it differs from in HOT values only), tree (raw's bytes in chunks, a patched
-# version's: RunPipeline.patched), length, expanded (_version)}], newest first
+# hot (older ids it differs from in HOT values only), trail ([base id, patch] it was made by,
+# oldest first), tree (raw's bytes in chunks, a patched version's: RunPipeline.patched), length,
+# expanded (_version)}], newest first
 var _parts := {}
 var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
+var _kept := {}  # RunApply.kept_of the last state_for's run state
+var _aligned := {}  # player -> its items line up with its g part's, one for one
+var _fallback_reasons := {}  # why -> count since the last log line
+var _fallback_logged := -FALLBACK_LOG_MSEC
 var _players := []  # its PlayerRunData objects
 var _changed := []  # the players it rebuilt or set hot values on
 var _gear := {}  # player -> true when its g part changed (or it is new)
@@ -166,6 +186,8 @@ func clear() -> void:
 	_parts.clear()
 	_ids = {}
 	_last_ids = {}
+	_kept = {}
+	_aligned = {}
 	_players = []
 	_changed = []
 	_gear = {}
@@ -274,10 +296,29 @@ func raws(ids: Dictionary) -> Dictionary:
 	return result
 
 
-# The run state of ids, deserialized ({} when a part is missing or unreadable).
+# The run state of ids, deserialized ({} when a part is missing or unreadable): from the last one's
+# objects where RunApply can, else the full way.
 func state_for(ids) -> Dictionary:
 	if typeof(ids) != TYPE_DICTIONARY:
 		return {}
+	if not _kept.empty() and has_all(ids):
+		var made: Dictionary = RunApply.build(self, ids, HOT, HOT_NEEDED)
+		if made.why == "" and verify:
+			made = _verified(ids, made)
+		if made.why == "":
+			partial += 1
+			hot_set += made.hot
+			_commit(ids, made)
+			return made.state
+		_fell_back(made.why)
+		if made.dirty:
+			return _whole(ids)
+	return _full_state(ids)
+
+
+# The run state of ids made the way it was before RunApply: only changed players deserialized,
+# their unchanged items kept (_kept_items), HOT values set where only they moved.
+func _full_state(ids: Dictionary) -> Dictionary:
 	var common = _raw("c", ids.get("c"))
 	if typeof(common) != TYPE_DICTIONARY:
 		return {}
@@ -341,12 +382,120 @@ func state_for(ids) -> Dictionary:
 			_set_hot(_players[p], hot[p])
 			hot_set += 1
 	state["players_data"] = players
-	_ids = ids.duplicate()
-	_players = players
-	_changed = changed + hot.keys()
-	_changed.sort()
-	_gear = gear
+	var made := {
+		"state": state, "players": players, "changed": changed + hot.keys(), "gear": gear,
+		"aligned": _aligned_of(ids, players, changed),
+	}
+	_commit(ids, made)
 	return state
+
+
+# The run state of ids deserialized whole, nothing kept ({} when the game makes none).
+func _whole(ids: Dictionary) -> Dictionary:
+	var state := RunApply.whole_state(raws(ids))
+	var players = state.get("players_data")
+	if typeof(players) != TYPE_ARRAY:
+		return {}
+	var all := range(players.size())
+	var gear := {}
+	for p in all:
+		gear[p] = true
+	var made := {
+		"state": state, "players": players, "changed": all, "gear": gear,
+		"aligned": _aligned_of(ids, players, all),
+	}
+	_commit(ids, made)
+	return state
+
+
+# made (RunApply.build's shape) as what this store last built.
+func _commit(ids: Dictionary, made: Dictionary) -> void:
+	_ids = ids.duplicate()
+	_kept = RunApply.kept_of(made.state)
+	_players = made.players
+	_changed = made.changed
+	_changed.sort()
+	_gear = made.gear
+	_aligned = made.aligned
+
+
+# made, or the whole deserialize of ids in its place when they differ (logged).
+func _verified(ids: Dictionary, made: Dictionary) -> Dictionary:
+	var whole := RunApply.whole_state(raws(ids))
+	if whole.empty() or typeof(whole.get("players_data")) != TYPE_ARRAY:
+		made.why = "the whole run state does not deserialize"
+		return made
+	var paths: Array = (
+		oracle.compare(made.state, whole) if oracle != null
+		else RunApply.mismatch(made.state, whole)
+	)
+	if paths.empty():
+		return made
+	mismatches += 1
+	ModLoaderLog.warning(
+		"Partial run state differs from a whole deserialize (%s); using the whole one" % [paths],
+		LOG_NAME
+	)
+	var all := range(whole.players_data.size())
+	var gear := {}
+	for p in all:
+		gear[p] = true
+	return {
+		"state": whole, "players": whole.players_data, "changed": all, "gear": gear,
+		"aligned": _aligned_of(ids, whole.players_data, all), "hot": 0, "why": "",
+	}
+
+
+# _aligned after a state: per player whether its items line up with its g part's (the rebuilt
+# ones counted, the others as they were).
+func _aligned_of(ids: Dictionary, players: Array, rebuilt: Array) -> Dictionary:
+	var aligned := {}
+	for p in players.size():
+		if not p in rebuilt:
+			aligned[p] = _aligned.get(p, false)
+			continue
+		var gear = _raw("g%d" % p, ids.get("g%d" % p))
+		var items = gear.get("items") if typeof(gear) == TYPE_DICTIONARY else null
+		aligned[p] = typeof(items) == TYPE_ARRAY and items.size() == players[p].items.size()
+	return aligned
+
+
+func _fell_back(why: String) -> void:
+	fallbacks += 1
+	if _fallback_reasons.has(why) or _fallback_reasons.size() < 16:
+		_fallback_reasons[why] = _fallback_reasons.get(why, 0) + 1
+	var now := OS.get_ticks_msec()
+	if now - _fallback_logged < FALLBACK_LOG_MSEC:
+		return
+	var reasons := []
+	for reason in _fallback_reasons:
+		reasons.append("%s: %d" % [reason, _fallback_reasons[reason]])
+	ModLoaderLog.info(
+		"Run state built the full way (%d in all, %d partial): %s" % [
+			fallbacks, partial, "; ".join(PoolStringArray(reasons))
+		],
+		LOG_NAME
+	)
+	_fallback_reasons.clear()
+	_fallback_logged = now
+
+
+# The patches a version of key is made by since the version from_id ([] when they are the same):
+# oldest first, null when it was not made by patches from that version (whole, or too long ago).
+func trail(key: String, from_id, to_id):
+	if RunParts.same_id(from_id, to_id):
+		return []
+	var found := _find(key, to_id)
+	if found.empty():
+		return null
+	var steps: Array = found.trail
+	for i in range(steps.size() - 1, -1, -1):
+		if RunParts.same_id(steps[i][0], from_id):
+			var nodes := []
+			for j in range(i, steps.size()):
+				nodes.append(steps[j][1])
+			return nodes
+	return null
 
 
 # state_for with the client report's marks (run parse, deserialize).
@@ -502,6 +651,9 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 	version.raw = applied[0]
 	version.length = length
 	version.hot = hot
+	version.trail = base.trail + [[base.id, patch[0]]]
+	if version.trail.size() > TRAIL:
+		version.trail = version.trail.slice(version.trail.size() - TRAIL, version.trail.size() - 1)
 	version.tree = tree
 	var size: int = gear_ids.expanded_size(key, applied[0], EXPANDED_ENTRY)
 	# Else _raw expands it whole when it is read (and says why not).
@@ -655,6 +807,7 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 		"bad": false,
 		"hot": [],
 		"tree": null,
+		"trail": [],
 		"length": 0,  # bytes of raw, once decoded
 		"expanded": 0,  # RunGearIds.expanded_size of raw, once expanded
 	}

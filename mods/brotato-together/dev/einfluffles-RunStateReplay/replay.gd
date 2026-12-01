@@ -24,6 +24,19 @@ const PEER := 4747
 const TIMES := ["host_usec", "decode_usec", "parse_usec", "deserialize_usec", "client_usec"]
 
 
+# RunStore's oracle in a checked replay: a state RunApply built against the whole deserialize,
+# under RunOracle.
+class Compare:
+	extends Reference
+
+	func compare(partial: Dictionary, whole: Dictionary) -> Array:
+		var want := RunOracle.reread(whole)
+		var got := RunOracle.reread(partial)
+		if want.empty() or got.empty():
+			return ["(no run state)"]
+		return [] if RunOracle.same(want, got) else RunOracle.paths(want, got)
+
+
 # The parts the client asked for again (RunStore's parts_needed), for RunSender.need.
 class Loop:
 	extends Reference
@@ -35,12 +48,14 @@ class Loop:
 
 # Per state {label, keys (parts sent, a patch's with a "*"), asked, bytes, host_usec,
 # decode_usec, parse_usec, deserialize_usec, client_usec, serialize_usec, exact, parts,
-# mismatch}: times are the median of repeat replays, the rest from the first.
+# mismatch, applied}: times are the median of repeat timed replays, the rest from a checked one
+# before them (its RunStore compares every partial state with a whole deserialize, which is not
+# timed).
 static func measure(seq: Dictionary, repeat := 1) -> Array:
+	var rows: Array = replay(seq, true)
 	var runs := []
-	for i in int(max(1, repeat)):
-		runs.append(replay(seq, i == 0))
-	var rows: Array = runs[0]
+	for _i in int(max(1, repeat)):
+		runs.append(replay(seq, false))
 	for i in rows.size():
 		for key in TIMES:
 			var values := []
@@ -59,10 +74,15 @@ static func replay(seq: Dictionary, check: bool) -> Array:
 	var cache = RunCache.new("replay")
 	var sender = RunSender.new()
 	var store = RunStore.new()
+	# Timed replays measure the partial apply alone; a checked one compares each with a whole
+	# deserialize (a release without RunApply ignores both).
+	store.set("verify", check)
+	store.set("oracle", Compare.new() if check else null)
 	var loop := Loop.new()
 	store.connect("parts_needed", loop, "need")
 	var rows := []
 	for step in seq.steps:
+		var counts := _counts(store)
 		var started := OS.get_ticks_usec()
 		cache.update(step.data)
 		sender.offer(cache)
@@ -110,13 +130,24 @@ static func replay(seq: Dictionary, check: bool) -> Array:
 			"client_usec": decode_usec + parse_usec + deserialize_usec,
 			"serialize_usec": step.get("serialize_usec", 0),
 		}
+		var now := _counts(store)
+		row["applied"] = "partial" if now[0] > counts[0] else "full"
 		if check:
 			row["mismatch"] = RunOracle.mismatch(step.data, state)
+			if now[1] > counts[1]:
+				row.mismatch.append("(RunApply differed from a whole deserialize)")
 			row["exact"] = row.mismatch.empty()
 			var joined: Dictionary = RunPipeline.join(store.raws(ids)) if complete else {}
 			row["parts"] = RunOracle.same(RunOracle.parsed(joined), RunOracle.parsed(step.data))
 		rows.append(row)
 	return rows
+
+
+# [states RunApply built, its states that differed from a whole deserialize] (0 without RunApply).
+static func _counts(store) -> Array:
+	var partial = store.get("partial")
+	var mismatches = store.get("mismatches")
+	return [partial if partial != null else 0, mismatches if mismatches != null else 0]
 
 
 # The keys of the parts a run delivers, a patch's with a "*".
@@ -130,8 +161,8 @@ static func _keys(run: Dictionary) -> Array:
 
 # The sequence in numbers: {states, first_bytes, later_bytes, largest_later, and per time of TIMES
 # the sum over the later states, exact (states exact), parts (states whose parts joined match),
-# asked (parts the client asked for again)}. Later: every state after the first, which is a full
-# send (also a late join's and a resync's).
+# asked (parts the client asked for again), partial (states RunApply built)}. Later: every state
+# after the first, which is a full send (also a late join's and a resync's).
 static func summary(rows: Array) -> Dictionary:
 	var result := {
 		"states": rows.size(),
@@ -141,6 +172,7 @@ static func summary(rows: Array) -> Dictionary:
 		"exact": 0,
 		"parts": 0,
 		"asked": 0,
+		"partial": 0,
 	}
 	for key in TIMES:
 		result[key] = 0
@@ -149,6 +181,7 @@ static func summary(rows: Array) -> Dictionary:
 		result.exact += 1 if row.get("exact", false) else 0
 		result.parts += 1 if row.get("parts", false) else 0
 		result.asked += row.get("asked", 0)
+		result.partial += 1 if row.get("applied", "") == "partial" else 0
 		if i == 0:
 			continue
 		result.later_bytes += row.bytes

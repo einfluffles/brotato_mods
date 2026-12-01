@@ -66,7 +66,7 @@ static func run(tree: SceneTree, link: GDScript):
 		for row in result.rows:
 			print(
 				(
-					"  info:   %s: %s, %s, host %s ms, client parse %s ms, deserialize %s ms"
+					"  info:   %s: %s, %s, host %s ms, client parse %s ms, deserialize %s ms (%s)"
 					% [
 						row.label,
 						", ".join(PoolStringArray(row["keys"])),
@@ -74,6 +74,7 @@ static func run(tree: SceneTree, link: GDScript):
 						ReplayReport.ms(row.host_usec),
 						ReplayReport.ms(row.parse_usec),
 						ReplayReport.ms(row.deserialize_usec),
+						row.get("applied", ""),
 					]
 				)
 			)

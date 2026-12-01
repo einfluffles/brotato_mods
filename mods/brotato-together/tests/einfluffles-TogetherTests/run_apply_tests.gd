@@ -12,6 +12,7 @@ const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
+const EffectArgs := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd")
 const FUZZ_ROUNDS := 300
 const FUZZ_STEPS := 6
 const LATE_ITEMS := 240  # per player, as run_delta_late.gd
@@ -31,6 +32,7 @@ func run(_together: Node):
 	_fixture.setup(t)
 	_late_gear()
 	_tree_numbers()
+	_pieces()
 	_fixture.teardown()
 	yield(t.get_tree(), "idle_frame")
 
@@ -260,6 +262,65 @@ func _tree_numbers() -> void:
 	t._check(same, "check chunks: a late gear and player part's MD5 from chunks is var2bytes'")
 	for line in lines:
 		print("  info: check of a patched part: " + line)
+
+
+func _pieces() -> void:
+	var data := RunStateCodec.serialize()
+	var parts := RunPipeline.split(data)
+	var raw = JSON.parse(JSON.print(data)).result
+	var times := {}
+	var started := OS.get_ticks_usec()
+	var items: Array = raw.players_data[0].items
+	for i in 20:
+		var item = items[i * 3]
+		var base = ItemService.get_element_safe(ItemService.items, item.my_id)
+		if base == null:
+			continue
+		var made = base.duplicate()
+		made.deserialize_and_merge(item)
+	times["item x20"] = OS.get_ticks_usec() - started
+	var player: Dictionary = raw.players_data[0].duplicate()
+	player["items"] = []
+	for step in ["copy", "deser", "settle"]:
+		pass
+	started = OS.get_ticks_usec()
+	var copy: Dictionary = player.duplicate(true)
+	times["player copy"] = OS.get_ticks_usec() - started
+	started = OS.get_ticks_usec()
+	var made = PlayerRunData.new().deserialize(copy)
+	times["player deser"] = OS.get_ticks_usec() - started
+	started = OS.get_ticks_usec()
+	EffectArgs.settle({"players_data": [made]}, false)
+	times["player settle"] = OS.get_ticks_usec() - started
+	var no_app: Dictionary = player.duplicate(true)
+	no_app["appearances"] = []
+	started = OS.get_ticks_usec()
+	PlayerRunData.new().deserialize(no_app)
+	times["player deser no appearances %d" % player.appearances.size()] = OS.get_ticks_usec() - started
+	var no_eff: Dictionary = player.duplicate(true)
+	no_eff["effects"] = {}
+	started = OS.get_ticks_usec()
+	PlayerRunData.new().deserialize(no_eff)
+	times["player deser no effects %d" % player.effects.size()] = OS.get_ticks_usec() - started
+	var no_w: Dictionary = player.duplicate(true)
+	no_w["weapons"] = []
+	started = OS.get_ticks_usec()
+	PlayerRunData.new().deserialize(no_w)
+	times["player deser no weapons %d" % player.weapons.size()] = OS.get_ticks_usec() - started
+	started = OS.get_ticks_usec()
+	PlayerRunData.new()
+	times["player new"] = OS.get_ticks_usec() - started
+	var common: Dictionary = raw.duplicate(true)
+	common["players_data"] = []
+	common["shop_items"] = []
+	common["locked_shop_items"] = []
+	started = OS.get_ticks_usec()
+	ProgressDataLoaderV3.new().deserialize_run_state(common)
+	times["common deser %d chal" % raw.challenges_completed_this_run.size()] = OS.get_ticks_usec() - started
+	started = OS.get_ticks_usec()
+	ProgressDataLoaderV3.new()
+	times["loader new"] = OS.get_ticks_usec() - started
+	print("  info: pieces %s" % [times])
 
 
 # A copy of part with field changed as a step of a shop or a level-up changes it: an item consumed
