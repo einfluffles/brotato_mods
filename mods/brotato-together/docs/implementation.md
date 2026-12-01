@@ -2453,10 +2453,11 @@ the shop by itself) and its `_input` is off (cancel loads the title screen).
 
 **Locked in.** The game lets a co-op player's cursor wander after the pick, and accept on another
 character replaces the pick. The `FocusEmulator` extension
-(`_locked_in`) spends a selected player's moves and accepts, and ignores the Godot focus for it,
-on every `BaseSelection` screen (character, weapon, difficulty) while `_has_player_selected` holds:
-until cancel clears it or the screen moves on. On a client's copy the flags are the host's, so its
-cursors stay too. A player who leaves character selection takes the pick along: the game keeps
+(`_locked_in`) spends a selected player's moves, and ignores the Godot focus for it, on every
+`BaseSelection` screen (character, weapon, difficulty) while `_has_player_selected` holds: until
+cancel clears it or the screen moves on. Accept there takes the pick back like cancel
+(`_clear_selected_element`; on weapon selection the last weapon), on the host only. On a client's
+copy the flags are the host's, so its cursors stay too. A player who leaves character selection takes the pick along: the game keeps
 `_has_player_selected` and `_player_characters` per slot, so the next player in that slot (a
 rejoin, a player moving up) would start locked in on the old character. The `CharacterSelection`
 extension's `_on_connected_players_updated` clears every slot from the first one whose device
@@ -2609,7 +2610,10 @@ step (`Puppet.is_active`). Suite `selection` checks it (`resume_leave_tests.gd`)
 `ui/lobby_popup.gd` shows the same page in a panel on the dimmed screen, for a client on a screen
 without a pause menu (`popup_on_pause`: the waiting screen and mirrored selection screens, not the
 title screen). `LobbyMenu._poll_pause` opens it when the client's own `ui_pause` comes up, read from
-the action state because of the input order.
+the action state because of the input order. On a selection screen the same key is the player's
+cancel: a press while the client's own player has a pick (`cancel_takes_pick`:
+`_has_player_selected`, or weapon selection's partial `_picked_elements`, as mirrored) only takes
+the pick back on the host and opens nothing; the next press opens the popup.
 
 - **Input guard** (`ui/menu_input_guard.gd`). While the popup is open, a guard node kept as the
   root's last child sees key and pad events first, marks them handled and `Input.action_release`s

@@ -8,6 +8,7 @@ extends "res://ui/menus/global/focus_emulator.gd"
 
 const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
 const WheelScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/wheel_scroll.gd")
+const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:FocusEmulator"
 const WARN_INTERVAL_MSEC := 10000
 
@@ -39,12 +40,15 @@ func _process(_delta: float) -> void:
 	_drop_freed_control()
 
 
-# A player who locked in on a selection screen keeps the cursor on the pick until cancel undoes
-# it or the screen moves on (the game lets it wander, and accept there replaced the character).
+# A player who locked in on a selection screen keeps the cursor on the pick until cancel or
+# accept again undoes it, or the screen moves on (the game lets it wander, and accept there
+# replaced the character). A client's copy leaves that to the host.
 func _handle_input(event: InputEvent) -> bool:
 	if not _locked_in():
 		return ._handle_input(event)
 	if Utils.is_maybe_action_pressed(event, "ui_accept_%s" % _device):
+		if not Puppet.is_active():
+			get_parent()._clear_selected_element(player_index)
 		return true
 	for action in _ui_move_action_names():
 		if event.is_action("%s_%s" % [action, _device]):
