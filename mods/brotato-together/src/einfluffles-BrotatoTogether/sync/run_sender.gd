@@ -52,6 +52,10 @@ var _forgotten := {}  # steam_id -> idle frame of its last forget
 var _serial := 0  # the next form's serial (_patch)
 var _need_logs := {}  # steam_id -> [msec of its last RUN_NEED warning, requests since unlogged]
 var _form_failed := false  # the host's own expansion failed once (logged once)
+# steam_id -> {key: true}: parts it asked for again after a patch (no ids in full), sent whole
+# until a screen closes: a part that holds an Object never decodes to the host's bytes, so each
+# patch of it would cost a refusal, a RUN_NEED and the whole part anyway.
+var _whole := {}
 
 
 func _init() -> void:
@@ -78,6 +82,7 @@ func run_for(steam_id: int) -> Dictionary:
 	var bases := {}
 	var patches := 0
 	var had: Dictionary = _sent.get(steam_id, {})
+	var whole: Dictionary = _whole.get(steam_id, {})
 	var label := ""
 	if _cache != null:
 		label = _cache.label
@@ -90,7 +95,7 @@ func run_for(steam_id: int) -> Dictionary:
 			_announce(steam_id, entry, bases)
 			var form := _form(steam_id, key, entry)
 			has[key] = form
-			var part = _patch(old, form) if old != null else null
+			var part = _patch(old, form) if old != null and not whole.has(key) else null
 			if part != null:
 				patches += 1
 			else:
@@ -148,12 +153,14 @@ func forget(steam_id: int) -> void:
 	_offers.erase(steam_id)
 	_announced.erase(steam_id)
 	_variants.erase(steam_id)
+	_whole.erase(steam_id)
 
 
 # The peer could not use these parts (keys) and needs these ids in full (full_ids): the next body
 # sends the parts whole, and the shop and the level-up panels resend their state to it. Only ids
 # the offered parts name count (each new one makes that peer's variants again), and the warning
-# is logged at most once per NEED_LOG_MSEC and peer.
+# is logged at most once per NEED_LOG_MSEC and peer. Without ids (a refused patch) those parts go
+# to it whole until a screen closes.
 func need(steam_id: int, keys: Array, full_ids: Array) -> void:
 	var full: Dictionary = _full.get(steam_id, {})
 	var offered := _offered_ids(steam_id)
@@ -169,6 +176,11 @@ func need(steam_id: int, keys: Array, full_ids: Array) -> void:
 		if typeof(key) == TYPE_STRING and had.erase(key):
 			named.append(key)
 	needs += named.size()
+	if full_ids.empty() and not named.empty():
+		var whole: Dictionary = _whole.get(steam_id, {})
+		for key in named:
+			whole[key] = true
+		_whole[steam_id] = whole
 	var logged: Array = _need_logs.get(steam_id, [-NEED_LOG_MSEC, 0])
 	var now := OS.get_ticks_msec()
 	if now - logged[0] >= NEED_LOG_MSEC:
@@ -199,6 +211,7 @@ func reset() -> void:
 	_announced.clear()
 	_full.clear()
 	_variants.clear()
+	_whole.clear()
 	_need_logs.clear()
 	stats.clear()
 	needs = 0
@@ -207,6 +220,7 @@ func reset() -> void:
 
 # The provider's screen is gone: the cache is cleared, with one log line for what it sent.
 func close(cache) -> void:
+	_whole.clear()
 	if cache.parts.empty():
 		return
 	cache.clear()
