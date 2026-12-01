@@ -94,9 +94,7 @@ func _test_paths(label: String) -> void:
 	_rolls = 0
 	_offers = [_roll(0), _roll(1)]
 	for p in 2:
-		for item in RunData.players_data[p].items.duplicate():
-			if _lost(item.my_id):  # the test mod's run has a DLC item without the DLC
-				RunData.remove_item(item, p)
+		_drop_lost(p)  # the test mod's run has a DLC item without the DLC
 		for i in 12:  # patches under half of the part
 			RunData.add_item(ItemService.items[(11 + i * 5 + p) % ItemService.items.size()], p)
 	var link := Link.new()
@@ -292,6 +290,13 @@ func _roll(p: int) -> Array:
 		offers.append([item, WAVE_VALUE])
 	offers.append([ItemService.weapons[(_rolls * 5 + p) % ItemService.weapons.size()], WAVE_VALUE])
 	return offers
+
+
+# Takes player p's items this game cannot deserialize out of the run.
+static func _drop_lost(p: int) -> void:
+	for item in RunData.players_data[p].items.duplicate():
+		if _lost(item.my_id):
+			RunData.remove_item(item, p)
 
 
 static func _lost(my_id: String) -> bool:
@@ -539,9 +544,11 @@ func _tree_numbers() -> void:
 # The client's time for a late run's reroll (the offers whole, gold), buy (an item spliced in,
 # gold and stats, an offer gone) and level-up upgrade, with WARM fields and with HOT ones only (the
 # plan's brief). As in a session, the client has seen the offered ids and patched each part before
-# (no base checks, no first split of a part's chunks), and "first" as a new client that has not.
+# (no base checks, no first split of a part's chunks); "first": a new client that has not; "full":
+# the way before RunApply (players whose parts moved deserialized, their unchanged items kept).
 # Medians of TIMED fresh clients. Printed.
 func _apply_numbers() -> void:
+	_drop_lost(0)  # _test_fallbacks' item
 	_offers = [_roll(0), _roll(1)]
 	var states := [_serialized()]
 	var first := _roll(0)
@@ -563,7 +570,7 @@ func _apply_numbers() -> void:
 	states.append(_serialized())  # upgrade
 	var exact := true
 	var lines := []
-	for mode in ["warm", "hot only", "warm, first"]:
+	for mode in ["warm", "hot only", "warm, first", "full (before R6)"]:
 		var line: String = "%s:" % mode
 		for i in [3, 4, 5]:
 			var times := []
@@ -573,6 +580,8 @@ func _apply_numbers() -> void:
 				link.store.warm = mode != "hot only"
 				for before in range(0 if mode != "warm, first" else i - 1, i):
 					link.step(states[before])
+				if mode.begins_with("full"):
+					link.store._kept = {}  # the full deserialize, kept items as before
 				var bytes := link.send(states[i])
 				var started := OS.get_ticks_usec()
 				var state: Dictionary = link.take(bytes)
