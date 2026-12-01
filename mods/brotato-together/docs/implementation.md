@@ -1377,7 +1377,108 @@ for every sequence).
 
 #### bin_keys on the wire
 
-(not written yet)
+`sync/run_pipeline.gd`, `sync/run_part_codec.gd`, `sync/run_cache.gd`, `sync/run_sender.gd`,
+`sync/run_store.gd`, protocol 38. Run parts and patches travel as bin_keys
+([Part encodings](#part-encodings)) instead of JSON text: the host prints no JSON for run parts,
+and a client decodes the engine's binary format instead of parsing text.
+
+**Host.** `RunCache.update` compacts a part whose hash moved, gives a player's `effects` and
+`active_sets` String keys (`RunPipeline.shape`, `key_shape`), encodes that with `var2bytes`
+(`RunPipeline.encode`, `to_bytes` with `shaped`, so nothing is shaped twice) and compresses it. A
+part's id is `[hash(bytes), bytes.size()]` of the bytes sent; a part whose hash moved and whose
+bytes did not keeps its id (`bytes == old.bytes`). A part a client would refuse (over 4 MB or 4096
+entries by id, below) is logged as an error once per screen.
+
+**What the host diffs.** Deviation from the plan, which had the host diff the key-shaped data it
+encoded: the host diffs (`STRICT`) the values a client decodes from the entries' bytes
+(`RunPipeline.value_of`: decoded once per entry when a patch first needs it, then kept). The
+serialized run shares containers with the game's own data, and the game changes some of them in
+place later: `RunData.get_state()` copies `elites_spawn` shallowly, and an elite camp's roll sets
+`elites_spawn[index][2]` (`run_data.gd` 1230). A kept copy of what was encoded would change with
+it, and a later patch made from it would be wrong (refused by the client and sent whole). Decoding
+a late gear part as sent (213 KB) takes 1.4 ms (a deep copy 0.85 ms, `JSON.parse` of its text about
+3 ms before), once per version. `hash()` of a part as encoded and of its decoded copy are equal on
+every part of the fixture run, whole and by id, and the decoded copy encodes to the same bytes
+(`run_part_codec` suite), so the host's `hash()` is that of what it sent either way.
+
+**Patches.** `{size, data, base, check, bytes, md5}`: zstd of `var2bytes` of a `RunDiff` patch
+(`STRICT`, so a player's `effects` and `active_sets` are addressed by the String keys `key_shape`
+gives), sent when its bytes are under half the part's; `check` is `hash()` of the new value,
+`bytes` `[hash, size]` and `md5` its bytes' (MD5 through `HashingContext`). `bytes` is sent beside
+the id because a peer's variant of a part (ids in full, [Patches on the wire](#patches-on-the-wire))
+has the part's id but bytes of its own.
+
+**Client check** (`RunPipeline.check`). The patch is applied (`STRICT`) to the decoded base, and the
+result's bytes must be the host's (`[hash, size]` and MD5) and its `hash()` the patch's check;
+anything else asks for the part whole (`RUN_NEED`). `var2bytes` tells apart what `hash()` does not
+(`null` and `false`, `true` and 1, -0.0 and 0.0, ints past 32 bits), so protocol 37's blind spot is
+closed: the `run_delta` suite forges a patch that leaves `null` where `false` belongs, which hashes
+as the host's part, and the client refuses it. For a dictionary patch the result's bytes are put
+together from the base's entries (each top-level key's `var2bytes` of key and value, kept per
+version, `RunPipeline.entries_of`, `dict_bytes`): only the patched entries are encoded. The suite
+checks that this gives `var2bytes`' bytes for every part of the fixture run. Costs on a late gear
+part (213 KB, `tools/check.sh` container): `var2bytes` 1.9 ms, `hash()` 0.13 ms, MD5 0.3 ms. An xp
+step of a late player part: 1.1 ms on the client the first time (its base's entries are encoded),
+0.4 ms after.
+
+**Values on the client.** Exactly what the host encoded: the suite compares every part a client
+holds with the host's (`STRICT`). Ints stay ints (the counters of part `c`, the shop's reroll
+counters and wave values, which the game's `BaseShop` reads from `saved_run_state`), floats keep
+every digit, NaN and inf arrive as they are (JSON sent 0): the client runs with the host's values
+where it ran with JSON's. Entries by id expand to their base, which stays JSON-typed (floats where
+the resource has ints, R2), so the base checks are as before; full entries and the fields of patched
+ones keep the host's types. Every weapon, item and character with both DLCs (689) deserializes alike
+from both (the same as JSON sees it; after the game's deserialize 680 keep their entry's int or
+float), and the oracle is exact on every state.
+
+Every reader of the run state (the gate's list): `ShopSync.player_keys` takes the player count as
+an int or a float, and hashes the offered entries only to compare them with its own earlier hash;
+`ShopSync._enter_shop`, `UpgradesSync._apply_run`, `UpgradesGear` and `BattleRun` hand the game the
+deserialized state and compare part ids; `RunStore._set_hot` sets the hot values as
+`PlayerRunData.deserialize` does (`int()` for the ints, xp as it comes: a NaN xp stays NaN, which
+the game keeps, tested through the hot path and `resume_from_state`). The menus' run state
+(`RunStateCodec`) and a crate item's text stay JSON with `FiniteJson` (0 for NaN). The shop,
+level-up, battle start and menu suites pass with these values.
+
+**Bounds on crafted input.** What a client takes from the host, and what it costs at most:
+
+| Bound | Value | Real runs |
+|---|---|---|
+| bytes of a part or patch, decoded (`RunPartCodec.MAX_SIZE`) | 4 MB (8 MB of JSON before) | a late player's gear in full 660 KB, as sent 213 KB |
+| parts in one run, keys a store holds (`RunPipeline.MAX_KEYS`) | 32 | 11 at most (4 players) |
+| decoded bytes of all versions held (`RunStore.MAX_HELD`) | 16 MB | about 2.6 MB (two versions of a late run) |
+| entries by id in one part (`RunPipeline.MAX_ENTRIES`) | 4096 (each expands to a whole item) | about 300 per player |
+| a patched part | 4 MB, and within `MAX_HELD` | |
+| nesting | 1024 levels (the engine's decoder) | 16 |
+
+Measured (`run_part_codec`, `run_delta` suites): 4 MB of nested empty arrays, 405 B of zstd, decode
+in 33 ms into 27 MB of memory; within `MAX_HELD` that is about 110 MB and 130 ms at most. Accepted
+risk: decode time with dictionary keys that collide in their hash (djb2: "ab" and "bA"), which the
+engine's decoder inserts in quadratic time: 1000 keys (31 KB) 13 ms, 2000 keys 50 ms, 4000 keys
+(140 KB) 200 ms, 16000 keys (625 KB) 3 s, so about two minutes for a part of 4 MB. Every message
+from the host already goes through the same decoder (`Protocol.decode`, `bytes2var` of up to
+Steam's 512 KB per message), so a hostile host can stall a client for seconds per message with or
+without run parts; JSON had the same with colliding object keys. Bounding it further would take a
+decoder written in script, tens of times slower for every real part.
+
+**Measured** (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6; the fixture with a
+late run's gear, 240 items per player, every other one cursed, the same seeded states before and
+after; medians of 5 replays, two runs each, which agreed within 5%, the shop's deserialize within
+12%):
+
+| sequence | later bytes | host ms later | client parse ms later | client deserialize ms later |
+|---|---|---|---|---|
+| saves (wave to wave, 3) | 2.1 KB to 2.9 KB | 66 to 53 | 1.5 to 10.8 | 12.5 to 12.6 |
+| shop (16) | 30.9 KB to 14.0 KB | 143 to 116 | 34.6 to 26.4 | 61 to 63 |
+| level-up panels (10) | 4.8 KB to 5.9 KB | 79.5 to 67.6 | 3.2 to 12.7 | 29.8 to 29.5 |
+
+The whole run (the first state, as `BATTLE_START`, a late join or a resync sends it): 51.5 KB to
+61.5 KB, host 110.7 to 102.2 ms, client parse 83.3 to 74.7 ms. The shop's two shifted lists (a
+reroll that consumes an item, a buy) went whole before (11.6 KB, 11.9 ms on the client) and are now
+patches of splices (1.7 KB). Bytes grow by about a quarter elsewhere, as PoC 2 measured. The client
+pays the check over the bytes on every patch: the saves' and the panels' parse is up 1 ms per
+patched part. Not measured here (needs the maintainer's saves and `BrotatoLocal.exe`): the plan's
+acceptance numbers and the survey of the real saves with the Cosmic mods.
 
 #### Partial apply on a client
 

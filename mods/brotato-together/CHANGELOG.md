@@ -25,6 +25,11 @@ upload; three of them are marked where the upload may have differed.
   host now sends only what changed in the run (a reroll or a purchase a few KB instead of tens of
   KB), and a client no longer rebuilds a player when only gold, xp or health changed. Host and
   clients need this update (protocol 37).
+- Online co-op: late in a run, the shop costs the host and clients less again. The run now travels
+  in the game engine's own binary format instead of text, and an item that leaves the middle of a
+  player's items (used up on a reroll, mutated, hatched) no longer makes the host send that
+  player's whole gear again. Clients also get the host's exact numbers. Host and clients need this
+  update (protocol 38).
 
 ## 2026-11-29 19:32 UTC
 
