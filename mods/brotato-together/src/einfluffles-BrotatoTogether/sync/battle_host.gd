@@ -553,7 +553,6 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 	var engaged_at: int = _budget.engaged_at
 	var resend_until: int = _budget.resend_until
 	var waiting := 0
-	var wanted := 0
 	var first := 0
 	var count := _snapshot_count
 	var entries := []
@@ -643,7 +642,6 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 						state = SENDS
 				else:
 					spares.append(index)
-					wanted += 1
 			else:
 				moving = true
 			if not moving:
@@ -651,13 +649,12 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 				if state != 0:
 					sends.append(index)
 					states[index] = SENDS
-					wanted += 1
 				continue
-			wanted += 1
-			# Weight (kind * distance * speed), worked out when it starts to move or was just sent and
-			# every WEIGH_EVERY snapshots (staggered by net id). A boss or a projectile near a player
-			# is first: in every snapshot.
-			if record[Rec.SYNCED] == count - 1 or (count + net_id) % WEIGH_EVERY == 0:
+			# Weight (kind * distance * speed), worked out every WEIGH_EVERY snapshots (staggered by
+			# net id) and when it starts to move or was just sent, unless it is first: a boss or a
+			# projectile near a player, sent in every snapshot.
+			var fresh: bool = record[Rec.SYNCED] == count - 1 and not record[Rec.FIRST]
+			if fresh or (count + net_id) % WEIGH_EVERY == 0:
 				var near := INF
 				for at in players_at:
 					var d: float = position.distance_squared_to(at)
@@ -699,7 +696,7 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			ids_bytes += 1 if delta >= 0 and delta < 64 else SnapshotBudget.id_bytes(delta)
 			last = net_id
 	_budget.waiting = waiting
-	_budget.wanted = wanted
+	_budget.wanted = sends.size() + due.size() + others.size() + waiting + spares.size()
 	view.ids = ids
 	view.types = types
 	view.positions = positions
