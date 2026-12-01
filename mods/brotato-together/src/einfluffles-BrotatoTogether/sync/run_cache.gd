@@ -184,15 +184,16 @@ func text_size() -> int:
 	return size
 
 
-# Every part in the wire format (RunParts header) with the base checks of the ids it names: what
-# a client with nothing needs.
-func all() -> Dictionary:
+# Every part in the wire format (RunParts header). bases: also the base checks of the ids it
+# names, what a client with nothing needs; the providers' bodies leave them out, as RunSender's
+# run_for replaces their run for each peer.
+func all(bases := false) -> Dictionary:
 	var run := {"ids": {}, "parts": {}}
 	var named := {}
 	for key in parts:
 		run.ids[key] = parts[key].id
 		run.parts[key] = {"size": parts[key].size, "data": parts[key].data}
-		for my_id in parts[key].get("ids", []):
+		for my_id in parts[key].get("ids", []) if bases else []:
 			named[my_id] = true
 	if not named.empty():
 		run["bases"] = gear_ids.checks(named.keys())

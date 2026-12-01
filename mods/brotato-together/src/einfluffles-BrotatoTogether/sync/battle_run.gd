@@ -18,8 +18,8 @@ static func take(store, body) -> bool:
 static func state(store, body: Dictionary) -> Dictionary:
 	var ids = store.ids_for(body.get("run"))
 	var state: Dictionary = store.timed_state(ids) if store.has_all(ids) else {}
-	if state.empty() and store.session != null and not store.has_unreadable(ids):
-		store.session.ask_resync()
+	if state.empty() and not store.has_unreadable(ids):
+		store.ask_resync_once(ids)
 	return state
 
 

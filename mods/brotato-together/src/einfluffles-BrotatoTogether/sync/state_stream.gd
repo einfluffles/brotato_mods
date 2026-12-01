@@ -120,9 +120,13 @@ func mark_dirty(section: int, steam_id := 0) -> void:
 
 
 # The section's state again to that peer with its next check, if it is active (a run part the
-# peer asked for again, RunSender.need). Returns whether it is.
+# peer asked for again, RunSender.need). Returns whether it is: the provider is asked now, as the
+# last check's key can be a screen that has closed since.
 func resend(section: int, steam_id: int) -> bool:
-	if not _providers.has(section) or _providers[section].key == "":
+	if not _providers.has(section):
+		return false
+	var key = _providers[section].provider.call("state_key", section)
+	if typeof(key) != TYPE_STRING or key == "":
 		return false
 	_providers[section].dirty[steam_id] = true
 	return true

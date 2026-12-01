@@ -33,6 +33,8 @@ const StateStream := preload(
 )
 const LOG_NAME := "einfluffles-BrotatoTogether:RunParts"
 const MAX_NEED_KEYS := 64  # keys in one RUN_NEED
+const MAX_ID_LENGTH := 128  # characters of an item id a peer asks for in full
+const NEED_LOG_MSEC := 10000  # one RUN_NEED warning per peer in this time
 
 # screen label -> {states, run_states, run_bytes, view_bytes, largest, patches, parts {key: count}}
 var stats := {}
@@ -50,6 +52,8 @@ var _variants := {}  # steam_id -> {key: [entry, size of its full ids, form]}
 var _offers := {}  # steam_id -> what its last run_for offered (run_for has the fields)
 var _forgotten := {}  # steam_id -> idle frame of its last forget
 var _serial := 0  # the next form's serial (_patch)
+var _need_logs := {}  # steam_id -> [msec of its last RUN_NEED warning, requests since unlogged]
+var _form_failed := false  # the host's own expansion failed once (logged once)
 
 
 func _init() -> void:
@@ -149,11 +153,16 @@ func forget(steam_id: int) -> void:
 
 
 # The peer could not use these parts (keys) and needs these ids in full (full_ids): the next body
-# sends the parts whole, and the shop and the level-up panels resend their state to it.
+# sends the parts whole, and the shop and the level-up panels resend their state to it. Only ids
+# the offered parts name count (each new one makes that peer's variants again), and the warning
+# is logged at most once per NEED_LOG_MSEC and peer.
 func need(steam_id: int, keys: Array, full_ids: Array) -> void:
 	var full: Dictionary = _full.get(steam_id, {})
+	var offered := _offered_ids(steam_id)
 	for my_id in full_ids:
-		if typeof(my_id) == TYPE_STRING and full.size() < RunGearIds.MAX_CACHE:
+		if typeof(my_id) != TYPE_STRING or my_id.length() > MAX_ID_LENGTH:
+			continue
+		if offered.has(my_id) and full.size() < RunGearIds.MAX_CACHE:
 			full[my_id] = true
 	_full[steam_id] = full
 	var had: Dictionary = _sent.get(steam_id, {})
@@ -162,13 +171,21 @@ func need(steam_id: int, keys: Array, full_ids: Array) -> void:
 		if typeof(key) == TYPE_STRING and had.erase(key):
 			named.append(key)
 	needs += named.size()
-	ModLoaderLog.warning(
-		(
-			"Peer %s asked for run parts %s again (%d item ids in full); sending them whole"
-			% [steam_id, named, full_ids.size()]
-		),
-		LOG_NAME
-	)
+	var logged: Array = _need_logs.get(steam_id, [-NEED_LOG_MSEC, 0])
+	var now := OS.get_ticks_msec()
+	if now - logged[0] >= NEED_LOG_MSEC:
+		ModLoaderLog.warning(
+			(
+				"Peer %s asked for run parts %s again (%d item ids in full, %d requests unlogged);"
+				% [steam_id, named, full_ids.size(), logged[1]]
+				+ " sending them whole"
+			),
+			LOG_NAME
+		)
+		logged = [now, 0]
+	else:
+		logged[1] += 1
+	_need_logs[steam_id] = logged
 	var resent := false
 	if _stream != null:
 		for section in StateStream.BUILDERS:
@@ -184,6 +201,7 @@ func reset() -> void:
 	_announced.clear()
 	_full.clear()
 	_variants.clear()
+	_need_logs.clear()
 	stats.clear()
 	needs = 0
 	gear_ids.clear()
@@ -232,6 +250,18 @@ func summary(label: String) -> String:
 	)
 
 
+# {my_id: true} for the ids the offered parts and the parts the peer has name.
+func _offered_ids(steam_id: int) -> Dictionary:
+	var ids := {}
+	var forms: Array = _sent.get(steam_id, {}).values()
+	if _cache != null:
+		forms.append_array(_cache.parts.values())
+	for form in forms:
+		for my_id in form.get("ids", []):
+			ids[my_id] = true
+	return ids
+
+
 # The ids entry names that the peer has no base check for, into bases (the run's announcement).
 # Past MAX_ANNOUNCE in one run they go to the peer in full instead.
 func _announce(steam_id: int, entry: Dictionary, bases: Dictionary) -> void:
@@ -273,6 +303,12 @@ func _form(steam_id: int, key: String, entry: Dictionary) -> Dictionary:
 		form = RunPipeline.entry(part, entry.hash, RunPipeline.encode(key, part))
 		form.id = entry.id
 		form["ids"] = RunGearIds.ids_in(key, part)
+	elif not _form_failed:  # the peer gets what it refused and asks again: not to be expected
+		_form_failed = true
+		ModLoaderLog.warning(
+			"Run part %s does not expand with the host's own bases: %s" % [key, expanded.error],
+			LOG_NAME
+		)
 	mine[key] = [entry, full.size(), form]
 	_variants[steam_id] = mine
 	return form
@@ -332,6 +368,7 @@ func _on_peer_removed(steam_id: int) -> void:
 	forget(steam_id)
 	_full.erase(steam_id)
 	_forgotten.erase(steam_id)
+	_need_logs.erase(steam_id)
 
 
 func _count(offer: Dictionary, view_bytes: int) -> void:

@@ -72,6 +72,7 @@ var _players := []  # its PlayerRunData objects
 var _changed := []  # the players it rebuilt or set hot values on
 var _gear := {}  # player -> true when its g part changed (or it is new)
 var _needed := {}  # key -> msec it was asked for again (until a whole part of it comes)
+var _resync_run := ""  # var2str of the ids ask_resync_once asked a resync for last
 
 
 func setup(netplay_session: Node) -> void:
@@ -97,7 +98,20 @@ func take(run, what: String, wait := true) -> bool:
 	return false
 
 
+# A full resync for a run that makes no run state (BattleRun), once per run: a resync that brings
+# the same run again (readable, but no run state the game accepts) is only logged.
+func ask_resync_once(ids) -> void:
+	var run := var2str(ids)
+	if run == _resync_run:
+		ModLoaderLog.warning("The same run makes no run state again; no further resync", LOG_NAME)
+		return
+	_resync_run = run
+	if session != null:
+		session.ask_resync()
+
+
 func clear() -> void:
+	_resync_run = ""
 	_parts.clear()
 	_ids = {}
 	_last_ids = {}
@@ -136,7 +150,10 @@ func ingest(run, latest := true) -> bool:
 	for key in ids:
 		var part = parts.get(key)
 		if _is_part(part) and part.has("base"):
-			if _find(key, ids[key]).empty() and not _needed.has(key):
+			var known := _find(key, ids[key])
+			if not known.empty() and latest:
+				_store(key, known)  # the version the host now has for this peer: to the front
+			elif known.empty() and not _needed.has(key):
 				var why := _apply_patch(key, ids[key], part, latest)
 				if why != "" and latest:  # an older body's base may just be gone: no request
 					_refuse(key, why)
