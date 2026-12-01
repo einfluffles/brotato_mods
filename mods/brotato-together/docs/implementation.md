@@ -1506,7 +1506,14 @@ The whole run (the first state, as `BATTLE_START`, a late join or a resync sends
 reroll that consumes an item, a buy) went whole before (11.6 KB, 11.9 ms on the client) and are now
 patches of splices (1.7 KB). Bytes grow by about a quarter elsewhere, as PoC 2 measured. The client
 pays the check over the bytes on every patch: the saves' and the panels' parse is up 1 ms per
-patched part. Not measured here (needs the maintainer's saves and `BrotatoLocal.exe`): the plan's
+patched part.
+
+After the gate review's fixes (ids from MD5, the patch without `[hash, size]`, the expansion
+weighed; same fixture and method, two runs within 2%): later bytes 2.6 KB (saves), 13.3 KB (shop),
+5.6 KB (panels), about 20 B less per patch; host 52, 113 and 66 ms; client parse 10.8, 25.8 and
+12.6 ms; deserialize 12.0, 56.8 and 29.2 ms. The whole run: 61.5 KB, host 102 ms, client parse
+75 ms. The host's MD5 per changed part (0.3 ms for a late gear part) and the client's weighing
+(0.2 ms per gear version) are within the noise of these sums. Not measured here (needs the maintainer's saves and `BrotatoLocal.exe`): the plan's
 acceptance numbers and the survey of the real saves with the Cosmic mods (the replay's `-u`,
 [Run state replay](../../../docs/testing.md#run-state-replay)).
 
