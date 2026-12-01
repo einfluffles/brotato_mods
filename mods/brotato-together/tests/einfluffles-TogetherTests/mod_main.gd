@@ -242,6 +242,7 @@ const SUITES := [
 	"run_delta",
 	"run_apply",
 	"host_report",
+	"snapshot_budget",
 ]
 const FAKE_PEER := 4242
 const WATCHDOG_SEC := 120.0

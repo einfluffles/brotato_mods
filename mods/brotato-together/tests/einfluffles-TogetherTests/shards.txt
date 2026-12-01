@@ -12,4 +12,4 @@ fx_host_perf,fx_client_perf,late_load,runtime_scenes
 closing,director,damage_run,puddle_reuse,level_up_options
 l10n
 run_oracle,run_diff,run_gear_ids,run_part_codec,run_delta
-run_apply,host_report
+run_apply,host_report,snapshot_budget

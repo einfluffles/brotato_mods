@@ -3,7 +3,9 @@ extends Reference
 # pistols each, enemies chasing them, a bullet hell) and replayed on a client in real time.
 # Prints what the snapshots cost on the wire and on both sides, past the first frames (they
 # instance the whole crowd at once, as when joining mid-wave). Headless there is no rendering,
-# and the times are always this machine's, so compare them with each other.
+# and the times are always this machine's, so compare them with each other. Each wave is recorded
+# twice in a row: with every position (position_budget 0, the host before sync/snapshot_budget.gd;
+# the crowd's RECORDED_BYTES check uses this one) and with the budget, which is replayed.
 #
 # Cases:
 # - "crowd 400": 400 enemies alive, nothing else added: the case recorded on 2026-11-21 (420
@@ -43,6 +45,12 @@ const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
 const SnapshotTests := preload("res://mods-unpacked/einfluffles-TogetherTests/snapshot_tests.gd")
+const SnapshotEvents := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot_events.gd"
+)
+const SnapshotBudget := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot_budget.gd"
+)
 const PLAYERS := 3
 const WEAPONS := 6
 const WAVE := 30
@@ -95,7 +103,15 @@ func run(together: Node):
 	for entities in MIXES:
 		cases.append({"name": "mix %d" % entities, "enemies": ENEMY_CAP, "entities": entities})
 	var results := []
+	var plain := []  # the same waves with every position (position_budget 0): the host before S2
+	var budget: int = host.position_budget
 	for spec in cases:
+		var every: Dictionary = spec.duplicate()
+		every.name += " every position"
+		host.position_budget = 0
+		var before: Dictionary = yield(_record(host, every), "completed")
+		plain.append(before.result)
+		host.position_budget = budget
 		var recording: Dictionary = yield(_record(host, spec), "completed")
 		var client: Dictionary = yield(
 			_replay(together.battle_client, together.client_report, recording), "completed"
@@ -110,11 +126,12 @@ func run(together: Node):
 	RunData.players_data[0].effects[Keys.bullet_hell_event_hash] = 0
 	RunData.constant_projectile = 0
 	_print_summary(results)
+	_print_budget(plain, results)
 	var replayed := true
 	for result in results:
 		replayed = replayed and result.snapshots > 0 and result.frames > 0
 	_t._check(replayed, "the crowded waves are recorded and replayed")
-	var bytes: float = results[0].bytes
+	var bytes: float = plain[0].bytes
 	_t._check(
 		abs(bytes - RECORDED_BYTES) <= RECORDED_BYTES * 0.1,
 		"the crowd of %d costs %d B a snapshot as recorded (%d B, within 10%%)"
@@ -124,6 +141,20 @@ func run(together: Node):
 		_t._check(
 			result.entities >= result.target * 0.85,
 			"%s: the host has %d entities on average" % [result.name, result.entities]
+		)
+	# Up to about 1000 entities the budget holds; past that the listing of every entity and the
+	# positions that keep each one within MAX_AGE need more (docs/implementation.md).
+	for result in results.slice(0, 1):
+		_t._check(
+			result.without_max <= budget,
+			"%s: without its events every snapshot is within the budget of %d B (at most %d)"
+			% [result.name, budget, result.without_max]
+		)
+	for result in results:
+		_t._check(
+			result.oldest <= SnapshotBudget.MAX_AGE,
+			"%s: a moving entity's position is at most %d snapshots old (%d)"
+			% [result.name, SnapshotBudget.MAX_AGE, result.oldest]
 		)
 
 
@@ -146,6 +177,7 @@ func _record(host: Node, spec: Dictionary):
 	_top_up(main, spec)
 	var snapshots := []
 	var build_usec := []
+	var oldest := 0  # snapshots since the last position of a moving entity, when sent again
 	var frames := []  # the host's whole frames
 	var harness := []  # of which the top-ups and flights of this suite, per snapshot
 	var mix := {"enemies": [], "projectiles": [], "gold": [], "structures": []}
@@ -165,6 +197,7 @@ func _record(host: Node, spec: Dictionary):
 		_fly()
 		_top_up(main, spec)
 		if not recording:
+			host._build_snapshot()  # recorded from a running stream on, not from the wave's first
 			continue
 		harness.append(OS.get_ticks_usec() - now)
 		_count(main, mix)
@@ -172,6 +205,7 @@ func _record(host: Node, spec: Dictionary):
 		var message: Array = host._build_snapshot()
 		build_usec.append(OS.get_ticks_usec() - started)
 		snapshots.append(bytes2var(var2bytes(message), false))
+		oldest = int(max(oldest, host._budget.stats.oldest))
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
 	start.types = {}
 	for path in host._types:
@@ -192,6 +226,7 @@ func _record(host: Node, spec: Dictionary):
 	)
 	result.build = _mean(build_usec) / 1000.0
 	result.build_p95 = _percentile(build_usec, 0.95) / 1000.0
+	result.oldest = oldest
 	return {"start": start, "snapshots": snapshots, "result": result}
 
 
@@ -339,6 +374,7 @@ func _build() -> void:
 
 func _print_wire(spec: Dictionary, snapshots: Array, build_usec: Array) -> Dictionary:
 	var sizes := []
+	var without := []  # without the events: what the host's budget covers
 	var entities := []
 	var moving := []
 	var events := []
@@ -347,6 +383,7 @@ func _print_wire(spec: Dictionary, snapshots: Array, build_usec: Array) -> Dicti
 	for msg in snapshots:
 		sizes.append(var2bytes(msg).size())
 		var snap := Snapshot.parse(msg[1])
+		without.append(sizes[-1] - _events_bytes(snap.events))
 		entities.append(snap.ids.size())
 		var flags: PoolByteArray = snap.flags
 		var resting := 0
@@ -375,6 +412,7 @@ func _print_wire(spec: Dictionary, snapshots: Array, build_usec: Array) -> Dicti
 		]
 	)
 	print("  info:   host builds a snapshot in %s ms" % _spread(build_usec, 1000.0))
+	print("  info:   without the events: %s B" % _spread(without))
 	return {
 		"name": spec.name,
 		"target": spec.entities if spec.entities > 0 else spec.enemies,
@@ -383,6 +421,8 @@ func _print_wire(spec: Dictionary, snapshots: Array, build_usec: Array) -> Dicti
 		"resting": 1.0 - _mean(moving) / max(1.0, _mean(entities)),
 		"bytes": _mean(sizes),
 		"bytes_p95": _percentile(sizes, 0.95),
+		"without": _mean(without),
+		"without_max": without.max() if not without.empty() else 0,
 		"packets": packets / float(count),
 	}
 
@@ -483,6 +523,36 @@ func _print_summary(results: Array) -> void:
 				r.take, r.parse
 			]
 		)
+
+
+# S2's A/B: each wave recorded with every position (the host before S2) and with the budget, one
+# after the other in this run.
+func _print_budget(plain: Array, budgeted: Array) -> void:
+	print(
+		"  info: late load budget | case | host build mean / p95 ms every position | with budget"
+		+ " | ratio | bytes without events mean / max every position | with budget | oldest"
+	)
+	for i in budgeted.size():
+		var a: Dictionary = plain[i]
+		var b: Dictionary = budgeted[i]
+		print(
+			"  info: late load budget | %s | %.2f / %.2f | %.2f / %.2f | %.0f%% | %.0f / %d | %.0f / %d | %d"
+			% [
+				b.name, a.build, a.build_p95, b.build, b.build_p95, b.build * 100.0 / max(0.001, a.build),
+				a.without, a.without_max, b.without, b.without_max, b.oldest
+			]
+		)
+
+
+# The events section as Snapshot.encode writes it.
+static func _events_bytes(events: Array) -> int:
+	var buf := StreamPeerBuffer.new()
+	buf.put_u8(events.size())
+	var seq := 0
+	for event in events:
+		SnapshotEvents._put_event(buf, event, seq)
+		seq = Snapshot.number_seq(event, seq)
+	return buf.get_size()
 
 
 # "mean / 95th percentile / max"
