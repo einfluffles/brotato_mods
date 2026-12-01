@@ -4,17 +4,24 @@ extends Reference
 #   - every part the client holds is the host's encoded part exactly (STRICT): ints stay ints
 #     (part c), NaN stays NaN, also through a patch and the hot path, and the game keeps a NaN xp;
 #   - a patch that leaves null where false belongs passes hash() but not the check of the bytes;
-#   - the bounds on what a client takes: parts per run, bytes per part;
+#   - the bounds on what a client takes: parts per run, bytes per part, players, entries by id
+#     expanded in all, with what they cost at most; a part over the size asks one resync;
 #   - an item consumed on reroll (replaced_by), a mutation (removed, the mutant appended) and an
-#     insert in the middle: the gear part goes as a small patch of splices, exact.
+#     insert in the middle: the gear part goes as a small patch of splices, exact;
+#   - ids: gold 1000 and 9447 (one hash() of the bytes) are two ids; NaNs of other bits patch
+#     exactly; a part with an Object (never patchable) goes whole after one refusal.
 
 const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
 const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunPartCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 )
+const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
+const CodecTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/run_part_codec_tests.gd"
 )
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
@@ -28,6 +35,18 @@ var t: Node
 var link_script: GDScript
 
 
+# A client's session as RunStore.take uses it: resyncs counted.
+class Resyncs:
+	extends Reference
+	var count := 0
+
+	func ask_resync() -> void:
+		count += 1
+
+	func is_client() -> bool:
+		return false
+
+
 func _init(test_mod: Node, link: GDScript) -> void:
 	t = test_mod
 	link_script = link
@@ -37,6 +56,12 @@ func run() -> void:
 	_test_exact()
 	_test_blind_spot()
 	_test_bounds()
+	_test_players()
+	_test_expanded()
+	_test_too_big()
+	_test_collision()
+	_test_nan_bits()
+	_test_object()
 	_test_consumed()
 	_test_mutated()
 	_test_inserted()
@@ -199,6 +224,244 @@ func _test_bounds() -> void:
 		store.raws(gear_run.ids).g0 == null and store.unreadable == 1,
 		"bounds: a gear part of %d entries by id is not expanded" % (RunPipeline.MAX_ENTRIES + 1)
 	)
+	_measure_held()
+
+
+# What decoding costs at most within RunStore.MAX_HELD: parts of MAX_SIZE nested empty arrays (the
+# most memory per byte), as many as it lets the store decode (info).
+func _measure_held() -> void:
+	var store = RunStore.new()
+	var packed := RunPartCodec.pack(CodecTests._empty_arrays((RunPartCodec.MAX_SIZE - 8) / 8))
+	var count: int = RunStore.MAX_HELD / packed.size + 1
+	var run := {"ids": {}, "parts": {}}
+	for i in count:
+		run.ids["k%d" % i] = [i, packed.size]
+		run.parts["k%d" % i] = packed
+	store.ingest(run)
+	var memory := OS.get_static_memory_usage()
+	var started := OS.get_ticks_usec()
+	var read: Dictionary = store.raws(run.ids)
+	var usec := OS.get_ticks_usec() - started
+	var grown := OS.get_static_memory_usage() - memory
+	var decoded := 0
+	for key in read:
+		decoded += 1 if read[key] != null else 0
+	print(
+		(
+			"  info: bounds: %d parts of %d KB empty arrays (%d B zstd each): %d decoded in %d ms,"
+			% [count, packed.size / 1024, packed.data.size(), decoded, usec / 1000]
+			+ " %.0f MB of memory" % (grown / 1048576.0)
+		)
+	)
+	t._check(decoded == count - 1, "bounds: decoded within MAX_HELD (%d of %d)" % [decoded, count])
+
+
+# MAX_KEYS is the parts of the game's 4 players; a c part naming more players makes no run state,
+# and no player part of it is read.
+func _test_players() -> void:
+	t._check(
+		RunPipeline.MAX_KEYS == 1 + RunParts.OWN_PARTS.size() + 2 * RunPipeline.MAX_PLAYERS,
+		"bounds: MAX_KEYS (%d) is c, s, t and 2 parts per player" % RunPipeline.MAX_KEYS
+	)
+	var store = RunStore.new()
+	var run := {"ids": {}, "parts": {}}
+	var values := {"c": {"players_data": RunPipeline.MAX_PLAYERS + 1}, "s": {}, "t": {}}
+	values["p0"] = {"gold": 1}
+	for key in values:
+		var packed := RunPartCodec.pack(var2bytes(values[key]))
+		run.ids[key] = [run.ids.size(), packed.size]
+		run.parts[key] = packed
+	store.ingest(run)
+	var state: Dictionary = store.state_for(run.ids)
+	t._check(
+		state.empty() and store._find("p0", run.ids.p0).raw == null,
+		"bounds: a run of %d players makes no run state" % (RunPipeline.MAX_PLAYERS + 1)
+	)
+
+
+# What the entries by id of all versions a store holds expand to: at most RunStore.MAX_EXPANDED
+# (bases' bytes plus EXPANDED_ENTRY per entry). Gear parts of one id, the one with the largest base
+# and the one with the smallest, as many entries as fit (MAX_ENTRIES at most) and parts until one
+# does not fit (MAX_KEYS at most): those past the bound are not expanded (info: what the others
+# cost). A late run's weight: run_delta_late.gd.
+func _test_expanded() -> void:
+	var gear_ids = RunGearIds.new()
+	var sizes := {}
+	for list in [ItemService.items, ItemService.weapons, ItemService.characters]:
+		for resource in list:
+			var check: Array = gear_ids.base_check(resource.my_id)
+			if not check.empty():
+				sizes[resource.my_id] = check[1]
+	var ids: Array = sizes.keys()
+	var biggest: String = ids[0]
+	var smallest: String = ids[0]
+	for my_id in ids:
+		biggest = my_id if sizes[my_id] > sizes[biggest] else biggest
+		smallest = my_id if sizes[my_id] < sizes[smallest] else smallest
+	for my_id in [biggest, smallest]:
+		_expand_bounded(my_id, sizes[my_id], gear_ids.base_check(my_id))
+
+
+func _expand_bounded(my_id: String, base: int, check: Array) -> void:
+	var weight: int = base + RunStore.EXPANDED_ENTRY
+	var count := int(min(RunPipeline.MAX_ENTRIES, RunStore.MAX_EXPANDED / weight / 2))
+	var fit: int = RunStore.MAX_EXPANDED / (count * weight)
+	var parts := int(min(fit + 1, RunPipeline.MAX_KEYS))
+	var items := []
+	for _i in count:
+		items.append([my_id])
+	var packed := RunPartCodec.pack(var2bytes({"weapons": [], "items": items}))
+	var run := {"ids": {}, "parts": {}, "bases": {my_id: check}}
+	for p in parts:
+		run.ids["g%d" % p] = [p, packed.size]
+		run.parts["g%d" % p] = packed
+	var store = RunStore.new()
+	store.ingest(run)
+	var memory := OS.get_static_memory_usage()
+	var started := OS.get_ticks_usec()
+	var read: Dictionary = store.raws(run.ids)
+	var usec := OS.get_ticks_usec() - started
+	var grown := OS.get_static_memory_usage() - memory
+	var expanded := 0
+	for key in read:
+		expanded += 1 if read[key] != null else 0
+	print(
+		(
+			"  info: bounds: %d gear parts of %d x %s (base %d B; %d KB, %d B zstd each):"
+			% [parts, count, my_id, base, packed.size / 1024, packed.data.size()]
+			+ " %d expanded in %d ms, %.0f MB of memory (%d B per entry)"
+			% [expanded, usec / 1000, grown / 1048576.0, grown / max(1, expanded * count)]
+		)
+	)
+	var expected := int(min(fit, parts))
+	t._check(
+		expanded == expected and store.unreadable == parts - expected,
+		"bounds: entries by id expand to %d MB at most in all (%s: %d of %d parts)"
+		% [RunStore.MAX_EXPANDED / 1048576, my_id, expanded, parts]
+	)
+
+
+# A part over RunPartCodec.MAX_SIZE: a resync once per key and id, then only a warning (the host
+# sends the same bytes again, or nothing as it thinks the client has them).
+func _test_too_big() -> void:
+	var store = RunStore.new()
+	var resyncs := Resyncs.new()
+	store.session = resyncs
+	var big := RunPartCodec.pack(var2bytes({"x": 1}))
+	big.size = RunPartCodec.MAX_SIZE + 1
+	var small := RunPartCodec.pack(var2bytes({"y": 1}))
+	var counts := []
+	var steps := [
+		[[7, big.size], true, false],  # [id of c, c delivered, t named]
+		[[7, big.size], false, false],
+		[[7, big.size], true, false],
+		[[9, big.size], true, false],
+		[[9, big.size], false, true],
+	]
+	for step in steps:
+		var run := {"ids": {"c": step[0], "s": [8, small.size]}, "parts": {"s": small}}
+		if step[1]:
+			run.parts["c"] = big
+		if step[2]:
+			run.ids["t"] = [10, small.size]
+		store.take(run, "test")
+		counts.append(resyncs.count)
+	t._check(
+		counts == [1, 1, 1, 2, 3],
+		"bounds: a part over MAX_SIZE asks one resync per id, another missing part does %s" % [counts]
+	)
+
+
+# hash() of bytes is linear: gold 1000 and 9447 give p0 the same hash() and size. The ids (MD5)
+# differ: the client gets 9447, also after 5000 (it then holds the versions of 1000 and 5000).
+func _test_collision() -> void:
+	var player = RunData.players_data[0]
+	var saved: int = player.gold
+	var bytes := []
+	for gold in [1000, 9447]:
+		player.gold = gold
+		var parts := RunPipeline.split(RunStateCodec.serialize())
+		bytes.append(RunPipeline.encode("p0", RunPipeline.shape(parts.p0)))
+	var collide: bool = (
+		hash(bytes[0]) == hash(bytes[1])
+		and bytes[0].size() == bytes[1].size()
+		and bytes[0] != bytes[1]
+	)
+	var results := []
+	for golds in [[1000, 9447], [1000, 5000, 9447]]:
+		var link = link_script.new([PEER])
+		var got := []
+		for gold in golds:
+			player.gold = gold
+			link.update(RunStateCodec.serialize())
+			var state: Dictionary = link.take(PEER, link.send(PEER))
+			got.append(state.players_data[0].gold if not state.empty() else null)
+		results.append(got)
+	player.gold = saved
+	t._check(
+		collide and results == [[1000, 9447], [1000, 5000, 9447]],
+		"ids: gold 1000 and 9447 (one hash() of the bytes) through cache, sender and store %s"
+		% [results]
+	)
+
+
+# A NaN of other bits (INF - INF) where NAN was: a patch that gives the host's bytes, not a refused
+# one. A patch between values diff finds equal and bytes that differ is not made (sent whole).
+func _test_nan_bits() -> void:
+	var inf := INF
+	var other: float = inf - inf
+	var link = link_script.new([PEER])
+	var store = link.stores[PEER]
+	var data := RunStateCodec.serialize()
+	data["bt_nan"] = [NAN, 1]
+	link.update(data)
+	link.take(PEER, link.send(PEER))
+	data = data.duplicate()
+	data["bt_nan"] = [other, 2]
+	link.update(data)
+	var run: Dictionary = link.send(PEER)
+	link.take(PEER, run)
+	var held = store.raws(run.ids).c.get("bt_nan")
+	t._check(
+		(
+			run.parts.has("c")
+			and run.parts.c.has("base")
+			and store.refused == 0
+			and var2bytes(held) == var2bytes([other, 2])
+		),
+		"STRICT: a NaN of other bits goes as a patch the client accepts, with the host's bits"
+	)
+	var old := {"value": {"a": 1}, "bytes": var2bytes({"a": 1}), "id": [1, 1], "size": 64}
+	var new := {"value": {"a": 1}, "bytes": var2bytes({"a": 2}), "id": [2, 1], "size": 64}
+	t._check(RunPipeline.patch(old, new) == null, "patch: no difference found, other bytes: whole")
+
+
+# An Object in a part decodes to an EncodedObjectAsID that never encodes to the host's bytes: the
+# first patch is refused, and from then on the part goes to that peer whole, not as a patch.
+func _test_object() -> void:
+	var link = link_script.new([PEER])
+	var store = link.stores[PEER]
+	var thing := Reference.new()
+	var data := RunStateCodec.serialize()
+	data["bt_object"] = [thing, 0]
+	link.update(data)
+	link.take(PEER, link.send(PEER))
+	var steps := []
+	for step in 3:
+		data = data.duplicate()
+		data["bt_object"] = [thing, step + 1]
+		link.update(data)
+		var run: Dictionary = link.send(PEER)
+		var patched: bool = run.parts.has("c") and run.parts.c.has("base")
+		link.take(PEER, run)
+		link.answer()
+		steps.append([patched, store.refused])
+	t._check(
+		steps == [[true, 1], [false, 1], [false, 1]],
+		"a part with an Object: one refused patch, then whole %s" % [steps]
+	)
+	link.sender.close(link.cache)
+	t._check(link.sender._whole.empty(), "a part with an Object: forgotten when the screen closes")
 
 
 # An item with replaced_by in the middle of the gear, consumed as a reroll consumes it

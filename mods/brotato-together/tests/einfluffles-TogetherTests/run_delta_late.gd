@@ -14,6 +14,7 @@ const RunPartCodec := preload(
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_oracle.gd")
 const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const ReplayReport := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_report.gd")
@@ -114,6 +115,16 @@ static func _part_numbers() -> void:
 		times[step].sort()
 		line += " %s %d" % [step, times[step][TIMED / 2]]
 	print(line + " usec")
+	var client := RunGearIds.new()
+	client.accept(client.checks(RunGearIds.ids_in("g0", gear)))
+	var weighed := OS.get_ticks_usec()
+	var weight: int = client.expanded_size("g0", gear, RunStore.EXPANDED_ENTRY)
+	print(
+		(
+			"  info: late g0 (%d entries) weighs %d KB of RunStore.MAX_EXPANDED (%d usec)"
+			% [RunPipeline.entry_count("g0", gear), weight / 1024, OS.get_ticks_usec() - weighed]
+		)
+	)
 
 
 # The client's time in RunGearIds.accept over a sequence's later states (once per id and session:
