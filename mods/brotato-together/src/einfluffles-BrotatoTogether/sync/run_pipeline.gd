@@ -135,49 +135,196 @@ static func patch(old: Dictionary, new: Dictionary):
 # "" when value (a part patched on a client) is what the host encoded: the same MD5 of its bytes
 # and the same hash() of the value (the patch's check); else why not. hash() of a value is blind
 # to some changes (null and false, docs/implementation.md, "Patches"); the bytes' MD5 is not.
-# bytes: var2bytes(value) when known (dict_bytes), else it is encoded here.
+# bytes: var2bytes(value) when known, else it is encoded here.
 static func check(value, part: Dictionary, bytes = null) -> String:
-	if typeof(part.get("check")) != TYPE_INT or typeof(part.get("md5")) != TYPE_RAW_ARRAY:
-		return "the patch has no check"
 	if bytes == null:
 		bytes = var2bytes(value)
 	if typeof(bytes) != TYPE_RAW_ARRAY:
 		return "the patched part does not encode"
-	if md5(bytes) != part.md5:
+	return check_sum(value, part, md5(bytes))
+
+
+# check() with the MD5 of value's bytes known (tree_sum); sum null: they do not encode.
+static func check_sum(value, part: Dictionary, sum) -> String:
+	if typeof(part.get("check")) != TYPE_INT or typeof(part.get("md5")) != TYPE_RAW_ARRAY:
+		return "the patch has no check"
+	if typeof(sum) != TYPE_RAW_ARRAY:
+		return "the patched part does not encode"
+	if sum != part.md5:
 		return "the patched part's bytes are not the host's (MD5)"
 	if hash(value) != part.check:
 		return "the patched part does not hash as the host's"
 	return ""
 
 
-# A dictionary's entries as var2bytes writes them inside it: {key: var2bytes(key) +
-# var2bytes(value)}. Those of base_entries (the entries of the dictionary value was patched from)
-# are taken for every key but changed (the patch's top-level keys), so that a patch of a few
-# values encodes only those. null when an entry does not encode.
-static func entries_of(value: Dictionary, base_entries = null, changed := []):
-	var entries := {}
-	for key in value:
-		if base_entries != null and base_entries.has(key) and not key in changed:
-			entries[key] = base_entries[key]
-			continue
-		var entry = var2bytes(key)
-		var encoded = var2bytes(value[key])
-		if typeof(entry) != TYPE_RAW_ARRAY or typeof(encoded) != TYPE_RAW_ARRAY:
+# A value's var2bytes in chunks (a "tree"), kept per version so that the check of a patched copy
+# encodes only what its patch touched. A leaf is the PoolByteArray of a value. A container is
+# {head (its type and size), kids}: a dictionary's kids {key: [key's bytes, value's tree]} in its
+# order, a list's [tree per element]. tree() splits value one level (each key's or element's value
+# a leaf); patched() splits a list in a dictionary part (a player's items) per element once a patch
+# touches inside it. Not a dictionary in one (a player's effects): fed as hundreds of small chunks
+# its MD5 costs more than encoding it.
+static func tree(value):
+	match typeof(value):
+		TYPE_DICTIONARY:
+			var kids := {}
+			for key in value:
+				kids[key] = [var2bytes(key), var2bytes(value[key])]
+			return {"head": _head(TYPE_DICTIONARY, value.size()), "kids": kids}
+		TYPE_ARRAY:
+			var kids := []
+			for element in value:
+				kids.append(var2bytes(element))
+			return {"head": _head(TYPE_ARRAY, value.size()), "kids": kids}
+	return var2bytes(value)
+
+
+# The tree of value, patched by node from the value whose tree is base: what node leaves alone is
+# taken from base, the rest encoded. level 0: the part, 1: a list in it (a change deeper encodes
+# the element it is in). A shape it does not follow encodes that value afresh, which is always
+# exact. base null: the base has no tree yet; value's is made whole, the lists node touches split.
+static func patched(base, value, node, level := 0):
+	if typeof(node) != TYPE_ARRAY or node.size() < 2:
+		return tree(value)
+	if node[0] == RunDiff.DICT and typeof(value) == TYPE_DICTIONARY and level == 0:
+		var changes = node[1]
+		if typeof(changes) != TYPE_DICTIONARY:
+			return tree(value)
+		var old_kids = base.kids if typeof(base) == TYPE_DICTIONARY else {}
+		if typeof(old_kids) != TYPE_DICTIONARY:
+			return tree(value)
+		var kids := {}
+		for key in value:
+			var old = old_kids.get(key)
+			var split: bool = (
+				changes.has(key) and _inside(changes[key]) and typeof(value[key]) == TYPE_ARRAY
+			)
+			if old != null and not changes.has(key):
+				kids[key] = old
+			elif split:
+				var kid = old[1] if old != null else null
+				kids[key] = [var2bytes(key), patched(kid, value[key], changes[key], 1)]
+			else:
+				kids[key] = [var2bytes(key), var2bytes(value[key])]
+		return {"head": _head(TYPE_DICTIONARY, value.size()), "kids": kids}
+	if typeof(base) != TYPE_DICTIONARY or typeof(value) != TYPE_ARRAY:
+		return tree(value)
+	if typeof(base.kids) != TYPE_ARRAY:
+		return tree(value)
+	var kids = null
+	match node[0]:
+		RunDiff.ELEMENTS:
+			kids = _elements_tree(base.kids, value, node[1])
+		RunDiff.SPLICE:
+			if node.size() == 4:
+				kids = _splices_tree(base.kids, value, [[node[1], node[2], node[3]]])
+		RunDiff.SPLICES:
+			kids = _splices_tree(base.kids, value, node[1])
+	if kids == null:
+		return tree(value)
+	return {"head": _head(TYPE_ARRAY, value.size()), "kids": kids}
+
+
+# Whether node patches inside its value (not a value replaced whole).
+static func _inside(node) -> bool:
+	return typeof(node) == TYPE_ARRAY and not node.empty() and node[0] != RunDiff.SET
+
+
+# The kids of a list patched element by element (pairs: [index, node]), or null.
+static func _elements_tree(old: Array, value: Array, pairs):
+	if typeof(pairs) != TYPE_ARRAY or old.size() != value.size():
+		return null
+	var kids := old.duplicate()
+	for pair in pairs:
+		if typeof(pair) != TYPE_ARRAY or pair.size() != 2 or typeof(pair[0]) != TYPE_INT:
 			return null
-		entry.append_array(encoded)
-		entries[key] = entry
-	return entries
+		if pair[0] < 0 or pair[0] >= value.size():
+			return null
+		kids[pair[0]] = var2bytes(value[pair[0]])
+	return kids
 
 
-# var2bytes(value) from its entries (entries_of): the type, the count, then each key and value.
-static func dict_bytes(value: Dictionary, entries: Dictionary) -> PoolByteArray:
-	var buffer := StreamPeerBuffer.new()
-	buffer.put_32(TYPE_DICTIONARY)
-	buffer.put_32(value.size())
-	var bytes := buffer.data_array
-	for key in value:
-		bytes.append_array(entries[key])
+# The kids of a list patched by splices ([start, deleted, values], starts in old's indices,
+# ascending), or null.
+static func _splices_tree(old: Array, value: Array, splices):
+	if typeof(splices) != TYPE_ARRAY:
+		return null
+	var kids := []
+	var at := 0
+	for splice in splices:
+		if typeof(splice) != TYPE_ARRAY or splice.size() != 3 or typeof(splice[2]) != TYPE_ARRAY:
+			return null
+		if typeof(splice[0]) != TYPE_INT or typeof(splice[1]) != TYPE_INT:
+			return null
+		var start: int = splice[0]
+		var deleted: int = splice[1]
+		if start < at or deleted < 0 or start + deleted > old.size():
+			return null
+		for i in range(at, start):
+			kids.append(old[i])
+		var shift := kids.size()
+		if shift + splice[2].size() > value.size():
+			return null
+		for i in splice[2].size():
+			kids.append(var2bytes(value[shift + i]))
+		at = start + deleted
+	for i in range(at, old.size()):
+		kids.append(old[i])
+	return kids if kids.size() == value.size() else null
+
+
+# [MD5 of the tree's bytes, their size], or [null, -1] when a value in it did not encode.
+static func tree_sum(tree) -> Array:
+	var context := HashingContext.new()
+	context.start(HashingContext.HASH_MD5)
+	var size := _feed(context, tree)
+	var sum := context.finish()
+	return [sum, size] if size >= 0 else [null, -1]
+
+
+static func _feed(context: HashingContext, tree) -> int:
+	if typeof(tree) == TYPE_RAW_ARRAY:
+		context.update(tree)
+		return tree.size()
+	if typeof(tree) != TYPE_DICTIONARY:
+		return -1  # var2bytes' error text (a release build)
+	context.update(tree.head)
+	var size: int = tree.head.size()
+	var dictionary: bool = typeof(tree.kids) == TYPE_DICTIONARY
+	for kid in tree.kids.values() if dictionary else tree.kids:
+		if dictionary:
+			if typeof(kid[0]) != TYPE_RAW_ARRAY:
+				return -1
+			context.update(kid[0])
+			size += kid[0].size()
+			kid = kid[1]
+		var fed := _feed(context, kid)
+		if fed < 0:
+			return -1
+		size += fed
+	return size
+
+
+# The tree's bytes in one array (tests).
+static func tree_bytes(tree) -> PoolByteArray:
+	if typeof(tree) == TYPE_RAW_ARRAY:
+		return tree
+	var bytes: PoolByteArray = tree.head
+	var dictionary: bool = typeof(tree.kids) == TYPE_DICTIONARY
+	for kid in tree.kids.values() if dictionary else tree.kids:
+		if dictionary:
+			bytes.append_array(kid[0])
+			kid = kid[1]
+		bytes.append_array(tree_bytes(kid))
 	return bytes
+
+
+# A container's type and size as var2bytes writes them before its elements.
+static func _head(type: int, size: int) -> PoolByteArray:
+	var buffer := StreamPeerBuffer.new()
+	buffer.put_32(type)
+	buffer.put_32(size)
+	return buffer.data_array
 
 
 static func md5(bytes: PoolByteArray) -> PoolByteArray:

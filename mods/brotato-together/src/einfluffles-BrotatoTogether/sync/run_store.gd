@@ -74,8 +74,8 @@ var hot_set := 0  # players whose hot values were set without a deserialize
 var session: Object = null  # ask_resync on a missing part, RUN_NEED (session/session.gd)
 var gear_ids = RunGearIds.new()  # this side's: expands the entries by id
 # key -> [{id, size, data, raw (decoded, or null), value (expanded, or null), bad (unreadable),
-# hot (older ids it differs from in HOT values only), entries (RunPipeline.entries_of raw, once a
-# patch needed them), length, expanded (_version)}], newest first
+# hot (older ids it differs from in HOT values only), tree (raw's bytes in chunks, a patched
+# version's: RunPipeline.patched), length, expanded (_version)}], newest first
 var _parts := {}
 var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
@@ -485,28 +485,24 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 	if applied[1] != "":
 		return "the patch does not fit its base: %s" % applied[1]
 	var keys = RunDiff.top_keys(patch[0])
-	var entries = null  # the result's entries' bytes: only the patched ones are encoded
-	if typeof(keys) == TYPE_ARRAY and typeof(applied[0]) == TYPE_DICTIONARY:
-		if base.entries == null:
-			base.entries = RunPipeline.entries_of(old)
-		entries = RunPipeline.entries_of(applied[0], base.entries, keys)
-	var bytes = RunPipeline.dict_bytes(applied[0], entries) if entries != null else null
-	if bytes == null:
-		bytes = var2bytes(applied[0])
-	var wrong := RunPipeline.check(applied[0], part, bytes)
+	# The result's bytes in chunks: from the base's chunks, only what the patch touched is encoded.
+	var tree = RunPipeline.patched(base.tree, applied[0], patch[0])
+	var sum := RunPipeline.tree_sum(tree)
+	var wrong := RunPipeline.check_sum(applied[0], part, sum[0])
 	if wrong != "":
 		return wrong
-	if bytes.size() > RunPartCodec.MAX_SIZE or _held() + bytes.size() > MAX_HELD:
-		return "the patched part (%d bytes) is over what a client holds" % bytes.size()
+	var length: int = sum[1]
+	if length > RunPartCodec.MAX_SIZE or _held() + length > MAX_HELD:
+		return "the patched part (%d bytes) is over what a client holds" % length
 	var hot := []
 	if key.begins_with("p") and typeof(keys) == TYPE_ARRAY and _all_hot(keys):
 		hot = [base.id] + base.hot
 		hot.resize(int(min(hot.size(), HOT_CHAIN)))
 	var version := _version(id, {"size": 0, "data": PoolByteArray()})
 	version.raw = applied[0]
-	version.length = bytes.size()
+	version.length = length
 	version.hot = hot
-	version.entries = entries
+	version.tree = tree
 	var size: int = gear_ids.expanded_size(key, applied[0], EXPANDED_ENTRY)
 	# Else _raw expands it whole when it is read (and says why not).
 	if base.value != null and _expanded_held() + size <= MAX_EXPANDED:
@@ -658,7 +654,7 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 		"value": null,
 		"bad": false,
 		"hot": [],
-		"entries": null,
+		"tree": null,
 		"length": 0,  # bytes of raw, once decoded
 		"expanded": 0,  # RunGearIds.expanded_size of raw, once expanded
 	}
