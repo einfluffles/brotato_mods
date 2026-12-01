@@ -368,7 +368,7 @@ func _test_too_big() -> void:
 		counts.append(resyncs.count)
 	t._check(
 		counts == [1, 1, 1, 2, 3],
-		"bounds: a part over MAX_SIZE asks one resync per id, another missing part does %s" % [counts]
+		"bounds: a part over MAX_SIZE asks one resync per id, another missing part one %s" % [counts]
 	)
 
 

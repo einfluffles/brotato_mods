@@ -411,6 +411,12 @@ tools\run-state-replay.ps1 -Data <saves folder> -Out <out folder> -m <mod zip>,<
 - Every mod is loaded from a zip, as Workshop mods come. The container runs without `-p`'s
   `MALLOC_PERTURB_` and tcache switch, which slow every allocation and distort the times.
 - `-s saves,shop,levelup` picks sequences, `-l` names the report.
+- `-u` (`-Survey` on Windows; `REPLAY_SURVEY=1` for the dev mod) switches on `RunPartCodec`'s
+  survey: every place of the host's data that JSON would have changed and bin_keys sends as it is
+  (an int key outside a player's effects, a Vector2, an Object, a pool array, ...), each path once.
+  The paths are printed as `REPLAY: survey: ...` lines and listed in the report's notes ("nothing"
+  when there is none). The survey walks every encoded part: host times are not comparable with a
+  replay without it.
 - Saves are players' private data: the scripts read them in place (mounted read only), and they
   never go into the repo. The same goes for other people's mods.
 - Without `REPLAY_OUT` the dev mod does nothing, so `tools/check.sh` loads it with the other dev

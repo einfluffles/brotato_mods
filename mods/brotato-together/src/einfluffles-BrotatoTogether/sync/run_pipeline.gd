@@ -5,8 +5,9 @@ extends Reference
 #
 # Host (RunCache.update, pack_all): split(data) -> per part whose hash changed compact(key, part)
 #   (gear and shop entries by id, RunGearIds) -> shape(part) -> encode(key, shaped) (bin_keys,
-#   RunPartCodec) -> id(bytes) (from their MD5); entry() keeps the result as the host sends it. RunSender makes a
-#   patch of it per peer (patch()), from the entries' values as a client decodes them.
+#   RunPartCodec) -> id(bytes) (from their MD5); entry() keeps the result as the host sends it.
+#   RunSender makes a patch of it per peer (patch()), from the entries' values as a client decodes
+#   them.
 # Client (RunStore._raw, state_for): decode(size, data) -> expand(key, raw) -> join(parts); a
 #   patched part is checked against the host's bytes (check()).
 #   RunStore.state_for joins only the players whose parts changed (RunParts.put_back and
