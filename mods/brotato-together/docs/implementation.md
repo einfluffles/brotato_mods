@@ -1289,8 +1289,7 @@ part again with the id in `full`, and from then on the host sends that peer a va
 naming such an id: the entry's text parsed, expanded with the host's own bases and compacted again
 with the peer's full ids, under the same part id. Only such peers pay for variants. The host takes
 only ids of at most 128 characters that a part it offers or the peer holds names, so a client
-cannot make it build variants for ids of its own choosing. A provider's body takes no base checks
-(`RunCache.all()`; `all(true)` for a client with nothing): `run_for` replaces its run per peer.
+cannot make it build variants for ids of its own choosing.
 
 **Expanding a patched part.** A patched gear or shop part is expanded from its base's expansion:
 only the entries the patch touched go through `RunGearIds.expand_part`, the rest are shared with the

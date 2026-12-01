@@ -280,9 +280,9 @@ func _test_pending(provider_node: Node, label: String) -> void:
 	var holder := Holder.new()
 	holder.store = RunStore.new()
 	client.register_handler(StateStream.RUN_SHOP, holder)
-	holder.store.ingest(provider_node.run_cache.all(true))  # what P2 has since its resync
+	holder.store.ingest(provider_node.run_cache.all())  # what P2 has since its resync
 	var applied_only = RunStore.new()  # a store fed at apply time instead
-	applied_only.ingest(provider_node.run_cache.all(true))
+	applied_only.ingest(provider_node.run_cache.all())
 	var bodies := []
 	for p in 2:
 		RunData.add_gold(1, p)
