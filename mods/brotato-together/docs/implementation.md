@@ -2664,8 +2664,10 @@ enemies) used to lose most of its numbers to the event cap, and a lost snapshot 
 
 Late endless waves reach 1200 to 1300 entities, nearly all of them moving projectiles: with every
 position a snapshot is 8 KB in 7 packets. The host's `sync/snapshot_budget.gd` (driven by
-`BattleHost._list_entities`) caps the snapshot without its events at `BUDGET_BYTES` (3400 B: with
-the events about 3 packets); clients move an entity on between its positions
+`BattleHost._list_entities`) chooses the positions it sends by priority against `BUDGET_BYTES`
+(3400 B for the snapshot without its events, about 3 packets with them). The positions it sends
+whatever the budget (below) come on top: at 1300 entities a snapshot without its events is about
+4.4 KB. Clients move an entity on between its positions
 (`sync/entity_mirror.gd`). The layout is unchanged: an entity without a position is `FLAG_REST`,
 which already meant "where it was last sent" (`Snapshot.resolve`).
 
@@ -2695,11 +2697,15 @@ the events it would be 3 packets anyway.
   (the players' shots and bosses 4, enemies and their shots 2, others 1) times distance (within
   400 px of a player 4, beyond 1100 px of every player 0.25, else 1) times speed (0.25 to 2, 1 at
   300 px/s; the larger of its own and the one clients move it on with). Only entities whose
-  priority reaches an adaptive threshold get a sort key (about what fits);
-- moving ones `MAX_AGE` (8) snapshots after the clients last had them right, and the oldest (of
-  any age) until an eighth of the moving ones (first tier aside) is sent in this snapshot, by
-  priority or for their age, so that the 8-snapshot ones do not come due together; past the
-  budget if need be;
+  priority reaches an adaptive threshold get a sort key (about what fits). When it left fewer
+  than 64 with one, or bytes are left, the oldest of the others make up the rest, and every
+  moving entity gets a sort key in the next snapshot;
+- moving ones `MAX_AGE` (8) snapshots after the clients last had them right, and, before the
+  priority picks, the oldest (of any age) until an eighth of the moving ones (first tier aside)
+  is sent for its age, so that the 8-snapshot ones do not come due together; past the budget if
+  need be. The priority picks do not count toward this eighth: they go mostly to young shots near
+  a player, and long-lived far movers would stay in one cohort and come due together every 8th
+  snapshot;
 - old-style rest confirmations while bytes are left.
 
 **The players' own shots near a player** (a deviation from the brief, the maintainer's middle
@@ -2728,19 +2734,25 @@ around render time has no position for an entity, `_moved_on` moves it toward th
 sent after render time at the speed that gets it there in time, or past the newest at the speed
 of its last two for at most `MAX_AGE + 1` snapshot intervals (at least 300 ms), and holds then. A
 change of course (a new position, a stop, a turn) is blended in over 100 ms and never takes it
-past the position it moves toward. For a unit or a spawn marker a jump of more than 400 px between
-two positions waits at the older one and then jumps (a spawn marker starts again), whatever the
-time between them; for a projectile only a jump faster than 6000 px/s does (the game's own fly at
-up to 3000 px/s, 800 px in 8 snapshots). Where every position kept is newer than render time (a
+past the position it moves toward. For a spawn marker or an item a jump of more than 400 px
+between two positions waits at the older one and then jumps (a spawn marker starts again),
+whatever the time between them. For a unit the limit grows with the time between them at
+2400 px/s (`UNIT_JUMP_SPEED`, twice the game's fastest charge), from 400 px up to 1200 px
+(`UNIT_JUMP_PX`): sent every 8 snapshots, a unit at 1800 px/s slides 480 px instead of freezing
+and jumping, and a longer jump is still a teleport. For a projectile only a jump faster than
+6000 px/s jumps (the game's own fly at up to 3000 px/s, 800 px in 8 snapshots). Where every position kept is newer than render time (a
 render delay longer than 4 positions), the two snapshots' own positions are used as before.
 Entities with a position in both snapshots move as before, and their motion starts again from
 there the next time one is left out (a motion kept from before would draw it a step back).
 
 **Gate topics.**
 - Fairness: priority is weight times age, reset when sent; the 8-snapshot floor and the
-  oldest-first share spread the forced sends over the snapshots (in `late_load` at 1300 entities
-  76 to 120 a snapshot, no bursts); ties turn with the snapshot count. Under load, entities far
-  from every player and slow ones go every 8 snapshots.
+  oldest-first eighth, taken before the priority picks, spread the forced sends over the
+  snapshots (in `late_load` 77 to 82 a snapshot at 800 entities and 126 to 136 at 1300; in suite
+  `snapshot_budget`, with 120 of the players' shots near a player taking the priority picks, 53 in
+  every snapshot where the eighth counted with the picks sent none for 7 snapshots and then about
+  290 at once); ties turn with the snapshot count. Under load, entities far from every player and
+  slow ones go every 8 snapshots.
 - Hit numbers and pickups: entities stay listed, so every puppet exists and a damage event finds
   its target (suite `snapshot_budget`). Pickups read the puppets and the newest snapshot's
   positions; a slow item's speed is kept exactly (no longer rounded to 0 below 15 px/s), so the
@@ -2753,19 +2765,20 @@ there the next time one is left out (a motion kept from before would draw it a s
   sent and forced (sent whatever the budget) on average, and the oldest position in snapshots.
 
 **Measured** (`late_load_tests.gd`, headless, each wave recorded with every position and then with
-the budget in the same run; the median of 3 runs, 2026-12-01). Bytes without events mean (max);
-host build mean; client mirror mean per frame:
+the budget in the same run; the median of 3 runs, 2026-12-01, after the gate fixes). Bytes without
+events mean (max); host build mean; client mirror mean per frame:
 
 | Case | Every position | With the budget |
 |---|---|---|
-| crowd 400 | 2604 B, 6.3 ms | not engaged: 95% of the build (noise) |
-| mix 420 | 2525 B, 4.1 ms | not engaged: 99% of the build (noise) |
-| mix 800 | 4859 (5033) B, 7.2 ms, 3.8 ms | 3388 (3400) B, 9.5 ms (127%), 4.5 ms |
-| mix 1300 | 7974 (8117) B, 11.5 ms, 6.1 ms | 4167 (4399) B, 13.3 ms (118%), 6.7 ms |
+| crowd 400 | 2590 B, 6.3 ms | not engaged: 86% of the build (noise) |
+| mix 420 | 2524 B, 4.0 ms | not engaged: 99% of the build (noise) |
+| mix 800 | 4852 (4955) B, 7.1 ms, 3.8 ms | 3388 (3400) B, 8.9 ms (126%), 4.8 ms |
+| mix 1300 | 7979 (8119) B, 11.4 ms, 6.0 ms | 4421 (4662) B, 13.9 ms (122%), 7.0 ms |
 
-So engaged, the budget saves 30% of the bytes at 800 entities and 48% at 1300, and costs about a
-fifth more host build (the per-entity bookkeeping of the moving ones while listing them) and 0.6
-to 0.7 ms more client mirror a frame (their tracks). No moving entity's position was older than 8
+So engaged, the budget saves 30% of the bytes at 800 entities and 45% at 1300, and costs about a
+quarter more host build (the per-entity bookkeeping of the moving ones while listing them) and
+about 1 ms more client mirror a frame (their tracks). At 1300 the oldest-first eighth no longer
+counted with the priority picks costs about 250 B a snapshot (before the gate fixes 4167 B). No moving entity's position was older than 8
 snapshots, every enemy shot that moved near a player for 5 snapshots was in the snapshot, the
 players' own were at most 4 snapshots old, the positions forced for their age spread over the
 snapshots, and the host's byte count matched the wire in every engaged snapshot. The plan's gate
