@@ -10,6 +10,6 @@ feedback,looks,damage,battle_scene,state_stream,shop_change,cursor_key,focus_tar
 shop_gear_change,wave_start,pet_life,fx_mirror,fx_rules,fx_template_path
 fx_host_perf,fx_client_perf,late_load,runtime_scenes
 closing,director,damage_run,puddle_reuse,level_up_options
-l10n
+l10n,snapshot_budget
 run_oracle,run_diff,run_gear_ids,run_part_codec,run_delta
-run_apply,host_report,snapshot_budget
+run_apply,host_report
