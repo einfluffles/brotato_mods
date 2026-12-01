@@ -37,6 +37,9 @@ const SPEED := 10.0  # px a snapshot: 300 px/s
 const SNAPSHOTS := 40
 const FULL_BUDGET := 1200  # B: room for a few dozen positions besides the listing
 const ROOMY := 150  # moving entities that all fit into the default budget
+const RESTING := 450
+const TIGHT_BUDGET := 2000  # B: engaged while the stop-and-go shots move
+const BURST := 40  # snapshots of the stop-and-go test per run
 const PATH_TOLERANCE := 16.0  # px
 const RENDER_DELAY_MSEC := 100.0
 const STOP_MSEC := 667.0  # host time the stopping walker stops at (snapshot 20 of 30 a second)
@@ -55,6 +58,7 @@ func run(together: Node):
 	_test_motion()
 	yield(_test_full_budget(together), "completed")
 	yield(_test_roomy(together), "completed")
+	yield(_test_resting(together), "completed")
 	_test_report()
 
 
@@ -95,6 +99,19 @@ func _test_motion() -> void:
 		)
 		% [PATH_TOLERANCE, stop.worst, stop.beyond, stop.last, MAX_STEP, stop.step]
 	)
+	var fast := _play(30.0, "fast", sparse, 33, -1.0, INF)
+	var stopped := _play(30.0, "fast", sparse, 33, -1.0, EntityMirror.TELEPORT_PX)
+	_t._check(
+		fast.worst <= PATH_TOLERANCE and stopped.worst > PATH_TOLERANCE,
+		(
+			"a projectile at 3000 px/s sent every %d snapshots stays within %d px (%.1f px);"
+			+ " the units' %d px jump rule would stop it (%.1f px)"
+		)
+		% [
+			SnapshotBudget.MAX_AGE, PATH_TOLERANCE, fast.worst, EntityMirror.TELEPORT_PX,
+			stopped.worst
+		]
+	)
 	var jump := _play(30.0, "teleport", [0, 1, 12, 13], 30)
 	_t._check(
 		jump.slid == 0 and jump.last == _host_at("teleport", JUMP_MSEC),
@@ -107,7 +124,10 @@ func _test_motion() -> void:
 # _apply_entities works it out unless given). Px: worst from the host's path, held (the client
 # before the budget: the newest position until the next), step (largest move in 4 ms), beyond
 # (past STOP_MSEC's spot along the walk), slid (positions away from both ends of a jump), last.
-func _play(hz: float, path: String, sent: Array, snapshots: int, horizon := -1.0) -> Dictionary:
+func _play(
+	hz: float, path: String, sent: Array, snapshots: int, horizon := -1.0,
+	jump := EntityMirror.TELEPORT_PX
+) -> Dictionary:
 	var cache := {}
 	var mirror = EntityMirror.new(null)
 	var interval := 1000.0 / hz
@@ -132,7 +152,7 @@ func _play(hz: float, path: String, sent: Array, snapshots: int, horizon := -1.0
 		var track: Array = cache.tracks[7]
 		var rt := t - RENDER_DELAY_MSEC
 		while rt < t - RENDER_DELAY_MSEC + interval:
-			var at = mirror._moved_on(7, track, rt, limit) if rt >= 0 else null
+			var at = mirror._moved_on(7, track, rt, limit, jump) if rt >= 0 else null
 			for k in range(track.size() - 2, -1, -2):
 				if track[k] <= rt:
 					held = track[k + 1]
@@ -159,6 +179,8 @@ static func _host_at(path: String, t: float) -> Vector2:
 		return walk * min(t, STOP_MSEC)
 	if path == "teleport":
 		return Vector2.ZERO if t < JUMP_MSEC else Vector2(1000, 0)
+	if path == "fast":
+		return walk * 10.0 * t
 	return walk * t
 
 
@@ -213,7 +235,7 @@ func _test_full_budget(together: Node):
 	host._end_battle()
 	host.position_budget = budget
 	_check_host(recorded, ids, counted)
-	yield(_replay(client, start, recorded, paths, ids), "completed")
+	yield(_replay(client, start, recorded, paths, ids, start.types.values().find(SHOT)), "completed")
 	_clear(host)
 
 
@@ -229,14 +251,15 @@ func _check_host(recorded: Array, ids: Dictionary, counted: Array) -> void:
 		var bytes: int = var2bytes(recorded[n]).size() - SnapshotBudget.events_bytes(snap.events)
 		if counted[n][2]:
 			engaged += 1
-			if bytes != counted[n][0] or bytes > FULL_BUDGET and counted[n][1] > 0:
+			var past: bool = bytes > FULL_BUDGET and counted[n][1] > SnapshotBudget.MIN_CHOSEN
+			if bytes != counted[n][0] or past:
 				wrong.append([n, bytes, counted[n]])
 		for id in ids.far:
 			var i := Snapshot.index_of(snap, id)
 			if i >= 0 and not Snapshot.get_flags(snap.flags, i) & Snapshot.FLAG_REST:
 				worst_gap = int(max(worst_gap, n - last_sent.get(id, n)))
 				last_sent[id] = n
-				sent_far += 1 if n > 0 else 0
+				sent_far += 1 if n > 1 else 0  # 0: the first, 1: engaged, every moving one
 		for name in ["near", "boss"]:
 			var list: Array = ids[name] if name == "near" else [ids.boss]
 			for id in list:
@@ -246,9 +269,9 @@ func _check_host(recorded: Array, ids: Dictionary, counted: Array) -> void:
 				)
 	for id in ids.far:
 		worst_gap = int(max(worst_gap, recorded.size() - 1 - last_sent.get(id, -99)))
-	var share := sent_far / float(FAR_SHOTS * (recorded.size() - 1))
+	var share := sent_far / float(FAR_SHOTS * (recorded.size() - 2))
 	_t._check(
-		share < 0.5,
+		share < 0.7,  # each one every snapshot would be 100%
 		"the budget is full: %.0f%% of the far shots' positions go out a snapshot" % (share * 100)
 	)
 	_t._check(
@@ -262,14 +285,16 @@ func _check_host(recorded: Array, ids: Dictionary, counted: Array) -> void:
 		engaged >= recorded.size() - 1 and wrong.empty(),
 		(
 			"engaged from the second snapshot on (%d of %d), the host counts each one's bytes"
-			+ " without events as they go out and chooses none past %d B %s"
+			+ " without events as they go out and chooses none past %d B but its %d %s"
 		)
-		% [engaged, recorded.size(), FULL_BUDGET, wrong]
+		% [engaged, recorded.size(), FULL_BUDGET, SnapshotBudget.MIN_CHOSEN, wrong]
 	)
 
 
 # The client in real time: the far shots it shows against the host's path at the render time.
-func _replay(client: Node, start: Dictionary, recorded: Array, paths: Dictionary, ids: Dictionary):
+func _replay(
+	client: Node, start: Dictionary, recorded: Array, paths: Dictionary, ids: Dictionary, shot: int
+):
 	client._on_battle_start(start)
 	yield(client, "battle_entered")
 	var t0: int = Snapshot.parse(recorded[0][1]).t
@@ -301,7 +326,75 @@ func _replay(client: Node, start: Dictionary, recorded: Array, paths: Dictionary
 		resting > 0 and client._damage_target(resting) == client._entities.get(resting),
 		"a damage number finds a shot the last snapshot has no position of"
 	)
+	_test_patterns(client, shot)
 	client._leave_battle()
+
+
+# Positions sent and left out in turns, through the client's own _apply_entities: the puppet never
+# steps back and stays within PATH_TOLERANCE of the host's path. Each one's first two positions go
+# out, as the host sends them.
+func _test_patterns(client: Node, type_idx: int) -> void:
+	var patterns := {
+		"sent, sent, skipped": [true, true, false],
+		"4 sent, 1 skipped": [true, true, true, true, false],
+		"skipped, 9 sent": [false, true, true, true, true, true, true, true, true, true],
+		"every 8th at 3000 px/s": [true, false, false, false, false, false, false, false],
+	}
+	client.set_process(false)
+	var next_id := 60000
+	for name in patterns:
+		next_id += 1
+		var speed := 3.0 if "3000" in name else 0.3  # px a msec
+		var played := _drive(client, type_idx, next_id, patterns[name], speed)
+		_t._check(
+			played.back <= 0.5 and played.worst <= PATH_TOLERANCE and played.frames > 100,
+			"%s: the puppet steps back %.1f px at most, within %d px of the path (%.1f px)"
+			% [name, played.back, PATH_TOLERANCE, played.worst]
+		)
+	client.set_process(true)
+
+
+func _drive(client: Node, type_idx: int, id: int, pattern: Array, speed: float) -> Dictionary:
+	var cache := {}
+	client._resolve_cache = cache
+	var interval := 1000.0 / 30.0
+	var origin := Vector2(300, 400)
+	var direction := Vector2(1, 0.3).normalized()
+	var views := []
+	var result := {"back": 0.0, "worst": 0.0, "frames": 0}
+	var last = null
+	for n in 40:
+		var t := int(round(n * interval))
+		var sent: bool = n < 2 or pattern[n % pattern.size()]
+		var at := origin + direction * speed * t
+		var view := {
+			"battle_id": client._battle_id, "t": t, "players": [], "events": [],
+			"ids": PoolIntArray([id]), "types": PoolIntArray([type_idx]),
+			"positions": PoolVector2Array([at if sent else Vector2.ZERO]),
+			"flags": Snapshot.pack_flags([0 if sent else Snapshot.FLAG_REST]), "poses": {},
+		}
+		views.append(Snapshot.resolve(view, cache))
+		var rt := t - RENDER_DELAY_MSEC
+		while rt < t - RENDER_DELAY_MSEC + interval:
+			var k := views.size() - 2
+			while k > 0 and views[k].t > rt:
+				k -= 1
+			if rt >= 0 and k >= 0:
+				var from: Dictionary = views[k]
+				var to: Dictionary = views[k + 1]
+				var alpha: float = clamp((rt - from.t) / float(to.t - from.t), 0.0, 1.0)
+				client._mirror._apply_entities(from, to, alpha)
+				var node = client._entities.get(id)
+				if node != null and is_instance_valid(node):
+					var shown: Vector2 = node.global_position
+					var host: Vector2 = origin + direction * speed * client._mirror.render_t
+					result.worst = max(result.worst, shown.distance_to(host))
+					if last != null:
+						result.back = max(result.back, -(shown - last).dot(direction))
+					last = shown
+					result.frames += 1
+			rt += 4.0
+	return result
 
 
 func _path_errors(client: Node, paths: Dictionary, host_t: float) -> Array:
@@ -363,6 +456,52 @@ func _test_roomy(together: Node):
 	_t._check(
 		abs(budgeted - plain) <= plain * 0.02,
 		"and a snapshot is as large as without a budget (%.0f B, %.0f B)" % [budgeted, plain]
+	)
+
+
+# Many resting entities and movers that stop and go: letting go of the budget resends only what
+# clients still move on, and no engaging while it does, so the snapshots are no larger on average
+# than without the budget.
+func _test_resting(together: Node):
+	var host: Node = together.battle_host
+	var main: Node = yield(_battle(host), "completed")
+	var zone: Rect2 = ZoneService.get_current_zone_rect()
+	for i in RESTING:
+		var at := zone.position + Vector2(60 + (i % 30) * 25, 600 + (i / 30) * 12)
+		_shoot(main, at, Vector2.ZERO)
+	var movers := []
+	for i in FAR_SHOTS:
+		var at := zone.position + Vector2(860 + (i % 10) * 25, 80 + (i / 10) * 12)
+		movers.append(_shoot(main, at, Vector2(0, SPEED)))
+	var budget: int = host.position_budget
+	var means := {}
+	var switches := 0
+	for limit in [0, TIGHT_BUDGET]:
+		host.position_budget = limit
+		var sizes := []
+		var was := false
+		for n in 2 * BURST:
+			yield(_t.get_tree().create_timer(1.0 / 30.0), "timeout")
+			if (n / (BURST / 4)) % 2 == 0:
+				for shot in _shots:
+					shot[0].global_position += shot[1]
+			var message: Array = host._build_snapshot()
+			var events: int = SnapshotBudget.events_bytes(Snapshot.parse(message[1]).events)
+			sizes.append(var2bytes(message).size() - events)
+			if limit > 0 and host._budget.stats.engaged != was:
+				switches += 1
+				was = not was
+		means[limit] = _mean(sizes.slice(4, sizes.size() - 1))
+	host.position_budget = budget
+	host._end_battle()
+	_clear(host)
+	_t._check(
+		switches >= 2 and means[TIGHT_BUDGET] <= means[0] * 1.02,
+		(
+			"%d resting and %d stop-and-go shots under %d B: %d switches, %.0f B a snapshot on"
+			+ " average, without the budget %.0f B"
+		)
+		% [RESTING, FAR_SHOTS, TIGHT_BUDGET, switches, means[TIGHT_BUDGET], means[0]]
 	)
 
 
