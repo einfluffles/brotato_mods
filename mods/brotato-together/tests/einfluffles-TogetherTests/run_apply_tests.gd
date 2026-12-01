@@ -226,7 +226,7 @@ func _test_fallbacks() -> void:
 				RunData.current_wave += 1
 				data = _serialized()
 			"whole":
-				RunData.add_gold(5, 0)
+				RunData.players_data[0].weapons[0].dmg_dealt_last_wave += 1
 				data = _serialized()
 				link.sender.forget(PEER)
 			"foreign":
@@ -246,6 +246,15 @@ func _test_fallbacks() -> void:
 		elif not RunOracle.mismatch(link.data, state).empty():
 			wrong.append("%s: not exact" % name)
 	t._check(wrong.empty(), "partial apply: what it does not follow falls back, exact %s" % [wrong])
+	var whole := Link.new()
+	whole.step(_serialized())
+	RunData.add_gold(5, 0)
+	whole.sender.forget(PEER)
+	var player_whole := whole.step(_serialized())
+	t._check(
+		whole.store.partial == 1 and RunOracle.mismatch(whole.data, player_whole).empty(),
+		"partial apply: a player part that came whole is deserialized, the rest kept, exact"
+	)
 	var forged := Link.new()
 	forged.store.oracle = Forged.new()
 	forged.step(_serialized())

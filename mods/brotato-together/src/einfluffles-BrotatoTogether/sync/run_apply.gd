@@ -125,9 +125,9 @@ static func _no(made: Dictionary, why: String) -> Dictionary:
 
 
 # What to do with player p: {mode ("keep", "warm": set fields on the kept player, "deserialize"),
-# rest, gear (its parts as split made them), slots (per item of its new list the kept object or
-# null), raws (the new items to deserialize, in order), effects (keys whose values moved), gear
-# (whether its g part moved), aligned, why}.
+# rest, gear_raw (its parts as split made them), slots (per item of its new list the kept object
+# or null), raws (the new items to deserialize, in order), effects (keys whose values moved),
+# fields (what its patches touched), gear (whether its g part moved), aligned, why}.
 static func _player_plan(
 	store, ids: Dictionary, old: Dictionary, p: int, hot: Array, hot_needed: Array
 ) -> Dictionary:
@@ -179,9 +179,9 @@ static func _player_plan(
 	plan.mode = "warm"
 	if not same_p:
 		var nodes = store.trail(p_key, old.get(p_key), ids.get(p_key))
-		if nodes == null:
-			return _no(plan, "part %s came whole" % p_key)
-		var fields = _fields(nodes, plan, hot, store._players[p].effects)
+		var fields = null  # whole: deserialized
+		if nodes != null:
+			fields = _fields(nodes, plan, hot, store._players[p].effects)
 		if fields == null or not (store.warm or _all_in(fields, hot)):
 			plan.mode = "deserialize"
 		else:
@@ -447,7 +447,8 @@ static func _player(store, plan: Dictionary, p: int):
 # one (reference/singletons/player_run_data.gd).
 static func _warm(store, player: Object, plan: Dictionary) -> void:
 	var data: Dictionary = plan.rest
-	store._set_hot(player, data)
+	if not _all_in(plan.fields, WARM):  # a HOT one (only items moved: none)
+		store._set_hot(player, data)
 	if "effects" in plan.fields:
 		for key in plan.effects:
 			var key_hash := int(key)
