@@ -2724,26 +2724,41 @@ shown until its scene goes.
   `battle_entered` a client adds `GearPrebuild` to the panels: one second into the wave it walks
   them once for the nodes that define `_input`, then builds each player's weapons and items rows
   from its run, 1.5 ms per frame (at least one element), as `set_elements` builds them, each
-  element added where the game's sort puts it (`UpgradesGear.sorted_order`). It stops when the
-  panels show; the state then builds the rest. A row that is not empty or holds a locked item is
-  left alone.
+  element added where the game's sort puts it (`UpgradesGear.sorted_order`). A row's start (its
+  entries and that sort, in GDScript) is one step that is not split and grows with the entries
+  (the slowest prebuild frame headless, 4.6 ms for 164 entries), so it gets a frame of its own
+  once the budget is spent. It stops when the panels show; the state then builds the rest. A row that is
+  not empty or holds a locked item is left alone. Done, it logs one line (elements, frames,
+  slowest frame). It calls `InventoryContainer.set_data` and `Inventory._spawn_element`
+  itself: a mod's extension of `PlayerGearContainer.set_items_data` / `set_weapons_data` does not
+  run for the first build of a wave on a client (it runs again on any later change of that gear).
   - **Fast path** (`UpgradesGear._in_place`). When a row shows the run's entries (same order of
-    addition, what each shows, name, count) in the order the sort leaves them,
-    `sync_inventory` only points each element at the new object and sets its marks. The order is
-    checked by running the row's sorter on the same order of the same items: by tier (the level-up
-    and shop rows), by name, or by time of addition. Any other sorter (one that reads kills or
-    other run data) or listener takes the full way, which sorts.
-  - **Log lines.** "Own level-up panel runs here" and InputSync's two lines about the local device
-    are written at the start of the next frame (`InputSync.info_later`): each Mod Loader line
-    opens the log file, 2 to 3 ms on Windows.
+    addition, what each shows field by field, name, count) in the order the sort leaves them,
+    `sync_inventory` only points each element at the new object and sets its marks (no co-op row
+    shows banned or mutation marks). The order is checked by running the row's sorter on the
+    same order of the same items: by tier (the level-up and shop rows), by name, or by time of
+    addition, reversed or not. Only the game's own `sort_inventory_button.gd` is followed (no
+    base script: an extension through the Mod Loader keeps the path). Any other sorter (one
+    that reads kills or other run data, a mod's) or listener takes the full way, which sorts.
+    The check takes a few ms for a long row (about 4 ms for 251 entries headless before the
+    fields were compared directly), mostly the sort.
+  - **Log lines.** At the own level-up panel's start, "Own level-up panel runs here" and
+    InputSync's two lines about the local device are written at the start of the next frame
+    (`InputSync.info_later`, `set_local_device(..., later)`): each Mod Loader line opens the log
+    file, 2 to 3 ms on Windows. Every other screen logs them at once, as before.
   - `gear_rebuild_tests.gd` (suite `battle_loopback`) checks, for both players' panels, that the
     first state after a prebuild shows what the same state shows on empty rows (each element's
     run object, what it shows, count, marks, position, neighbours, the rows' order of addition),
-    with the gear unchanged, changed after the prebuild, changed while it ran, and panels shown
-    before it was done; that unchanged rows take the fast path and keep every element; and that
-    the own panel's start turns on every `_input`. Measured headless with 246 elements: the
+    with the gear unchanged, changed after the prebuild, changed while it ran, panels shown
+    before it was done, a weapon of the next tier and a cursed copy of an item in the same place
+    (rows not in place), an element out of its sorted place, and under the by-name and reversed
+    tier sorts. Each player has 40 cursed copies of one item, which every sort finds equal: a
+    stable sort instead of the game's fails these checks. Also: unchanged rows take the fast
+    path and keep every element; every node that defines `_input` before the first state is
+    collected and on after the own panel's start. Measured headless with 246 elements: the
     first state's panels 12 to 18 ms instead of 65 to 108 ms, the input walk 6 to 15 ms against
-    0, the prebuild 31 to 53 frames of at most 2 to 3 ms.
+    0, the prebuild 31 to 53 frames of at most 2 to 3 ms (326 elements with the copies: 17 ms
+    instead of 87, 46 frames, at most 4.6 ms, a row's start).
 
 **Guard.** On every container the four decision signals lose `UpgradesUI`'s handlers
 (`choose_button_pressed`, `item_take / discard / ban_button_pressed`), the reroll button loses
