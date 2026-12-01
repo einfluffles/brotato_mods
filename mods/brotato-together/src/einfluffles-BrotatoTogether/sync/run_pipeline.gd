@@ -161,16 +161,16 @@ static func check_sum(value, part: Dictionary, sum) -> String:
 # encodes only what its patch touched. A leaf is the PoolByteArray of a value. A container is
 # {head (its type and size), kids}: a dictionary's kids {key: [key's bytes, value's tree]} in its
 # order, a list's [tree per element]. tree() splits value one level (each key's or element's value
-# a leaf); patched() splits a list in a dictionary part (a player's items) per element once a patch
-# touches inside it. Not a dictionary in one (a player's effects): fed as hundreds of small chunks
-# its MD5 costs more than encoding it.
+# a leaf); patched() splits a list or a dictionary in a dictionary part (a player's items, its
+# effects) once a patch touches inside it. A split dictionary is fed to MD5 as one chunk, joined
+# once ("joined"): hundreds of small chunks cost more than encoding it.
 static func tree(value):
 	match typeof(value):
 		TYPE_DICTIONARY:
 			var kids := {}
 			for key in value:
 				kids[key] = [var2bytes(key), var2bytes(value[key])]
-			return {"head": _head(TYPE_DICTIONARY, value.size()), "kids": kids}
+			return {"head": _head(TYPE_DICTIONARY, value.size()), "kids": kids, "flat": true}
 		TYPE_ARRAY:
 			var kids := []
 			for element in value:
@@ -180,24 +180,33 @@ static func tree(value):
 
 
 # The tree of value, patched by node from the value whose tree is base: what node leaves alone is
-# taken from base, the rest encoded. level 0: the part, 1: a list in it (a change deeper encodes
-# the element it is in). A shape it does not follow encodes that value afresh, which is always
-# exact. base null: the base has no tree yet; value's is made whole, the lists node touches split.
+# taken from base, the rest encoded. level 0: the part, 1: a list or dictionary in it (a change
+# deeper encodes the element it is in). A shape it does not follow encodes that value afresh, which
+# is always exact. base null: the base has no tree yet; value's is made whole, the containers node
+# touches split.
 static func patched(base, value, node, level := 0):
 	if typeof(node) != TYPE_ARRAY or node.size() < 2:
 		return tree(value)
-	if node[0] == RunDiff.DICT and typeof(value) == TYPE_DICTIONARY and level == 0:
+	if node[0] == RunDiff.DICT and typeof(value) == TYPE_DICTIONARY:
 		var changes = node[1]
 		if typeof(changes) != TYPE_DICTIONARY:
 			return tree(value)
 		var old_kids = base.kids if typeof(base) == TYPE_DICTIONARY else {}
 		if typeof(old_kids) != TYPE_DICTIONARY:
 			return tree(value)
+		if level > 0:
+			var flat = _values_patched(old_kids, value, node)
+			if flat == null:
+				return tree(value)
+			return {"head": _head(TYPE_DICTIONARY, value.size()), "kids": flat, "flat": true}
 		var kids := {}
 		for key in value:
 			var old = old_kids.get(key)
+			var kind := typeof(value[key])
 			var split: bool = (
-				changes.has(key) and _inside(changes[key]) and typeof(value[key]) == TYPE_ARRAY
+				changes.has(key)
+				and _inside(changes[key])
+				and (kind == TYPE_ARRAY or kind == TYPE_DICTIONARY)
 			)
 			if old != null and not changes.has(key):
 				kids[key] = old
@@ -223,6 +232,21 @@ static func patched(base, value, node, level := 0):
 	if kids == null:
 		return tree(value)
 	return {"head": _head(TYPE_ARRAY, value.size()), "kids": kids}
+
+
+# The kids of a split dictionary (old_kids: their leaves) patched by node, a dictionary patch that
+# changes values only; null when it adds or removes keys (value is split again).
+static func _values_patched(old_kids: Dictionary, value: Dictionary, node: Array):
+	if node.size() != 3 or typeof(node[2]) != TYPE_ARRAY or not node[2].empty():
+		return null
+	if old_kids.size() != value.size():
+		return null
+	var kids := old_kids.duplicate()
+	for key in node[1]:
+		if not kids.has(key) or not value.has(key):
+			return null
+		kids[key] = [kids[key][0], var2bytes(value[key])]
+	return kids
 
 
 # Whether node patches inside its value (not a value replaced whole).
@@ -291,6 +315,13 @@ static func _feed(context: HashingContext, tree) -> int:
 	context.update(tree.head)
 	var size: int = tree.head.size()
 	var dictionary: bool = typeof(tree.kids) == TYPE_DICTIONARY
+	if dictionary and tree.get("flat", false) and not tree.kids.empty():
+		if not tree.has("joined"):
+			tree["joined"] = _joined(tree.kids)
+		if typeof(tree.joined) != TYPE_RAW_ARRAY:
+			return -1
+		context.update(tree.joined)
+		return size + tree.joined.size()
 	for kid in tree.kids.values() if dictionary else tree.kids:
 		if dictionary:
 			if typeof(kid[0]) != TYPE_RAW_ARRAY:
@@ -303,6 +334,17 @@ static func _feed(context: HashingContext, tree) -> int:
 			return -1
 		size += fed
 	return size
+
+
+# A flat dictionary node's kids' bytes in one array (null when one did not encode).
+static func _joined(kids: Dictionary):
+	var bytes := PoolByteArray()
+	for kid in kids.values():
+		if typeof(kid[0]) != TYPE_RAW_ARRAY or typeof(kid[1]) != TYPE_RAW_ARRAY:
+			return null
+		bytes.append_array(kid[0])
+		bytes.append_array(kid[1])
+	return bytes
 
 
 # The tree's bytes in one array (tests).

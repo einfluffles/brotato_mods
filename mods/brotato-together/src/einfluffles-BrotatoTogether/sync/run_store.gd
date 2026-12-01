@@ -83,6 +83,7 @@ var hot_set := 0  # players whose hot values were set without a deserialize
 var partial := 0  # run states built by RunApply
 var fallbacks := 0  # run states RunApply could not build (the full deserialize instead)
 var mismatches := 0  # RunApply's states that verify found different from a whole deserialize
+var last_fallback := ""  # why RunApply last could not build a state
 var warm := true  # RunApply sets WARM fields too (false: HOT only, as the plan's R6 brief)
 var verify := OS.is_debug_build()
 var oracle: Object = null  # compare(partial, whole) -> differing paths; null: RunApply.mismatch
@@ -97,6 +98,7 @@ var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
 var _kept := {}  # RunApply.kept_of the last state_for's run state
 var _aligned := {}  # player -> its items line up with its g part's, one for one
+var _lookups := {}  # RunApply's indices of ItemService's lists
 var _fallback_reasons := {}  # why -> count since the last log line
 var _fallback_logged := -FALLBACK_LOG_MSEC
 var _players := []  # its PlayerRunData objects
@@ -188,6 +190,7 @@ func clear() -> void:
 	_last_ids = {}
 	_kept = {}
 	_aligned = {}
+	_lookups = {}
 	_players = []
 	_changed = []
 	_gear = {}
@@ -306,7 +309,7 @@ func state_for(ids) -> Dictionary:
 		if made.why == "" and verify:
 			made = _verified(ids, made)
 		if made.why == "":
-			partial += 1
+			partial += 0 if made.get("whole", false) else 1
 			hot_set += made.hot
 			_commit(ids, made)
 			return made.state
@@ -424,6 +427,7 @@ func _verified(ids: Dictionary, made: Dictionary) -> Dictionary:
 	var whole := RunApply.whole_state(raws(ids))
 	if whole.empty() or typeof(whole.get("players_data")) != TYPE_ARRAY:
 		made.why = "the whole run state does not deserialize"
+		made.dirty = true  # build changed kept objects
 		return made
 	var paths: Array = (
 		oracle.compare(made.state, whole) if oracle != null
@@ -442,7 +446,7 @@ func _verified(ids: Dictionary, made: Dictionary) -> Dictionary:
 		gear[p] = true
 	return {
 		"state": whole, "players": whole.players_data, "changed": all, "gear": gear,
-		"aligned": _aligned_of(ids, whole.players_data, all), "hot": 0, "why": "",
+		"aligned": _aligned_of(ids, whole.players_data, all), "hot": 0, "why": "", "whole": true,
 	}
 
 
@@ -462,6 +466,7 @@ func _aligned_of(ids: Dictionary, players: Array, rebuilt: Array) -> Dictionary:
 
 func _fell_back(why: String) -> void:
 	fallbacks += 1
+	last_fallback = why
 	if _fallback_reasons.has(why) or _fallback_reasons.size() < 16:
 		_fallback_reasons[why] = _fallback_reasons.get(why, 0) + 1
 	var now := OS.get_ticks_msec()
@@ -705,6 +710,12 @@ func _waiting(run) -> bool:
 			return false
 		waiting = true
 	return waiting
+
+
+# The part of key and id as it came (entries by id not expanded; null when missing or unreadable).
+func decoded(key, id):
+	var found := _find(key, id)
+	return null if found.empty() else _read(key, found)
 
 
 # The part of key and id as split() made it: decoded, then its entries expanded (null when missing

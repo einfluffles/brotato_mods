@@ -167,15 +167,15 @@ static func _player_plan(
 				return _no(plan, "part %s: %s" % [g_key, step.why])
 			slots = step.slots
 			weapons = weapons or step.weapons
-	if slots.size() != items.size():
-		return _no(plan, "player %d's items do not line up with its part" % p)
-	for i in slots.size():
-		if slots[i] == null:
-			if typeof(items[i]) != TYPE_DICTIONARY:
-				return _no(plan, "player %d has an item that is not one" % p)
-			plan.raws.append(items[i])
-	plan.slots = slots
-	plan.aligned = true
+		if slots.size() != items.size():
+			return _no(plan, "player %d's items do not line up with its part" % p)
+		for i in slots.size():
+			if slots[i] == null:
+				if typeof(items[i]) != TYPE_DICTIONARY:
+					return _no(plan, "player %d has an item that is not one" % p)
+				plan.raws.append(items[i])
+		plan.aligned = true
+	plan.slots = slots  # g unchanged: the kept items as they are (also one the game left out)
 	plan.mode = "warm"
 	if not same_p:
 		var nodes = store.trail(p_key, old.get(p_key), ids.get(p_key))
@@ -322,16 +322,18 @@ static func _changed(slots: Array, pairs):
 
 
 # The shop's own fields of the new state: {fields: field -> value, why}. A player's offered or
-# locked items are deserialized again only when that list moved; the others keep their objects.
+# locked items are deserialized again only when that list moved (compared as they came, by id);
+# the others keep their objects.
 static func _shop(store, ids: Dictionary, old: Dictionary, last: Dictionary) -> Dictionary:
 	var shop := {"fields": {}, "why": ""}
 	var raw = store._raw("s", ids.get("s"))
-	if typeof(raw) != TYPE_DICTIONARY:
+	var sent = store.decoded("s", ids.get("s"))
+	if typeof(raw) != TYPE_DICTIONARY or typeof(sent) != TYPE_DICTIONARY:
 		return _no(shop, "part s is not readable")
 	var moved := not RunParts.same_id(ids.get("s"), old.get("s"))
 	if moved and not _plain(LOADER):
 		return _no(shop, "a mod extends the run state's deserializer")
-	var before = store._raw("s", old.get("s")) if moved else raw
+	var before = store.decoded("s", old.get("s")) if moved else sent
 	if typeof(before) != TYPE_DICTIONARY:
 		before = {}
 	var made := []
@@ -346,19 +348,14 @@ static func _shop(store, ids: Dictionary, old: Dictionary, last: Dictionary) -> 
 		if typeof(kept) != TYPE_ARRAY or kept.size() != SHOP_PLAYERS:
 			return _no(shop, "the last state has no %s" % field)
 		var result := [[], [], [], []]
+		var new_lists = sent.get(field)
 		var old_lists = before.get(field)
 		for p in lists.size():
 			if typeof(lists[p]) != TYPE_ARRAY:
 				return _no(shop, "part s has a malformed %s" % field)
-			var same: bool = (
-				not moved
-				or (
-					typeof(old_lists) == TYPE_ARRAY
-					and p < old_lists.size()
-					and var2bytes(old_lists[p]) == var2bytes(lists[p])
-				)
-			)
-			for entry in kept[p] if same else _shop_items(lists[p], field == "shop_items"):
+			var same: bool = not moved or _same_at(old_lists, new_lists, p)
+			var entries: Array = kept[p] if same else _shop_items(store, lists[p], field)
+			for entry in entries:
 				if entry == null:
 					return _no(shop, "an offered item is malformed")
 				result[p].append([entry[0], entry[1]])
@@ -369,26 +366,53 @@ static func _shop(store, ids: Dictionary, old: Dictionary, last: Dictionary) -> 
 	return shop
 
 
+# Whether two lists hold the same value at p (by their bytes).
+static func _same_at(a, b, p: int) -> bool:
+	return (
+		typeof(a) == TYPE_ARRAY
+		and typeof(b) == TYPE_ARRAY
+		and p < a.size()
+		and p < b.size()
+		and var2bytes(a[p]) == var2bytes(b[p])
+	)
+
+
 # A player's offered (or locked) items as deserialize_run_state makes them ([item, wave value]);
 # null in place of an entry it would stop at.
-static func _shop_items(list: Array, offered: bool) -> Array:
+static func _shop_items(store, list: Array, field: String) -> Array:
 	var made := []
 	for entry in list:
 		if typeof(entry) != TYPE_ARRAY or entry.size() < 2:
 			return [null]
-		if offered and entry[0] is String:
+		if field == "shop_items" and entry[0] is String:
 			continue
-		if typeof(entry[0]) != TYPE_DICTIONARY:
+		if typeof(entry[0]) != TYPE_DICTIONARY or typeof(entry[0].get("my_id")) != TYPE_STRING:
 			return [null]
-		var my_id = entry[0].get("my_id")
-		var item_data = ItemService.get_element_safe(ItemService.items, my_id)
-		var weapon_data = ItemService.get_element_safe(ItemService.weapons, my_id)
-		for data in [item_data, weapon_data]:
+		var my_id: String = entry[0].my_id
+		for data in [_resource(store, "items", my_id), _resource(store, "weapons", my_id)]:
 			if data != null:
 				data = data.duplicate()
 				data.deserialize_and_merge(entry[0].duplicate(true))
 				made.append([data, _copy(entry[1])])
 	return made
+
+
+# ItemService.get_element_safe(ItemService.<list>, my_id) through an index of that list (its first
+# element of each id), made again when the list is another one (its size or hash moved).
+static func _resource(store, list: String, my_id: String):
+	if my_id == "":
+		return ItemService.get_element_safe(ItemService.get(list), my_id)
+	var elements: Array = ItemService.get(list)
+	var check := [elements.size(), hash(elements)]
+	var cached = store._lookups.get(list)
+	if cached == null or cached[0] != check:
+		var index := {}
+		for element in elements:
+			if element != null and not index.has(element.my_id):
+				index[element.my_id] = element
+		cached = [check, index]
+		store._lookups[list] = cached
+	return cached[1].get(my_id)
 
 
 # Player p of the new state per its plan, or null when an item did not deserialize (nothing
@@ -401,7 +425,7 @@ static func _player(store, plan: Dictionary, p: int):
 		return _deserialized(plan)
 	var made := []
 	for raw in plan.raws:
-		var item = _item(raw)
+		var item = _item(store, raw)
 		if item == null:
 			return null
 		made.append(item)
@@ -467,11 +491,13 @@ static func _deserialized(plan: Dictionary):
 
 
 # An item of a player's list as PlayerRunData.deserialize makes it, or null when it would skip it.
-static func _item(raw: Dictionary):
+static func _item(store, raw: Dictionary):
 	var my_id = raw.get("my_id")
-	var data = ItemService.get_element_safe(ItemService.items, my_id)
+	if typeof(my_id) != TYPE_STRING:
+		return null
+	var data = _resource(store, "items", my_id)
 	if data == null:
-		data = ItemService.get_element_safe(ItemService.characters, my_id)
+		data = _resource(store, "characters", my_id)
 	if data == null:
 		return null
 	data = data.duplicate()

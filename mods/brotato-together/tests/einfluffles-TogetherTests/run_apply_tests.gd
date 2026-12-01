@@ -12,14 +12,51 @@ const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
-const EffectArgs := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd")
+const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
+const RunSender := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_sender.gd")
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
+const RunApply := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_apply.gd")
+const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_oracle.gd")
+const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const FUZZ_ROUNDS := 300
 const FUZZ_STEPS := 6
 const LATE_ITEMS := 240  # per player, as run_delta_late.gd
 const TIMED := 7
+const PEER := 4646
+const OFFERS := 4  # offered items per player
+const WAVE_VALUE := 3
 
 var t: Node
 var _fixture = RunFixture.new()
+var _offers := []  # per player [[item, wave value], ...]: the shop's arguments
+var _rolls := 0
+
+
+# A host (RunCache, RunSender) and one client's RunStore, compared with a whole deserialize after
+# every partial state under RunOracle (Replay.Compare).
+class Link:
+	extends Reference
+	var cache = RunCache.new("apply")
+	var sender = RunSender.new()
+	var store = RunStore.new()
+	var data := {}
+
+	func _init() -> void:
+		RunPipeline.host_gear_ids().clear()
+		sender.reset()
+		store.verify = true
+		store.oracle = Replay.Compare.new()
+
+	# The client's run state after the host serialized data and sent it.
+	func step(serialized: Dictionary) -> Dictionary:
+		data = serialized
+		cache.update(data)
+		sender.offer(cache)
+		var run = bytes2var(var2bytes(sender.run_for(PEER)), false)
+		sender.commit(PEER)
+		if not store.ingest(run):
+			return {}
+		return store.state_for(run.ids)
 
 
 func _init(test_mod: Node) -> void:
@@ -29,12 +66,226 @@ func _init(test_mod: Node) -> void:
 func run(_together: Node):
 	_test_tree_fuzz()
 	_test_tree_shapes()
+	_test_paths("base game")
 	_fixture.setup(t)
+	_test_paths("both DLCs")
+	_test_fallbacks()
 	_late_gear()
 	_tree_numbers()
-	_pieces()
 	_fixture.teardown()
 	yield(t.get_tree(), "idle_frame")
+
+
+# Every path kind RunApply follows, one step each, against the whole deserialize (the store's
+# oracle) and the host's run state (RunOracle): which objects it keeps and which it makes anew.
+func _test_paths(label: String) -> void:
+	_rolls = 0
+	_offers = [_roll(0), _roll(1)]
+	for p in 2:
+		for item in RunData.players_data[p].items.duplicate():
+			if _lost(item.my_id):  # the test mod's run has a DLC item without the DLC
+				RunData.remove_item(item, p)
+		for i in 12:  # patches under half of the part
+			RunData.add_item(ItemService.items[(11 + i * 5 + p) % ItemService.items.size()], p)
+	var link := Link.new()
+	var state := link.step(_serialized())
+	var wrong := []
+	if state.empty():
+		t._check(false, "partial apply, %s: a first run state" % label)
+		return
+	var steps := [
+		"s: reroll p0",
+		"s: lock p1",
+		"t: a tracked value",
+		"p hot: gold",
+		"p warm: an effect, upgrades, bans",
+		"g splice: an item bought",
+		"g splice: an item removed from the middle",
+		"g weapons: a weapon added",
+		"p other: active sets",
+	]
+	for name in steps:
+		var before := state
+		var counts := [link.store.partial, link.store.fallbacks, link.store.mismatches]
+		var why := _change(name)
+		state = link.step(_serialized())
+		var problem := _kept(name, before, state)
+		if state.empty():
+			problem = "no run state"
+		elif link.store.partial != counts[0] + 1 or link.store.fallbacks != counts[1]:
+			problem = "not partial (%s)" % link.store.last_fallback
+		elif link.store.mismatches != counts[2]:
+			problem = "differs from the whole deserialize"
+		elif not RunOracle.mismatch(link.data, state).empty():
+			problem = "not exact: %s" % [RunOracle.mismatch(link.data, state)]
+		if why != "" or problem != "":
+			wrong.append("%s: %s%s" % [name, why, problem])
+	t._check(
+		wrong.empty(),
+		"partial apply, %s: %d path kinds exact, objects kept where they did not move %s"
+		% [label, steps.size(), wrong]
+	)
+
+
+# A run change of one path kind on the host's RunData; "" or why it could not be made.
+func _change(name: String) -> String:
+	var players: Array = RunData.players_data
+	match name:
+		"s: reroll p0":
+			_offers[0] = _roll(0)
+		"s: lock p1":
+			RunData.lock_player_shop_item(_offers[1][0][0], WAVE_VALUE, 1)
+		"t: a tracked value":
+			var key = RunData.tracked_item_effects[0].keys()[0]
+			RunData.add_tracked_value(0, key, 3)
+		"p hot: gold":
+			RunData.add_gold(13, 1)
+		"p warm: an effect, upgrades, bans":
+			players[0].effects[Keys.stat_luck_hash] += 3
+			players[0].upgrades_taken.append(Keys.generate_hash("upgrade_bt_test"))
+			players[0].banned_items.append(_offers[0][1][0].my_id)
+		"g splice: an item bought":
+			RunData.add_item(_offers[0][0][0], 0)
+		"g splice: an item removed from the middle":
+			var items: Array = players[1].items
+			if items.size() < 3:
+				return "too few items"
+			RunData.remove_item(items[items.size() / 2], 1)
+		"g weapons: a weapon added":
+			RunData.add_weapon(_find(ItemService.weapons, "weapon_knife_1"), 1)
+		"p other: active sets":
+			players[0].active_sets[Keys.generate_hash("set_bt_test")] = 1
+	return ""
+
+
+# "" or which object a step should have kept (or made anew) and did not.
+static func _kept(name: String, before: Dictionary, after: Dictionary) -> String:
+	if before.empty() or after.empty():
+		return ""
+	var old: Array = before.players_data
+	var new: Array = after.players_data
+	match name:
+		"s: reroll p0":
+			if after.shop_items[1][0][0] != before.shop_items[1][0][0]:
+				return "p1's offered items made again"
+			if after.shop_items[0][0][0] == before.shop_items[0][0][0]:
+				return "p0's offered items kept"
+		"p hot: gold", "p warm: an effect, upgrades, bans":
+			if new[0] != old[0] or new[1] != old[1]:
+				return "a player made again"
+		"g splice: an item bought", "g splice: an item removed from the middle":
+			var p := 0 if name.ends_with("bought") else 1
+			if new[p] != old[p]:
+				return "the player made again"
+			var shared := 0
+			for item in new[p].items:
+				shared += 1 if item in old[p].items else 0
+			if shared != int(min(old[p].items.size(), new[p].items.size())):
+				return "items made again (%d kept)" % shared
+		"g weapons: a weapon added", "p other: active sets":
+			var p := 1 if name.begins_with("g") else 0
+			if new[p] == old[p]:
+				return "the player not deserialized"
+			for item in new[p].items:
+				if not item in old[p].items:
+					return "items made again"
+	return ""
+
+
+# What does not follow: part c moved, a part that came whole, another mod's field in a player, a
+# player whose items no longer line up with its part (one this game leaves out), and with verify,
+# a partial state that differs (forged) gives the whole deserialize. Each exact.
+func _test_fallbacks() -> void:
+	_offers = [_roll(0), _roll(1)]
+	var link := Link.new()
+	link.step(_serialized())
+	var cases := {
+		"c": "part c moved",
+		"whole": "came whole",
+		"foreign": "a mod's",
+		"lost": "do not line up",
+	}
+	var wrong := []
+	for name in cases:
+		var fallbacks: int = link.store.fallbacks
+		var data := _serialized()
+		match name:
+			"c":
+				RunData.current_wave += 1
+				data = _serialized()
+			"whole":
+				RunData.add_gold(5, 0)
+				data = _serialized()
+				link.sender.forget(PEER)
+			"foreign":
+				data.players_data[1]["bt_foreign"] = 7
+			"lost":
+				# An item this game does not have (deserialize leaves it out), then one bought.
+				var unknown = ItemService.items[3].duplicate()
+				unknown.my_id = "item_bt_unknown"
+				RunData.add_item(unknown, 0)
+				link.step(_serialized())
+				fallbacks = link.store.fallbacks
+				RunData.add_item(ItemService.items[4], 0)
+				data = _serialized()
+		var state := link.step(data)
+		if link.store.fallbacks != fallbacks + 1 or not cases[name] in link.store.last_fallback:
+			wrong.append("%s: %s" % [name, link.store.last_fallback])
+		elif not RunOracle.mismatch(link.data, state).empty():
+			wrong.append("%s: not exact" % name)
+	t._check(wrong.empty(), "partial apply: what it does not follow falls back, exact %s" % [wrong])
+	var forged := Link.new()
+	forged.store.oracle = Forged.new()
+	forged.step(_serialized())
+	RunData.add_gold(3, 1)
+	var state := forged.step(_serialized())
+	t._check(
+		(
+			forged.store.mismatches == 1
+			and forged.store.partial == 0
+			and RunOracle.mismatch(forged.data, state).empty()
+		),
+		"partial apply: a state the oracle finds different is replaced by the whole deserialize"
+	)
+
+
+# An oracle that finds every partial state different.
+class Forged:
+	extends Reference
+
+	func compare(_partial: Dictionary, _whole: Dictionary) -> Array:
+		return ["(forged)"]
+
+
+# The shop's arguments with the current offers.
+func _serialized() -> Dictionary:
+	return RunStateCodec.serialize([_offers, [1, 2], [0, 1], [1, 1], [0, 0], [0, 1]])
+
+
+# OFFERS items for player p, other ones on every call, and a weapon.
+func _roll(p: int) -> Array:
+	_rolls += 1
+	var offers := []
+	for i in OFFERS - 1:
+		var item = ItemService.items[(_rolls * 7 + i * 3 + p) % ItemService.items.size()]
+		offers.append([item, WAVE_VALUE])
+	offers.append([ItemService.weapons[(_rolls * 5 + p) % ItemService.weapons.size()], WAVE_VALUE])
+	return offers
+
+
+static func _lost(my_id: String) -> bool:
+	for list in [ItemService.items, ItemService.characters]:
+		for element in list:
+			if element.my_id == my_id:
+				return false
+	return true
+
+
+static func _find(list: Array, my_id: String):
+	for element in list:
+		if element.my_id == my_id:
+			return element
+	return list[0]
 
 
 # A patched part's bytes from its base's chunks are var2bytes' bytes, their MD5 and size too, over
@@ -262,65 +513,6 @@ func _tree_numbers() -> void:
 	t._check(same, "check chunks: a late gear and player part's MD5 from chunks is var2bytes'")
 	for line in lines:
 		print("  info: check of a patched part: " + line)
-
-
-func _pieces() -> void:
-	var data := RunStateCodec.serialize()
-	var parts := RunPipeline.split(data)
-	var raw = JSON.parse(JSON.print(data)).result
-	var times := {}
-	var started := OS.get_ticks_usec()
-	var items: Array = raw.players_data[0].items
-	for i in 20:
-		var item = items[i * 3]
-		var base = ItemService.get_element_safe(ItemService.items, item.my_id)
-		if base == null:
-			continue
-		var made = base.duplicate()
-		made.deserialize_and_merge(item)
-	times["item x20"] = OS.get_ticks_usec() - started
-	var player: Dictionary = raw.players_data[0].duplicate()
-	player["items"] = []
-	for step in ["copy", "deser", "settle"]:
-		pass
-	started = OS.get_ticks_usec()
-	var copy: Dictionary = player.duplicate(true)
-	times["player copy"] = OS.get_ticks_usec() - started
-	started = OS.get_ticks_usec()
-	var made = PlayerRunData.new().deserialize(copy)
-	times["player deser"] = OS.get_ticks_usec() - started
-	started = OS.get_ticks_usec()
-	EffectArgs.settle({"players_data": [made]}, false)
-	times["player settle"] = OS.get_ticks_usec() - started
-	var no_app: Dictionary = player.duplicate(true)
-	no_app["appearances"] = []
-	started = OS.get_ticks_usec()
-	PlayerRunData.new().deserialize(no_app)
-	times["player deser no appearances %d" % player.appearances.size()] = OS.get_ticks_usec() - started
-	var no_eff: Dictionary = player.duplicate(true)
-	no_eff["effects"] = {}
-	started = OS.get_ticks_usec()
-	PlayerRunData.new().deserialize(no_eff)
-	times["player deser no effects %d" % player.effects.size()] = OS.get_ticks_usec() - started
-	var no_w: Dictionary = player.duplicate(true)
-	no_w["weapons"] = []
-	started = OS.get_ticks_usec()
-	PlayerRunData.new().deserialize(no_w)
-	times["player deser no weapons %d" % player.weapons.size()] = OS.get_ticks_usec() - started
-	started = OS.get_ticks_usec()
-	PlayerRunData.new()
-	times["player new"] = OS.get_ticks_usec() - started
-	var common: Dictionary = raw.duplicate(true)
-	common["players_data"] = []
-	common["shop_items"] = []
-	common["locked_shop_items"] = []
-	started = OS.get_ticks_usec()
-	ProgressDataLoaderV3.new().deserialize_run_state(common)
-	times["common deser %d chal" % raw.challenges_completed_this_run.size()] = OS.get_ticks_usec() - started
-	started = OS.get_ticks_usec()
-	ProgressDataLoaderV3.new()
-	times["loader new"] = OS.get_ticks_usec() - started
-	print("  info: pieces %s" % [times])
 
 
 # A copy of part with field changed as a step of a shop or a level-up changes it: an item consumed
