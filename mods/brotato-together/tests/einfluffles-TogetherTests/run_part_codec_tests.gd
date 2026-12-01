@@ -132,11 +132,13 @@ func _test_bytes(data: Dictionary) -> void:
 
 # hash() of a part as the host encodes it equals hash() of the copy a client decodes, for every
 # part of the fixture, whole and compact (by id): the host's patch check (hash of its decoded copy)
-# is the hash of what it encoded.
+# is the hash of what it encoded. A part's bytes made from its entries' bytes (the client's check
+# of a dictionary patch) are var2bytes' bytes.
 func _test_hash_copy(data: Dictionary) -> void:
 	var parts := RunPipeline.split(data)
 	var gear_ids = RunPipeline.host_gear_ids()
 	var differ := []
+	var assembled := []
 	var checked := 0
 	for key in parts:
 		for part in [parts[key], RunPipeline.compact(key, parts[key], gear_ids)]:
@@ -146,10 +148,19 @@ func _test_hash_copy(data: Dictionary) -> void:
 			checked += 1
 			if hash(copy) != hash(shaped) or var2bytes(copy) != bytes:
 				differ.append(key)
+			var changed: Dictionary = copy.duplicate()
+			changed["bt_added"] = [1, 2.5]
+			var entries = RunPipeline.entries_of(copy)
+			var again = RunPipeline.entries_of(changed, entries, ["bt_added"])
+			if RunPipeline.dict_bytes(copy, entries) != bytes:
+				assembled.append(key)
+			elif RunPipeline.dict_bytes(changed, again) != var2bytes(changed):
+				assembled.append(key + " changed")
 	_t._check(
 		differ.empty(),
 		"hash(x) == hash(bytes2var(var2bytes(x))) and the same bytes, %d parts %s" % [checked, differ]
 	)
+	_t._check(assembled.empty(), "a part's bytes from its entries' bytes: var2bytes' %s" % [assembled])
 
 
 # By-id entries expand to their base, which is JSON-typed (floats where the resource has ints),

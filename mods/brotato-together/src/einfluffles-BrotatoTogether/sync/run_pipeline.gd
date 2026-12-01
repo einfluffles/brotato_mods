@@ -117,14 +117,16 @@ static func patch(old: Dictionary, new: Dictionary):
 # "" when value (a part patched on a client) is what the host encoded: the same bytes ([hash,
 # size], the patch's bytes), the same hash() of the value (its check) and the same MD5 of the
 # bytes; else why not. hash() of bytes is linear and of a value blind to some changes (null and
-# false, docs/implementation.md, "Patches"); MD5 is not.
-static func check(value, part: Dictionary) -> String:
+# false, docs/implementation.md, "Patches"); MD5 is not. bytes: var2bytes(value) when known
+# (dict_bytes), else it is encoded here.
+static func check(value, part: Dictionary, bytes = null) -> String:
 	if typeof(part.get("check")) != TYPE_INT or typeof(part.get("md5")) != TYPE_RAW_ARRAY:
 		return "the patch has no check"
 	var sum = part.get("bytes")
 	if typeof(sum) != TYPE_ARRAY or sum.size() != 2:
 		return "the patch has no check"
-	var bytes = var2bytes(value)
+	if bytes == null:
+		bytes = var2bytes(value)
 	if typeof(bytes) != TYPE_RAW_ARRAY:
 		return "the patched part does not encode"
 	if not RunParts.same_id(id(bytes), sum):
@@ -134,6 +136,36 @@ static func check(value, part: Dictionary) -> String:
 	if md5(bytes) != part.md5:
 		return "the patched part's MD5 is not the host's"
 	return ""
+
+
+# A dictionary's entries as var2bytes writes them inside it: {key: var2bytes(key) +
+# var2bytes(value)}. Those of base_entries (the entries of the dictionary value was patched from)
+# are taken for every key but changed (the patch's top-level keys), so that a patch of a few
+# values encodes only those. null when an entry does not encode.
+static func entries_of(value: Dictionary, base_entries = null, changed := []):
+	var entries := {}
+	for key in value:
+		if base_entries != null and base_entries.has(key) and not key in changed:
+			entries[key] = base_entries[key]
+			continue
+		var entry = var2bytes(key)
+		var encoded = var2bytes(value[key])
+		if typeof(entry) != TYPE_RAW_ARRAY or typeof(encoded) != TYPE_RAW_ARRAY:
+			return null
+		entry.append_array(encoded)
+		entries[key] = entry
+	return entries
+
+
+# var2bytes(value) from its entries (entries_of): the type, the count, then each key and value.
+static func dict_bytes(value: Dictionary, entries: Dictionary) -> PoolByteArray:
+	var buffer := StreamPeerBuffer.new()
+	buffer.put_32(TYPE_DICTIONARY)
+	buffer.put_32(value.size())
+	var bytes := buffer.data_array
+	for key in value:
+		bytes.append_array(entries[key])
+	return bytes
 
 
 static func md5(bytes: PoolByteArray) -> PoolByteArray:
