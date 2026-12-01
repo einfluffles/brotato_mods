@@ -33,7 +33,7 @@ var serialized := 0
 var packs := 0  # parts compressed
 var missed := 0  # changes only a forced check or the safety net found
 var last_miss := ""  # the warning of the last miss
-var too_big := false  # a part over RunPartCodec.MAX_SIZE was logged (once per cache)
+var too_big := false  # a part or a run a client refuses was logged (once per cache)
 
 var _screen_id := 0  # instance id of the screen parts belong to (0: none)
 var _fingerprint := []
@@ -93,6 +93,7 @@ func update(data: Dictionary, unchanged := false) -> bool:
 	var fresh := {}
 	var changed := false
 	var split := RunPipeline.split(data)
+	_check_keys(split.size())
 	for key in split:
 		var part_hash := hash(split[key])
 		var old = parts.get(key)
@@ -151,6 +152,21 @@ func _check_size(key: String, size: int, entries: int) -> void:
 		(
 			"Run part %s is %d bytes with %d entries, more than a client reads (%d, %d);"
 			% [key, size, entries, RunPartCodec.MAX_SIZE, RunPipeline.MAX_ENTRIES]
+			+ " it cannot follow this run"
+		),
+		LOG_NAME
+	)
+
+
+# More parts than a client takes (more than RunPipeline.MAX_PLAYERS players): logged once per cache.
+func _check_keys(count: int) -> void:
+	if too_big or count <= RunPipeline.MAX_KEYS:
+		return
+	too_big = true
+	ModLoaderLog.error(
+		(
+			"The run state has %d parts, more than a client reads (%d, %d players);"
+			% [count, RunPipeline.MAX_KEYS, RunPipeline.MAX_PLAYERS]
 			+ " it cannot follow this run"
 		),
 		LOG_NAME

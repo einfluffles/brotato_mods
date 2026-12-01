@@ -5,8 +5,8 @@ extends Reference
 #
 # A part comes whole ({size, data}) or as a patch against a version stored here ({size, data,
 # base, check, md5}, sync/run_sender.gd). A patch is applied as its body arrives (ingest), to the
-# decoded value of its base, and the result must encode to the bytes of the new part's id, hash as
-# the host's value and have its MD5 (RunPipeline.check). Every way it can fail (base not stored,
+# decoded value of its base, and the result's bytes must have the MD5 of the host's and the result
+# hash as the host's value (RunPipeline.check). Every way it can fail (base not stored,
 # patch unreadable or malformed, check failed), and a part whose entries cannot be expanded (an
 # item id this game has another base for), drops the part and asks the host for it again
 # (Msg.RUN_NEED), once until a whole part of that key arrives.
@@ -56,6 +56,10 @@ const HOT_CHAIN := 8  # older versions a hot version remembers
 # key): a part or a patched one past it is refused. Decoded values take up to about 7 times their
 # bytes (empty arrays).
 const MAX_HELD := 16 * 1024 * 1024
+# Entries by id expanded in all versions held (each a whole item; a patched version counts the
+# ones it shares with its base too): a part past it is not expanded. A late run has about 300 per
+# player in each of two versions.
+const MAX_EXPANDED := 8192
 const NEED_WAIT_MSEC := 3000  # a part asked for again and not here by then: a full resync
 
 var misses := 0  # bodies that named a part neither stored nor delivered
@@ -69,7 +73,7 @@ var session: Object = null  # ask_resync on a missing part, RUN_NEED (session/se
 var gear_ids = RunGearIds.new()  # this side's: expands the entries by id
 # key -> [{id, size, data, raw (decoded, or null), value (expanded, or null), bad (unreadable),
 # hot (older ids it differs from in HOT values only), entries (RunPipeline.entries_of raw, once a
-# patch needed them)}], newest first
+# patch needed them), length, expanded (_version)}], newest first
 var _parts := {}
 var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
@@ -78,6 +82,8 @@ var _changed := []  # the players it rebuilt or set hot values on
 var _gear := {}  # player -> true when its g part changed (or it is new)
 var _needed := {}  # key -> msec it was asked for again (until a whole part of it comes)
 var _resync_run := ""  # var2str of the ids ask_resync_once asked a resync for last
+var _too_big := {}  # key -> id of a part over RunPartCodec.MAX_SIZE a run delivered
+var _too_big_asked := {}  # key -> id of such a part a resync was asked for
 
 
 func setup(netplay_session: Node) -> void:
@@ -94,6 +100,16 @@ func take(run, what: String, wait := true) -> bool:
 	ClientReport.mark(ClientReport.Mark.PARSE, OS.get_ticks_usec() - started)
 	if complete or (wait and _waiting(run)):
 		return complete
+	if _too_big_again(run):
+		ModLoaderLog.warning(
+			(
+				"The %s state names a run part over %d bytes, more than this client reads;"
+				% [what, RunPartCodec.MAX_SIZE]
+				+ " a resync was asked for once, no further one"
+			),
+			LOG_NAME
+		)
+		return false
 	ModLoaderLog.warning(
 		"The %s state names a run part this client does not have; asking for a resync" % what,
 		LOG_NAME
@@ -115,7 +131,35 @@ func ask_resync_once(ids) -> void:
 		session.ask_resync()
 
 
+# Whether every part run names and this store lacks is one over RunPartCodec.MAX_SIZE (a resync
+# brings the same bytes again) that a resync was asked for already; marks the others as asked.
+func _too_big_again(run) -> bool:
+	if typeof(run) != TYPE_DICTIONARY or typeof(run.get("ids")) != TYPE_DICTIONARY:
+		return false
+	var missing := []
+	for key in run.ids:
+		if _find(key, run.ids[key]).empty():
+			if not RunParts.same_id(_too_big.get(key), run.ids[key]):
+				return false
+			missing.append(key)
+	var again := not missing.empty()
+	for key in missing:
+		if not RunParts.same_id(_too_big_asked.get(key), run.ids[key]):
+			again = false
+			_keep_id(_too_big_asked, key, run.ids[key])
+	return again
+
+
+# ids[key] = id, at most RunPipeline.MAX_KEYS keys (emptied first when full).
+static func _keep_id(ids: Dictionary, key, id) -> void:
+	if not ids.has(key) and ids.size() >= RunPipeline.MAX_KEYS:
+		ids.clear()
+	ids[key] = id.duplicate()
+
+
 func clear() -> void:
+	_too_big.clear()
+	_too_big_asked.clear()
 	_resync_run = ""
 	_parts.clear()
 	_ids = {}
@@ -157,6 +201,8 @@ func ingest(run, latest := true) -> bool:
 	var asked := []
 	for key in ids:
 		var part = parts.get(key)
+		if _over_size(part):
+			_keep_id(_too_big, key, ids[key])
 		if _is_part(part) and part.has("base"):
 			var known := _find(key, ids[key])
 			if not known.empty() and latest:
@@ -235,6 +281,8 @@ func state_for(ids) -> Dictionary:
 		return {}
 	var count = common.get("players_data")
 	if typeof(count) != TYPE_INT and typeof(count) != TYPE_REAL:
+		return {}
+	if not (count >= 0 and count <= RunPipeline.MAX_PLAYERS):
 		return {}
 	var changed := []
 	var gear := {}
@@ -457,9 +505,12 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 	version.length = bytes.size()
 	version.hot = hot
 	version.entries = entries
-	if base.value != null:  # else _raw expands it whole when it is read
+	var count := RunPipeline.entry_count(key, applied[0])
+	# Else _raw expands it whole when it is read (and says why not).
+	if base.value != null and _expanded_held() + count <= MAX_EXPANDED:
 		var made := RunPipeline.expand_patched(key, base.value, applied[0], patch[0], gear_ids)
 		version.value = made.value
+		version.expanded = count if made.value != null else 0
 	_store(key, version, latest)
 	patched += 1
 	return ""
@@ -517,7 +568,14 @@ func _raw(key, id):
 	var raw = _read(key, found)
 	if raw == null:
 		return null
-	var expanded := RunPipeline.expand(key, raw, gear_ids)
+	var count := RunPipeline.entry_count(key, raw)
+	var expanded := {
+		"value": null,
+		"need": [],
+		"error": "the run parts held here would pass %d entries by id" % MAX_EXPANDED,
+	}
+	if _expanded_held() + count <= MAX_EXPANDED:
+		expanded = RunPipeline.expand(key, raw, gear_ids)
 	if not expanded.need.empty():
 		_parts[key].erase(found)
 		_refuse(key, "%d item ids differ from this game's (%s)" % [expanded.need.size(), key])
@@ -535,6 +593,7 @@ func _raw(key, id):
 		)
 		return null
 	found.value = expanded.value
+	found.expanded = count
 	return found.value
 
 
@@ -570,6 +629,15 @@ func _held() -> int:
 	return held
 
 
+# Entries by id in the expansions of the versions held (MAX_EXPANDED).
+func _expanded_held() -> int:
+	var held := 0
+	for key in _parts:
+		for version in _parts[key]:
+			held += version.expanded
+	return held
+
+
 func _find(key, id) -> Dictionary:
 	if not _is_id(id):
 		return {}
@@ -590,6 +658,7 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 		"hot": [],
 		"entries": null,
 		"length": 0,  # bytes of raw, once decoded
+		"expanded": 0,  # entries by id in value, once expanded
 	}
 
 
@@ -623,6 +692,14 @@ static func _is_id(id) -> bool:
 		and id.size() == 2
 		and typeof(id[0]) == TYPE_INT
 		and typeof(id[1]) == TYPE_INT
+	)
+
+
+static func _over_size(part) -> bool:
+	return (
+		typeof(part) == TYPE_DICTIONARY
+		and typeof(part.get("size")) == TYPE_INT
+		and part.size > RunPartCodec.MAX_SIZE
 	)
 
 
