@@ -165,7 +165,10 @@ func run(together: Node):
 			]
 		)
 		_t._check(
-			result.first_seen > 0 and result.first_missed == 0 and result.shot_seen > 0,
+			(
+				result.first_seen > 0 and result.first_missed == 0 and result.shot_seen > 0
+				and result.shot_age <= SnapshotBudget.MAX_AGE
+			),
 			(
 				"%s: every enemy shot moving near a player (for %d snapshots) is in the snapshot"
 				+ " (%d seen, %d missed); the players' own shots near one are at most %d snapshots"
