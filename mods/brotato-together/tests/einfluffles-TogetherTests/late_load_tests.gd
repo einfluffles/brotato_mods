@@ -111,6 +111,11 @@ func run(together: Node):
 		every.name += " every position"
 		host.position_budget = 0
 		var before: Dictionary = yield(_record(host, every), "completed")
+		if spec.entities >= 800:  # the client's A/B where the budget engages
+			var client_before: Dictionary = yield(
+				_replay(together.battle_client, together.client_report, before), "completed"
+			)
+			before.result.merge(client_before)
 		plain.append(before.result)
 		host.position_budget = budget
 		var recording: Dictionary = yield(_record(host, spec), "completed")
@@ -590,15 +595,21 @@ func _print_budget(plain: Array, budgeted: Array) -> void:
 	print(
 		"  info: late load budget | case | host build mean / p95 ms every position | with budget"
 		+ " | ratio | bytes without events mean / max every position | with budget | oldest"
+		+ " | client mirror mean ms per frame every position | with budget"
 	)
 	for i in budgeted.size():
 		var a: Dictionary = plain[i]
 		var b: Dictionary = budgeted[i]
+		var ratio: float = b.build * 100.0 / max(0.001, a.build)
+		var mirror: String = "%.2f" % a.mirror if a.has("mirror") else "-"
 		print(
-			"  info: late load budget | %s | %.2f / %.2f | %.2f / %.2f | %.0f%% | %.0f / %d | %.0f / %d | %d"
+			(
+				"  info: late load budget | %s | %.2f / %.2f | %.2f / %.2f | %.0f%% | %.0f / %d"
+				+ " | %.0f / %d | %d | %s | %.2f"
+			)
 			% [
-				b.name, a.build, a.build_p95, b.build, b.build_p95, b.build * 100.0 / max(0.001, a.build),
-				a.without, a.without_max, b.without, b.without_max, b.oldest
+				b.name, a.build, a.build_p95, b.build, b.build_p95, ratio, a.without, a.without_max,
+				b.without, b.without_max, b.oldest, mirror, b.mirror
 			]
 		)
 

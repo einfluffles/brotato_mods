@@ -142,15 +142,24 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 		if node_flags & Snapshot.FLAG_REST or j >= 0 and _rests(from.flags, j):
 			# Not sent in one of the two snapshots: on from its positions sent (Snapshot.resolve).
 			var track = tracks.get(id)
-			var at = _moved_on(id, track, rt, horizon) if track != null else null
-			if at != null:
-				moved_on = true
-				if at.distance_to(_last_positions.get(id, at)) > TELEPORT_PX:
+			var motion = _motions.get(id)
+			var at = null
+			if (
+				track != null and motion != null and rt >= motion[2] and rt < motion[3]
+				and track[-2] == motion[5] and rt >= motion[7] + BLEND_MSEC
+			):  # the common case of _moved_on, without its calls
+				at = motion[0] + motion[1] * clamp(rt - motion[2], 0.0, motion[4])
+			elif track != null:
+				at = _moved_on(id, track, rt, horizon)
+				motion = _motions.get(id)
+				if at != null and at.distance_to(_last_positions.get(id, at)) > TELEPORT_PX:
 					_last_positions.erase(id)  # see the teleport below
 					placed = false
+			if at != null:
+				moved_on = true
 				position = at
-				var velocity: Vector2 = _motions[id][1]
 				if kind & KIND_PROJECTILE and facing == null and not kind & KIND_POSE:
+					var velocity: Vector2 = motion[1]
 					if velocity != Vector2.ZERO and node.rotation != velocity.angle():
 						node.rotation = velocity.angle()
 		if j >= 0 and not moved_on:
