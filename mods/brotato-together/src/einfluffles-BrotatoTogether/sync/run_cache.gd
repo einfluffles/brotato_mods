@@ -107,7 +107,7 @@ func update(data: Dictionary, unchanged := false) -> bool:
 			continue
 		fresh[key] = RunPipeline.entry(part, part_hash, bytes)
 		fresh[key]["ids"] = RunGearIds.ids_in(key, part)
-		_check_size(key, bytes.size())
+		_check_size(key, bytes.size(), RunPipeline.entry_count(key, part))
 		packs += 1
 		changed = changed or old == null or old.id != fresh[key].id
 	changed = changed or fresh.size() != parts.size()
@@ -141,15 +141,17 @@ static func same_values(a: Array, b: Array) -> bool:
 	return true
 
 
-# A part a client refuses (over RunPartCodec.MAX_SIZE): logged once per cache.
-func _check_size(key: String, size: int) -> void:
-	if size <= RunPartCodec.MAX_SIZE or too_big:
+# A part a client refuses (over RunPartCodec.MAX_SIZE or RunPipeline.MAX_ENTRIES): logged once
+# per cache.
+func _check_size(key: String, size: int, entries: int) -> void:
+	if too_big or (size <= RunPartCodec.MAX_SIZE and entries <= RunPipeline.MAX_ENTRIES):
 		return
 	too_big = true
 	ModLoaderLog.error(
 		(
-			"Run part %s is %d bytes, more than a client reads (%d); it cannot follow this run"
-			% [key, size, RunPartCodec.MAX_SIZE]
+			"Run part %s is %d bytes with %d entries, more than a client reads (%d, %d);"
+			% [key, size, entries, RunPartCodec.MAX_SIZE, RunPipeline.MAX_ENTRIES]
+			+ " it cannot follow this run"
 		),
 		LOG_NAME
 	)

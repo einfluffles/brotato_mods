@@ -365,6 +365,37 @@ func _test_colliding() -> void:
 		last = result[0].size() if result[0] is Dictionary else -1
 	print(line)
 	_t._check(last == COLLIDING.back(), "colliding keys: decoded, no script error")
+	var empties := _empty_arrays((RunPartCodec.MAX_SIZE - 8) / 8)
+	var payload := RunPartCodec.pack(empties)
+	var memory := OS.get_static_memory_usage()
+	var started := OS.get_ticks_usec()
+	var decoded := RunPartCodec.decode(payload)
+	var usec := OS.get_ticks_usec() - started
+	var grown := OS.get_static_memory_usage() - memory
+	print(
+		(
+			"  info: %d KB of empty arrays (%d B zstd): decoded in %d ms, %.0f MB of memory"
+			% [empties.size() / 1024, payload.data.size(), usec / 1000, grown / 1048576.0]
+		)
+	)
+	_t._check(decoded[0] is Array, "expansion: a part of MAX_SIZE empty arrays decodes")
+	decoded = []
+
+
+# An Array of count empty Arrays as var2bytes bytes.
+static func _empty_arrays(count: int) -> PoolByteArray:
+	var buffer := StreamPeerBuffer.new()
+	buffer.put_32(TYPE_ARRAY)
+	buffer.put_32(count)
+	var bytes := buffer.data_array
+	var block := var2bytes([])
+	var left := count
+	while left > 0:
+		if left & 1:
+			bytes.append_array(block)
+		block.append_array(block)
+		left >>= 1
+	return bytes
 
 
 # A Dictionary of count String keys of equal hash, values null, as var2bytes bytes.

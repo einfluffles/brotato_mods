@@ -52,6 +52,10 @@ const HOT_NEEDED := [
 	"gold", "current_xp", "current_level", "chal_recycling_current", "consumables_picked_up_this_run"
 ]
 const HOT_CHAIN := 8  # older versions a hot version remembers
+# Decoded bytes of all versions held (a late run's whole state is about 1.3 MB, two versions per
+# key): a part or a patched one past it is refused. Decoded values take up to about 7 times their
+# bytes (empty arrays).
+const MAX_HELD := 16 * 1024 * 1024
 const NEED_WAIT_MSEC := 3000  # a part asked for again and not here by then: a full resync
 
 var misses := 0  # bodies that named a part neither stored nor delivered
@@ -437,15 +441,20 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 			base.entries = RunPipeline.entries_of(old)
 		entries = RunPipeline.entries_of(applied[0], base.entries, keys)
 	var bytes = RunPipeline.dict_bytes(applied[0], entries) if entries != null else null
+	if bytes == null:
+		bytes = var2bytes(applied[0])
 	var wrong := RunPipeline.check(applied[0], part, bytes)
 	if wrong != "":
 		return wrong
+	if bytes.size() > RunPartCodec.MAX_SIZE or _held() + bytes.size() > MAX_HELD:
+		return "the patched part (%d bytes) is over what a client holds" % bytes.size()
 	var hot := []
 	if key.begins_with("p") and typeof(keys) == TYPE_ARRAY and _all_hot(keys):
 		hot = [base.id] + base.hot
 		hot.resize(int(min(hot.size(), HOT_CHAIN)))
 	var version := _version(id, {"size": 0, "data": PoolByteArray()})
 	version.raw = applied[0]
+	version.length = bytes.size()
 	version.hot = hot
 	version.entries = entries
 	if base.value != null:  # else _raw expands it whole when it is read
@@ -532,7 +541,9 @@ func _raw(key, id):
 # A version's value as it came (null when unreadable: logged once, never decoded again).
 func _read(key, found: Dictionary):
 	if found.raw == null and not found.bad:
-		var decoded := RunPipeline.decode(found.size, found.data)
+		var decoded := [null, "the run parts held here would pass %d bytes" % MAX_HELD]
+		if _held() + found.size <= MAX_HELD:
+			decoded = RunPipeline.decode(found.size, found.data)
 		if decoded[1] != "":
 			found.bad = true
 			unreadable += 1
@@ -545,8 +556,18 @@ func _read(key, found: Dictionary):
 			)
 			return null
 		found.raw = decoded[0]
+		found.length = found.size
 		parsed += 1
 	return found.raw
+
+
+# Decoded bytes of the versions held (MAX_HELD).
+func _held() -> int:
+	var held := 0
+	for key in _parts:
+		for version in _parts[key]:
+			held += version.length
+	return held
 
 
 func _find(key, id) -> Dictionary:
@@ -568,6 +589,7 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 		"bad": false,
 		"hot": [],
 		"entries": null,
+		"length": 0,  # bytes of raw, once decoded
 	}
 
 
@@ -575,6 +597,8 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 # a run ingested again (ids_for), kept right behind the newest one (one more than KEEP until the
 # next newest comes), so that it never pushes out the version the host made its patches against.
 func _store(key: String, version: Dictionary, front := true) -> void:
+	if not _parts.has(key) and _parts.size() >= RunPipeline.MAX_KEYS:
+		return  # only a hostile host names this many: each version decodes to MAX_SIZE
 	var versions: Array = _parts.get(key, [])
 	var stored := _find(key, version.id)
 	if stored.empty():

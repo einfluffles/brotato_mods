@@ -849,9 +849,10 @@ Three things the game does not do by itself:
   the other msvcrt forms `1.#IND`, `1.#QNAN`, `1.#SNAN`). `JSON.parse` rejects all of them (error
   43), so the client loses the whole text. The
   game can make them (a stat divided by a stat gain of 0, for example), and its own save file has
-  the same problem. Every JSON text the host sends goes through `FiniteJson.to_text`: the run
-  parts (`RunCache.refresh`, `RunPipeline.encode`), `RunStateCodec.encode_json` (battle start, menus)
-  and a crate item's JSON. It looks for such a value in the printed text with two `find` calls (a
+  the same problem. Every JSON text the host sends goes through `FiniteJson.to_text`:
+  `RunStateCodec.encode_json` (menus) and a crate item's JSON. The run parts did until protocol 37;
+  since protocol 38 they are bin_keys and carry these values as they are (see
+  [bin_keys on the wire](#bin_keys-on-the-wire)). It looks for such a value in the printed text with two `find` calls (a
   bare token after `:`, `,` or `[`; one inside a string such as "banana" is none). Only on a hit
   it walks the value, replaces each NaN or infinite float with 0 in a copy, logs a warning per
   path (`p1.effects.stat_luck`, at most once a minute per path, at most 3 lines and a summary
@@ -893,7 +894,8 @@ have changed:
   hash differs, 4 levels deep, at most 6 ("shop run state changed without a change of its
   fingerprint: g0.weapons[0].dmg_dealt_last_wave, p0.effects.stat_max_hp; sent").
 
-The cache keeps text and ints only. It is dropped when its screen closes and on `lobby_left`.
+The cache keeps bytes and ints only (and, once a patch needs it, a part's decoded value). It is
+dropped when its screen closes and on `lobby_left`.
 
 ### Run state in parts
 
@@ -910,11 +912,12 @@ run change sends only the parts of the run that changed, and only to peers that 
   `free_rerolls`, `item_steals`, `locked_shop_items`), which every reroll, buy, lock and steal
   changes, and `t` `tracked_item_effects`, which items count in the shop and pets during the
   battle under the level-up panels. Both are always there (`{}` when the run has none of their
-  keys). A part's id is `[hash(), length of its JSON text]`. `join` is the inverse; it and
+  keys). A part's id is `[hash, size]` of its bytes as sent (until protocol 37
+  `[hash(), length of its JSON text]`). `join` is the inverse; it and
   `state_for` put `s` and `t` back through `RunParts.put_back` and give no run at all when one is
   missing, so that no shop item or tracked value is dropped silently.
 - **Host.** After a serialization `RunCache.refresh` splits and hashes each part. Only a part whose
-  hash changed is printed and compressed. One `RunSender` (created in `mod_main.gd`, shared by
+  hash changed is encoded and compressed. One `RunSender` (created in `mod_main.gd`, shared by
   `ShopSync`, `UpgradesSync` and `BattleHost`) records per peer the ids it was last sent.
   `state_body` offers the cache, `state_patch` puts in the parts whose id differs from that peer's
   record (`run_for`), and `state_sent` commits them. A run in which nothing differs goes as `{}`.
@@ -934,9 +937,9 @@ run change sends only the parts of the run that changed, and only to peers that 
   name what moved. Patches are applied as their body arrives, a part that cannot be used is asked
   for again, and a change of hot values only skips the deserialize (see
   [Patches on the wire](#patches-on-the-wire)).
-- **Unreadable part.** A stored part whose JSON does not parse (a host without `FiniteJson`) is
-  marked as such: one warning with its key, id and the parse error, and it is never parsed again.
-  A resync would not help (the host sends the same text), so the sections keep the run they have,
+- **Unreadable part.** A stored part whose bytes do not decode (until protocol 37: whose JSON did
+  not parse, a host without `FiniteJson`) is marked as such: one warning with its key, id and the
+  reason, and it is never decoded again. A resync would not help (the host sends the same bytes), so the sections keep the run they have,
   as if it had not changed (`RunStore.has_unreadable`): the level-up panels and an open shop apply
   the rest of the body. A shop that is still to be entered has no run to keep and drops the body
   as before. An end-of-run screen whose run (`RunStateCodec`) does not parse shows the client's
@@ -973,10 +976,13 @@ deserializer, one function per stage, so that each later change replaces one sta
 |---|---|---|---|
 | host | `split(data)` | `RunParts.split` | `RunCache.update`, `pack_all` |
 | host | `compact(key, part)` | `g<N>` and `s` entries by id (`RunGearIds.compact_part`), only for a part whose hash changed | `RunCache.update`, `pack_all`, `RunSender._form` |
-| host | `encode(key, part)` | `FiniteJson.to_text` | `RunCache.update`, `entry` |
-| host | `id(part_hash, encoded)` | `[hash(part), length of the text]` | `entry` |
-| host | `entry(part, hash, text)` | `{hash, id, size, data, text}`, zstd once | `RunCache.update` |
-| client | `decode(size, data)` | zstd, the depth guard, `JSON.parse`: `[value, ""]` or `[null, why]` | `RunStore._read`, `_apply_patch` |
+| host | `shape(part)` | `RunPartCodec.key_shape`: a player's effects and active_sets with String keys | `RunCache.update`, `pack_all`, `RunSender._form` |
+| host | `encode(key, shaped)` | `var2bytes` (bin_keys, `RunPartCodec.to_bytes`) | `RunCache.update`, `entry` |
+| host | `id(bytes)` | `[hash(bytes), bytes.size()]` | `entry` |
+| host | `entry(part, hash, bytes)` | `{hash, id, size, data, bytes}`, zstd once | `RunCache.update` |
+| host | `value_of(entry)`, `patch(old, new)` | the entry's bytes decoded once; a `RunDiff` patch (`STRICT`) between two of them | `RunSender._patch`, `RunCache.miss_paths` |
+| client | `decode(size, data)` | `RunPartCodec.decode`: zstd, size cap, `get_var` with objects off: `[value, ""]` or `[null, why]` | `RunStore._read`, `_apply_patch` |
+| client | `check(value, part, bytes)` | a patched part against the host's bytes, `hash()` and MD5 | `RunStore._apply_patch` |
 | client | `expand(key, raw)` | entries by id expanded (`RunGearIds.expand_part`); `expand_patched` for a patched part | `RunStore._raw`, `_apply_patch` |
 | client | `join(parts)` | `RunParts.join` | the replay's parts check |
 
@@ -1016,6 +1022,7 @@ touches (for R4's hot values). Ported from PoC 1's `poc_diff.gd`
 | `["d", {key: node}, [removed]]` | a dictionary: these keys patched, or added at the end in this order; these removed |
 | `["a", [[index, node], ...]]` | an array of unchanged size: these elements patched, indices strictly ascending |
 | `["x", start, deleted, [values]]` | an array splice (an append is `["x", size, 0, [...]]`) |
+| `["m", [[start, deleted, [values]], ...]]` | several splices, starts in base's indices, each at or after the end of the one before (since protocol 38) |
 
 **Modes.** The caller picks one, the same for `diff` and `apply`:
 
@@ -1032,10 +1039,21 @@ bool, dictionary or array (a pool array, a vector) is compared by its `var2bytes
 whole. The order of a dictionary's keys counts, because R4's client checks `hash()` of its
 patched copy and Godot's dictionary hash follows the order. A patched dictionary keeps base's
 keys in place, appends the added ones and drops the removed ones. When that does not give new's
-order (a key moved, or removed and added again), the patch replaces the dictionary whole. Arrays
-of equal size are patched element by element. An array whose size changed gets one splice
-between the longest common prefix and suffix, with no longest-common-subsequence search, so a
-move or changes at both ends send everything in between.
+order (a key moved, or removed and added again), the patch replaces the dictionary whole.
+
+**Arrays.** Between the longest common start and end of two lists, `diff` looks for the shortest
+edit script of removals and insertions over the elements' `hash()` (Myers' algorithm), giving up
+past `MAX_EDITS` (16) edits, so its work is at most the lists' sizes times 16; the elements it
+keeps are confirmed equal in the mode. It sends that script as splices when they send fewer
+values: for lists of equal size when the edits are no more than the elements whose hash moved,
+for others when they insert fewer values than one splice between the common start and end would.
+Else lists of equal size are patched element by element (one changed item gets a deep patch), and
+others get that one splice. The game removes an item from the middle of a player's list and
+appends another at the end when an item is consumed on a reroll (`replaced_by`,
+`base_shop.gd` 475), mutates at the end of a wave, hatches a dino egg or duplicates an item on a
+buy: until protocol 37 the list kept its size, every later element differed by one place, and the
+whole gear part went again (about 11 KB and 11 ms on a client late in a run, and about 35 ms on the
+host for the diff it threw away). Now that is `["m", [[i, 1, []], [size - 1, 0, [new item]]]]`.
 
 **What `hash()` does not see.** `diff` skips an unchanged subtree by `hash()` and then confirms
 with `var2bytes` of both, all in native code. The PoC trusted the hash, which is weak (each case
@@ -1059,7 +1077,8 @@ compare:
 - **R4:** `hash()` of the result against the host's hash of its parse of the new text, recording
   the blind spot (a wrong patch that leaves `null` where `false` belongs passes).
 - **R5:** `[hash(bytes), bytes.size()]` of `var2bytes(result)` plus `hash(result)`. For a real
-  checksum, MD5 through `HashingContext` over the bytes. Costs on a 700 KB part measured in the gate
+  checksum, MD5 through `HashingContext` over the bytes (done since protocol 38, see
+  [bin_keys on the wire](#bin_keys-on-the-wire)). Costs on a 700 KB part measured in the gate
   review: `var2bytes` 6.8 ms, `hash` 0.8, MD5 0.8, SHA-256 1.8.
 
 **From the network.** `apply` never changes base. It copies only the containers on patched paths
@@ -1148,18 +1167,19 @@ client state.
 
 #### Part encodings
 
-`sync/run_part_codec.gd`. A run part as bytes and back, in two formats. Nothing calls it yet: the
-wire still uses `RunPipeline.encode` and `decode` (JSON); the bin_keys switch replaces those two
-stages in one protocol bump.
+`sync/run_part_codec.gd`. A run part as bytes and back, in two formats. `RunPipeline.encode` and
+`decode` use `BIN_KEYS` since protocol 38 (see [bin_keys on the wire](#bin_keys-on-the-wire));
+`JSON` (protocol 37's bytes) stays for comparisons in the tests.
 
 | Format | Host (`encode`, `to_bytes`) | Client (`decode`, `from_bytes`) |
 |---|---|---|
-| `JSON` | `FiniteJson.to_text`, UTF-8, zstd (today's bytes) | zstd, `JSON.parse` |
+| `JSON` | `FiniteJson.to_text`, UTF-8, zstd | zstd, the depth guard (`JsonDepth`), `JSON.parse` |
 | `BIN_KEYS` | `var2bytes(key_shape(part))`, zstd | zstd, `StreamPeerBuffer.get_var(false)` |
 
 `encode(part, format, key)` returns `{size, data}` (`RunStateCodec.pack`'s shape); `to_bytes` is
-the uncompressed half, so a part id can be taken from the bytes sent. `decode(payload, format)`
-returns a Dictionary or an Array, or null.
+the uncompressed half, so a part id can be taken from the bytes sent (`shaped`: the part went
+through `key_shape` already). `decode(payload, format)` and `from_bytes` return `[a Dictionary or
+an Array, ""]` or `[null, why]`.
 
 - **Why key_shape.** `var2bytes` keeps dictionary keys as they are, and
   `PlayerRunData._deserialize_effects` reads a player's effects by String keys (`key is String`,
@@ -1172,16 +1192,15 @@ returns a Dictionary or an Array, or null.
   `Utils.convert_dictionary_to_hash`, `time_shifter_wave_mapping` through `int()`). Everything else
   keeps its type: ints stay ints, floats keep every digit, NaN and inf stay (JSON sends 0).
 - **What decode guarantees:** no script error, nothing instantiated, the size capped. The declared
-  size is capped (`RunStateCodec.is_payload`, 8 MB) and must match the decompressed bytes; objects
+  size is capped (`MAX_SIZE`, 4 MB since protocol 38, 8 MB before) and must match the
+  decompressed bytes; objects
   are off (an object comes back as an `EncodedObjectAsID` at most, and a top-level one is
   refused); bin_keys stops at 1024 levels of nesting; only a Dictionary or an Array is a value.
   `JSON.parse` has no depth limit: a few hundred thousand `[` overflow the stack and crash the
-  client (the run parts' JSON is checked first since protocol 37, see
-  [Patches on the wire](#patches-on-the-wire)). Not guaranteed in either format is time: crafted input
-  (dictionary keys that collide in their hash, a huge pool array of empty strings in bin_keys,
-  colliding string keys in JSON) makes the engine's decoders quadratic and can hang a client for
-  seconds to minutes within the size cap. That is an accepted risk from a hostile host for now,
-  recorded for R5. `bytes2var` is not used on received bytes: on
+  client (`JSON` text is checked first, `JsonDepth`). Not guaranteed in either format is time:
+  dictionary keys that collide in their hash make the engine's decoders quadratic (the bounds R5
+  chose: [bin_keys on the wire](#bin_keys-on-the-wire)). `bytes2var` is not used on received
+  bytes: on
   bad bytes it is a script error that ends the calling function in a debug build and returns the
   error text as a String in the release build. `StreamPeerBuffer.get_var` runs the same decoder
   behind a 32-bit length and returns null in both (0.1 ms for a full state).
@@ -1209,8 +1228,9 @@ mods), all parts of a state, medians of 4 states x 9 runs: host hash and encode 
 
 `sync/run_sender.gd` (host), `sync/run_store.gd` (client), protocol 37. A part a client has another
 version of travels as a patch against that version, gear and shop entries travel by id, and a
-change of a player's hot values only is set on its `PlayerRunData` without a deserialize. Still
-JSON text (bin_keys is R5).
+change of a player's hot values only is set on its `PlayerRunData` without a deserialize. Parts
+and patches were JSON text in protocol 37 and are bin_keys since protocol 38 (the differences:
+[bin_keys on the wire](#bin_keys-on-the-wire)).
 
 **Wire.** The body's `run` is `{ids, parts, bases}`, or `{}` when nothing differs from what the
 peer was last sent.
@@ -1218,8 +1238,8 @@ peer was last sent.
 | Field | Content |
 |---|---|
 | `ids` | every key of the run with its id, as before |
-| `parts[key]` whole | `{size, data}`: zstd of the part's JSON as `RunPipeline.compact` made it (entries by id) |
-| `parts[key]` patch | `{size, data, base, check}`: zstd of a `RunDiff` patch's JSON (`AS_JSON`) from the version `base` (an id) to the new one; `check` is `hash()` of the host's parse of the new part's text |
+| `parts[key]` whole | `{size, data}`: zstd of the part's bytes (bin_keys) as `RunPipeline.compact` made it (entries by id) |
+| `parts[key]` patch | `{size, data, base, check, bytes, md5}`: zstd of a `RunDiff` patch's bytes (`STRICT`) from the version `base` (an id) to the new one; `check` is `hash()` of the new part as a client decodes it, `bytes` `[hash, size]` and `md5` its bytes' (protocol 37: `{size, data, base, check}`, JSON and `AS_JSON`) |
 | `bases` | `{my_id: base check}` for the ids the parts name that this peer has no check for yet (`RunGearIds.base_check`), at most 1024 per run; more go to that peer in full |
 
 New message `RUN_NEED` (client to host): `{keys, full}`, the parts the client dropped (the host sends
@@ -1227,8 +1247,8 @@ them whole) and item ids it needs in full.
 
 **Host: what a peer has.** `RunSender` keeps per peer and key the form of the part it was sent (a
 `RunCache` entry, or the peer's own variant of one, below). `run_for` diffs the client's view of
-that form (its text parsed) against the new form's and sends the patch when its text is under half
-the part's text, else the part whole. A patch is made once per pair of forms (two peers on the same
+that form (its bytes decoded) against the new form's and sends the patch when its bytes are under
+half the part's, else the part whole. A patch is made once per pair of forms (two peers on the same
 version share it; peers on different versions each get their own). `commit` records the forms and
 the announced ids, and it runs right after the body went to Steam: `state_sent` in the stream,
 directly after `_send_battle_start`'s send. So a body that is never sent is never recorded:
@@ -1246,11 +1266,12 @@ Late join, resync and `peer_ready` forget the peer: every part whole and every b
 ids the peer gets in full stay until it leaves).
 
 **Client: applying.** `RunStore.ingest` (from `accept_state` and `BattleRun.take`, as each body
-arrives, in order) applies a patch to the parse of its base and stores the result under the new id.
-Every way this can fail drops the part and asks for it again with one `RUN_NEED`, until a whole part
-of that key arrives: the base is not stored, its text or the patch's is unreadable or nested too
-deep, the patch is malformed or does not fit the base (`RunDiff.try_apply`'s reasons), the check or
-the base id is missing, or the result does not hash as the host's. A part whose entries cannot be
+arrives, in order) applies a patch to the decoded value of its base and stores the result under the
+new id. Every way this can fail drops the part and asks for it again with one `RUN_NEED`, until a
+whole part of that key arrives: the base is not stored, its bytes or the patch's do not decode
+(nested too deep among them), the patch is malformed or does not fit the base
+(`RunDiff.try_apply`'s reasons), the check or the base id is missing, or the result is not the
+host's (`RunPipeline.check`: its bytes, `hash()` and MD5). A part whose entries cannot be
 expanded (an id whose base differs here, below) is dropped and asked for the same way, with those ids
 in `full`. The host forgets that key for the peer and marks the shop and the level-up sections dirty
 for it when they are active (`StateStream.resend` asks the provider for its key at once, not the
@@ -1274,12 +1295,14 @@ version first: its parts go right behind it, a patch of it that no longer fits a
 and an open request stays open. `RunSender.commit` records only an offer of its own idle frame, so
 a `run_for` whose body never went out is not recorded by a later send.
 
-**What the check does not see.** The patched copy is compared by `hash()`, which does not tell
-`null` from `false` or `0`, `true` from `1`, `-0.0` from `0.0`, ints past 32 bits apart, and mixes
-containers linearly (see [Patches](#patches)). A wrong patch that leaves `null` where `false` belongs
-passes the check, and the client keeps that wrong value through later patches (they patch its copy)
-until one of them rewrites that value or the part comes whole, as on a resync. The base id is
-compared exactly, so a patch is never applied to another version. R5 adds a check over the bytes.
+**What the check does not see.** In protocol 37 the patched copy was compared by `hash()`, which
+does not tell `null` from `false` or `0`, `true` from `1`, `-0.0` from `0.0`, ints past 32 bits
+apart, and mixes containers linearly (see [Patches](#patches)): a wrong patch that left `null` where
+`false` belongs passed, and the client kept that value through later patches until one rewrote it
+or the part came whole. Since protocol 38 the client also compares the bytes of the result
+(`var2bytes` tells those apart) by `[hash, size]` and MD5, so such a patch is refused (the
+`run_delta` suite forges one). The base id is compared exactly, so a patch is never applied to
+another version.
 
 **Items by id.** `RunCache.update` compacts a part only after its hash changed (R2 measured 30 to 44
 us per entry even when cached), so an unchanged part costs no compaction. The host announces a base
@@ -1312,8 +1335,9 @@ check goes the full way, as does every other change. The player still counts as 
 
 **Depth guard** (`sync/json_depth.gd`). `JSON.parse` has no depth limit. Every JSON text a client
 parses from the host is refused when it nests more than 256 arrays or objects deep, before it is
-parsed: run parts and patches (`RunPipeline.decode`), the menus' run state (`RunStateCodec.parse`)
-and a crate item's text (`UpgradesSync._show_item`). `JsonDepth.within` takes escaped backslashes
+parsed: run parts and patches in protocol 37 (`RunPipeline.decode`; since protocol 38 they are
+bin_keys, whose decoder stops at 1024 levels), the menus' run state (`RunStateCodec.parse`), a
+crate item's text (`UpgradesSync._show_item`) and `RunPartCodec`'s `JSON` format. `JsonDepth.within` takes escaped backslashes
 and quotes out, then all but brackets and quotes, then strings, then runs passes that each remove
 the bracket groups up to 8 levels deep; a run of more opening brackets than the passes left can
 remove is refused at once. Only native string functions and regular expressions run over the text,
@@ -1321,14 +1345,15 @@ no script loop. A late run's parts nest at most 16 levels (a patch adds two per 
 Cost: about 2 ms for a late gear part as sent (131 KB, whose `JSON.parse` takes 3 ms); a patch is a
 few hundred bytes. 200000 levels are refused in 3 ms.
 
-**Memory.** The host keeps per peer and key one form (its text, compressed data, its parse once a
-patch needed it, and the patches made to it, by the serial of their base so that no form keeps older
+**Memory.** The host keeps per peer and key one form (its bytes, compressed data, its decoded value
+once a patch needed it, and the patches made to it, by the serial of their base so that no form keeps older
 ones alive), shared between peers on the same version. The client keeps two versions per key as
 before; a patched version shares its unchanged subtrees with its base, in the parse and in the
 expansion.
 
-**Measured** (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6, other checks running
-on the same machine; the acceptance numbers in the plan need the maintainer's saves). On the
+**Measured** in protocol 37 (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6, other
+checks running on the same machine; the acceptance numbers in the plan need the maintainer's
+saves; protocol 38's: [bin_keys on the wire](#bin_keys-on-the-wire)). On the
 fixture run (both DLCs, cursed, mutated and foreign-mod items): every state of the three sequences
 exact, none asked for again; the shop's later states 76.5 KB to 13 KB, the level-up panels' 28.3
 KB to 4.8 KB. On the fixture with a late run's gear (240 items per player, every other one cursed,
@@ -1345,8 +1370,8 @@ An xp step: 7.3 KB to about 500 B, and 0.7 ms on the client (parse and set). Two
 shop's parse high on this run. Twice (a reroll, a buy) the game removes an item from the middle of
 a player's list and appends at the end: the list keeps its size, so `RunDiff` patches it element by
 element, and every element after the removed one has moved by one place. That patch is not under
-half the part, so `g<N>` goes whole (about 11 KB and 11 ms each). A diff that matches shifted
-elements changes the patch format (R5). And the base checks of ids the shop offers for the first
+half the part, so `g<N>` goes whole (about 11 KB and 11 ms each). Protocol 38 sends that as
+splices ([Patches](#patches), "Arrays"). And the base checks of ids the shop offers for the first
 time in a session (about 0.5 ms per id here, 4.2 ms over the sequence; the replay's client is new
 for every sequence).
 

@@ -141,8 +141,10 @@ func _test_blind_spot() -> void:
 	RunData.add_gold(-2, 0)
 
 
-# A client takes at most RunPipeline.MAX_KEYS parts in a run and RunPartCodec.MAX_SIZE bytes per
-# part or patch; nothing past them is decoded.
+# A client takes at most RunPipeline.MAX_KEYS parts in a run (and holds at most that many keys
+# over all runs) and RunPartCodec.MAX_SIZE bytes per part or patch; nothing past them is decoded.
+# It decodes no more than RunStore.MAX_HELD bytes in all, and expands no part of more than
+# RunPipeline.MAX_ENTRIES entries by id.
 func _test_bounds() -> void:
 	var store = RunStore.new()
 	var small := RunPartCodec.pack(var2bytes({"has_run_state": true}))
@@ -158,6 +160,44 @@ func _test_bounds() -> void:
 		and store.has_all({"c": [1, big.size]}) == false,
 		"bounds: a run of %d parts and a part over %d bytes are not taken"
 		% [RunPipeline.MAX_KEYS + 1, RunPartCodec.MAX_SIZE]
+	)
+	var taken := 0
+	for i in RunPipeline.MAX_KEYS + 1:
+		var run := {"ids": {"k%d" % i: [i, small.size]}, "parts": {"k%d" % i: small}}
+		taken += 1 if store.ingest(run) else 0
+	t._check(
+		taken == RunPipeline.MAX_KEYS and store._parts.size() == RunPipeline.MAX_KEYS,
+		"bounds: runs one key each, the store holds %d keys at most" % RunPipeline.MAX_KEYS
+	)
+	store = RunStore.new()
+	var filler := PoolByteArray()
+	filler.resize(RunPartCodec.MAX_SIZE - 64)
+	var large := RunPartCodec.pack(var2bytes({"x": filler}))
+	var count: int = RunStore.MAX_HELD / large.size + 1
+	var heavy := {"ids": {}, "parts": {}}
+	for i in count:
+		heavy.ids["k%d" % i] = [i, large.size]
+		heavy.parts["k%d" % i] = large
+	store.ingest(heavy)
+	var read: Dictionary = store.raws(heavy.ids)
+	var decoded := 0
+	for key in read:
+		decoded += 1 if read[key] != null else 0
+	t._check(
+		decoded == count - 1 and store.unreadable == 1,
+		"bounds: %d parts of %d KB, %d decoded (%d MB held at most)"
+		% [count, large.size / 1024, decoded, RunStore.MAX_HELD / 1048576]
+	)
+	store = RunStore.new()
+	var items := []
+	for i in RunPipeline.MAX_ENTRIES + 1:
+		items.append(["item_bt_%d" % i])
+	var gear := RunPartCodec.pack(var2bytes({"weapons": [], "items": items}))
+	var gear_run := {"ids": {"g0": [1, gear.size]}, "parts": {"g0": gear}}
+	store.ingest(gear_run)
+	t._check(
+		store.raws(gear_run.ids).g0 == null and store.unreadable == 1,
+		"bounds: a gear part of %d entries by id is not expanded" % (RunPipeline.MAX_ENTRIES + 1)
 	)
 
 

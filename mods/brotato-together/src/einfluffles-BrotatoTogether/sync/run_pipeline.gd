@@ -19,7 +19,10 @@ const RunPartCodec := preload(
 )
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const MAX_ANNOUNCE := 1024  # base checks in one run (RunSender); a client ignores more
-const MAX_KEYS := 32  # parts in one run (RunStore refuses more: each decodes to MAX_SIZE)
+const MAX_KEYS := 32  # parts in one run and keys a RunStore holds (each decodes to MAX_SIZE)
+# Entries by id in one part: each expands to a whole item (about 2 KB). A late run has about 300
+# per player.
+const MAX_ENTRIES := 4096
 const HOST_GEAR_IDS := "bt_host_gear_ids"  # Engine meta: the host's RunGearIds
 
 
@@ -204,7 +207,27 @@ static func decode(size: int, data: PoolByteArray) -> Array:
 static func expand(key: String, raw, gear_ids = null) -> Dictionary:
 	if gear_ids == null:
 		return {"value": raw, "need": [], "error": ""}
+	if entry_count(key, raw) > MAX_ENTRIES:
+		return {"value": null, "need": [], "error": "more than %d entries" % MAX_ENTRIES}
 	return gear_ids.expand_part(key, raw)
+
+
+# The entries of a gear or shop part (its lists' sizes; 0 for other parts).
+static func entry_count(key: String, raw) -> int:
+	if typeof(raw) != TYPE_DICTIONARY or not RunGearIds.has_entries(key):
+		return 0
+	var shop := key == RunGearIds.SHOP
+	var count := 0
+	for field in RunGearIds.SHOP_FIELDS if shop else RunGearIds.GEAR_FIELDS:
+		var list = raw.get(field)
+		if typeof(list) != TYPE_ARRAY:
+			continue
+		if not shop:
+			count += list.size()
+			continue
+		for player in list:
+			count += player.size() if typeof(player) == TYPE_ARRAY else 0
+	return count
 
 
 # expand() of raw, the patched copy of a part whose expansion is base_value: only the entries patch
@@ -221,8 +244,8 @@ static func expand_patched(key: String, base_value, raw, patch, gear_ids) -> Dic
 		return result
 	if typeof(base_value) != TYPE_DICTIONARY or typeof(raw) != TYPE_DICTIONARY:
 		return result
-	if typeof(RunDiff.top_keys(patch)) != TYPE_ARRAY:
-		return result
+	if typeof(RunDiff.top_keys(patch)) != TYPE_ARRAY or entry_count(key, raw) > MAX_ENTRIES:
+		return result  # expand() says why
 	var shop := key == RunGearIds.SHOP
 	var lists: Array = RunGearIds.SHOP_FIELDS if shop else RunGearIds.GEAR_FIELDS
 	var level := 0 if shop else -1
