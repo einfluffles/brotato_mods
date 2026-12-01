@@ -35,6 +35,7 @@ const Sequences := preload("res://mods-unpacked/einfluffles-RunStateReplay/repla
 const SessionScript := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/session.gd")
 const BattleRun := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_run.gd")
 const RunDeltaLate := preload("res://mods-unpacked/einfluffles-TogetherTests/run_delta_late.gd")
+const RunDeltaBin := preload("res://mods-unpacked/einfluffles-TogetherTests/run_delta_bin.gd")
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
 const StateStreamTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/state_stream_tests.gd"
@@ -166,6 +167,9 @@ func run(_together: Node):
 	_test_front()
 	_test_resync_retry()
 	yield(_test_sequences(), "completed")
+	_fixture.teardown()
+	_fixture.setup(t)
+	RunDeltaBin.new(t, Link).run()
 	_fixture.teardown()
 	_fixture.setup(t)
 	yield(RunDeltaLate.run(t.get_tree(), Link), "completed")

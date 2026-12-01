@@ -15,6 +15,8 @@ const RunPartCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 )
 const RunPipeline := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd")
+const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
+const RunGearIds := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_gear_ids.gd")
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
@@ -25,6 +27,7 @@ const JSON_FORMAT: int = RunPartCodec.Format.JSON
 const BIN_KEYS: int = RunPartCodec.Format.BIN_KEYS
 const FORMATS := {"json": JSON_FORMAT, "bin_keys": BIN_KEYS}
 const TIMED := 5  # runs per timing (the median is printed)
+const COLLIDING := [1000, 2000, 4000]
 const DEPTH := 2000
 
 var _t: Node = null
@@ -41,6 +44,8 @@ func run(_together: Node):
 	_test_oracle(data, "fixture run")
 	_test_raw(data)
 	_test_bytes(data)
+	_test_hash_copy(data)
+	_test_types()
 	_test_host_unchanged(data)
 	_test_survey(data)
 	_test_non_finite(data)
@@ -48,6 +53,7 @@ func run(_together: Node):
 	_test_deserialized_host()
 	_fixture.teardown()
 	_test_malformed()
+	_test_colliding()
 
 
 # Every part through the codec in each format, joined, deserialized and serialized again: the JSON
@@ -122,6 +128,61 @@ func _test_bytes(data: Dictionary) -> void:
 		),
 		"json: a payload of RunStateCodec.pack's shape"
 	)
+
+
+# hash() of a part as the host encodes it equals hash() of the copy a client decodes, for every
+# part of the fixture, whole and compact (by id): the host's patch check (hash of its decoded copy)
+# is the hash of what it encoded.
+func _test_hash_copy(data: Dictionary) -> void:
+	var parts := RunPipeline.split(data)
+	var gear_ids = RunPipeline.host_gear_ids()
+	var differ := []
+	var checked := 0
+	for key in parts:
+		for part in [parts[key], RunPipeline.compact(key, parts[key], gear_ids)]:
+			var shaped = RunPipeline.shape(part)
+			var bytes := var2bytes(shaped)
+			var copy = bytes2var(bytes)
+			checked += 1
+			if hash(copy) != hash(shaped) or var2bytes(copy) != bytes:
+				differ.append(key)
+	_t._check(
+		differ.empty(),
+		"hash(x) == hash(bytes2var(var2bytes(x))) and the same bytes, %d parts %s" % [checked, differ]
+	)
+
+
+# By-id entries expand to their base, which is JSON-typed (floats where the resource has ints),
+# while full entries keep the host's ints. Every weapon, item and character of ItemService (both
+# DLCs) deserialized from both and serialized again: the same as JSON sees it; the type
+# differences after the game's deserialize are counted (info).
+func _test_types() -> void:
+	var gear_ids = RunGearIds.new()
+	var differ := []
+	var typed := 0
+	var count := 0
+	for field in ["weapons", "items", "characters"]:
+		for resource in ItemService.get(field):
+			gear_ids.base_check(resource.my_id)  # settles its effects, as the host's base does
+			var full: Dictionary = resource.serialize()
+			var base = JSON.parse(JSON.print(full)).result
+			var from_full = resource.duplicate()
+			from_full.deserialize_and_merge(full.duplicate(true))
+			var from_base = resource.duplicate()
+			from_base.deserialize_and_merge(base)
+			var a: Dictionary = from_full.serialize()
+			var b: Dictionary = from_base.serialize()
+			count += 1
+			if not RunOracle.same(RunOracle.parsed(a), RunOracle.parsed(b)):
+				differ.append(resource.my_id)
+			elif not RunDiff.same(a, b, RunDiff.STRICT):
+				typed += 1
+	_t._check(
+		count > 600 and differ.empty(),
+		"types: %d resources from full (ints) and by-id (floats) entries deserialize alike %s"
+		% [count, differ.slice(0, int(min(differ.size(), 3)) - 1)]
+	)
+	print("  info: types: %d of %d resources keep a float or int type of their entry" % [typed, count])
 
 
 # key_shape copies what it changes: the host's data keeps its int keys.
@@ -276,6 +337,41 @@ func _measure(data: Dictionary) -> void:
 				]
 			)
 		)
+
+
+# Dictionary keys whose hashes collide (djb2: "ab" and "bA") make the engine's decoder quadratic:
+# an accepted risk (see run_part_codec.gd), measured here (info). MAX_SIZE holds about 30 times
+# the largest of these.
+func _test_colliding() -> void:
+	var line := "  info: colliding dictionary keys, decode:"
+	var last := 0
+	for count in COLLIDING:
+		var bytes := _colliding(count)
+		var started := OS.get_ticks_usec()
+		var result := RunPartCodec.from_bytes(bytes)
+		var usec := OS.get_ticks_usec() - started
+		line += " %d keys (%d KB) %d ms;" % [count, bytes.size() / 1024, usec / 1000]
+		last = result[0].size() if result[0] is Dictionary else -1
+	print(line)
+	_t._check(last == COLLIDING.back(), "colliding keys: decoded, no script error")
+
+
+# A Dictionary of count String keys of equal hash, values null, as var2bytes bytes.
+static func _colliding(count: int) -> PoolByteArray:
+	var blocks := 1
+	while (1 << blocks) < count:
+		blocks += 1
+	var buffer := StreamPeerBuffer.new()
+	buffer.put_32(TYPE_DICTIONARY)
+	buffer.put_32(count)
+	var nil := var2bytes(null)
+	for i in count:
+		var key := ""
+		for b in blocks:
+			key += "ab" if (i >> b) & 1 else "bA"
+		buffer.put_data(var2bytes(key))
+		buffer.put_data(nil)
+	return buffer.data_array
 
 
 # Malformed input: null, never a script error (tools/check.sh fails on one).
