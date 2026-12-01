@@ -24,6 +24,9 @@ const CURSED_TAG := "cursed"  # see BattleHost._type_key
 const DESPAWN_GRACE_MSEC := 1000
 # A jump faster than this is a pooled node reused for a new entity under an old id: no lerp.
 const MAX_INTERP_SPEED := 6000.0  # px/s
+# Past its newest position an entity moves on at the speed of its last two for at most this long:
+# the host sends a moving entity's position every SnapshotBudget.MAX_AGE snapshots at least.
+const MAX_MOVE_ON_MSEC := 8 * 1000.0 / 30.0
 const MAX_POOLED_PER_TYPE := 128  # non-Entity puppets (projectiles, gold, consumables)
 const BRACHIOSAURUS_FOOT := (
 	"res://entities/units/enemies/jungle/bosses/brachiosaurus/"
@@ -37,6 +40,8 @@ const KIND_BIRTH := 4  # a spawn marker: started when it appears
 const KIND_ANIMATED := 8  # has an update_animation of its own (pets)
 const KIND_POSE := 16  # its scene has parts sync/pose.gd moves
 
+var render_t := 0.0  # host time drawn last
+
 var _client: Node  # BattleClient
 # _entities, _last_positions and _despawned are BattleClient's too: clear them, never reassign.
 var _entities := {}  # net id -> node
@@ -47,6 +52,9 @@ var _no_pose := PoolRealArray()
 var _puppet_pool := {}  # type idx -> pooled non-Entity puppets (out of the tree)
 var _last_positions := {}  # net id / "p<i>" -> Vector2
 var _despawned := {}  # net id -> [node, expires msec], for late damage events
+# net id -> [position, velocity (px/ms), from host t, until host t, at most ms, newest t of its
+# track]: how an entity without a position in the two snapshots around render time moves (_motion)
+var _motions := {}
 
 
 func _init(client: Node) -> void:
@@ -61,6 +69,7 @@ func clear() -> void:
 	_free_puppet_pool()
 	_last_positions.clear()
 	_despawned.clear()
+	_motions.clear()
 
 
 # Every rendered frame, for every mirrored entity: nothing here asks a node what it is (see
@@ -81,6 +90,9 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 	var from_index: Dictionary = from.index
 	var max_jump: float = MAX_INTERP_SPEED * max(to.t - from.t, 1) / 1000.0
 	var pose = _client._pose
+	var tracks: Dictionary = _client._resolve_cache.get("tracks", {})
+	var rt: float = from.t + alpha * (to.t - from.t)
+	render_t = rt
 	for i in ids.size():
 		var id := ids[i]
 		var node = _entities.get(id)
@@ -113,7 +125,23 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 				facing = lerp_angle(before, facing, alpha)
 			if node.rotation != facing:
 				node.rotation = facing
-		if j >= 0:
+		var bit: int = i * Snapshot.FLAG_BITS
+		var node_flags: int = flags[bit >> 3] >> (bit & 7)
+		var moved_on := false
+		if node_flags & Snapshot.FLAG_REST or j >= 0 and _rests(from.flags, j):
+			# Not sent in one of the two snapshots: on from its positions sent (Snapshot.resolve).
+			var track = tracks.get(id)
+			if track != null:
+				var motion = _motions.get(id)
+				if motion == null or rt < motion[2] or rt >= motion[3] or track[-2] != motion[5]:
+					motion = _motion(track, rt)
+					_motions[id] = motion
+				position = motion[0] + motion[1] * clamp(rt - motion[2], 0.0, motion[4])
+				moved_on = true
+				if kind & KIND_PROJECTILE and facing == null and not kind & KIND_POSE:
+					if motion[1] != Vector2.ZERO and node.rotation != motion[1].angle():
+						node.rotation = motion[1].angle()
+		if j >= 0 and not moved_on:
 			var start := from_positions[j]
 			if start != position:
 				if start.distance_to(position) <= max_jump:
@@ -139,8 +167,6 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 				pose.spawned(node, _client._main)
 		if kind & KIND_ANIMATED and not node.dead:
 			node.update_animation(position - last)
-		var bit: int = i * Snapshot.FLAG_BITS
-		var node_flags: int = flags[bit >> 3] >> (bit & 7)
 		if kind & KIND_UNIT:
 			var sprite = node.sprite
 			if (sprite.scale.x < 0) != bool(node_flags & Snapshot.FLAG_FACING_LEFT):
@@ -172,6 +198,38 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 	_client._looks.apply(_entities, to.get("looks_by_id", {}))
 
 
+static func _rests(flags: PoolByteArray, i: int) -> bool:
+	var bit: int = i * Snapshot.FLAG_BITS
+	return ((flags[bit >> 3] >> (bit & 7)) & Snapshot.FLAG_REST) != 0
+
+
+# How an entity moves around render time rt (host msec), from its track (Snapshot.resolve):
+# toward the next position sent after rt at the speed that takes it there in time, or past the
+# newest one at the speed of the last two, for at most MAX_MOVE_ON_MSEC. A jump faster than
+# MAX_INTERP_SPEED waits at the older position. See _motions for the entries.
+static func _motion(track: Array, rt: float) -> Array:
+	var newest: int = track[-2]
+	var k: int = track.size() - 2
+	while k >= 0 and track[k] > rt:
+		k -= 2
+	if k < 0:  # nothing sent up to rt yet: where it first appears
+		return [track[1], Vector2.ZERO, rt, float(track[0]), 0.0, newest]
+	var t: int = track[k]
+	var position: Vector2 = track[k + 1]
+	var velocity := Vector2.ZERO
+	if k + 2 < track.size():
+		var span: int = track[k + 2] - t
+		velocity = (track[k + 3] - position) / float(span)
+		if velocity.length() > MAX_INTERP_SPEED / 1000.0:
+			velocity = Vector2.ZERO
+		return [position, velocity, float(t), float(track[k + 2]), float(span), newest]
+	if k >= 2:
+		velocity = (position - track[k - 1]) / float(max(t - track[k - 2], 1))
+		if velocity.length() > MAX_INTERP_SPEED / 1000.0:
+			velocity = Vector2.ZERO
+	return [position, velocity, float(t), INF, MAX_MOVE_ON_MSEC, newest]
+
+
 # What a puppet needs every frame, decided once when it spawns.
 func _kind_of(node: Node) -> int:
 	var kind := 0
@@ -198,6 +256,7 @@ func _drop_entity(id: int) -> void:
 	_entity_types.erase(id)
 	_entity_kinds.erase(id)
 	_last_positions.erase(id)
+	_motions.erase(id)
 
 
 func _forget_despawned(node: Node) -> void:

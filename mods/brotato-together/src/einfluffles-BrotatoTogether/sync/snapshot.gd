@@ -118,6 +118,8 @@ const MAX_NET_ID := 65535
 const POS_SCALE := SnapshotEvents.POS_SCALE
 const OFFSET_SCALE := 8.0  # weapon sprite offsets: 1/8 px
 const ANGLE_SCALE := 32767.0 / PI
+const TRACK_SAMPLES := 4  # positions kept per entity (resolve)
+const TRACK_PRUNE := 30  # snapshots between prunings of gone entities' tracks
 
 
 static func encode(view: Dictionary) -> PoolByteArray:
@@ -577,16 +579,22 @@ static func _unzigzag(value: int):
 
 # Fills positions of resting entities and missing player stats from earlier snapshots (cache:
 # a Dictionary owned by the caller, empty at battle start). A resting entity the client has never
-# seen a position for is left out of the view until its next refresh.
+# seen a position for is left out of the view until its next refresh. cache.tracks keeps the
+# positions sent of each entity, [t, position, ...] ascending, TRACK_SAMPLES at most: the host
+# sends a moving entity's position only every few snapshots under its budget
+# (sync/snapshot_budget.gd), and sync/entity_mirror.gd moves it on between them.
 static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 	if not cache.has("t"):
 		cache["t"] = -1
 		cache["positions"] = {}
 		cache["stats"] = {}
+		cache["tracks"] = {}
+		cache["resolved"] = 0
 	var newest: bool = view.t >= cache.t
 	_resolve_stats(view, cache.stats)
 	_resolve_speeds(view, cache)
 	var known: Dictionary = cache.positions
+	var tracks: Dictionary = cache.tracks
 	var positions: PoolVector2Array = view.positions
 	var ids: PoolIntArray = view.ids
 	var unknown := []
@@ -596,6 +604,8 @@ static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 				positions[i] = known[ids[i]]
 			else:
 				unknown.append(i)
+		else:
+			_track(tracks, ids[i], view.t, positions[i], newest and not known.has(ids[i]))
 	view.positions = positions
 	if not unknown.empty():
 		_drop_entities(view, unknown)
@@ -605,8 +615,31 @@ static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 			updated[view.ids[i]] = view.positions[i]
 		cache.t = view.t
 		cache.positions = updated
+		cache.resolved += 1
+		if cache.resolved % TRACK_PRUNE == 0:
+			for id in tracks.keys():
+				if not updated.has(id):
+					tracks.erase(id)
 	view["index"] = _build_index(view.ids)
 	return view
+
+
+# fresh: not in the newest snapshot before: a new entity, maybe under an id that was gone.
+static func _track(tracks: Dictionary, id: int, t: int, position: Vector2, fresh: bool) -> void:
+	var track = tracks.get(id)
+	if track == null or fresh:
+		tracks[id] = [t, position]
+		return
+	var k: int = track.size()
+	while k > 0 and track[k - 2] > t:
+		k -= 2
+	if k > 0 and track[k - 2] == t:
+		return
+	track.insert(k, position)
+	track.insert(k, t)
+	if track.size() > 2 * TRACK_SAMPLES:
+		track.pop_front()
+		track.pop_front()
 
 
 static func _resolve_stats(view: Dictionary, known: Dictionary) -> void:
