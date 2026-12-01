@@ -210,9 +210,9 @@ static func _kept(name: String, before: Dictionary, after: Dictionary) -> String
 func _test_trail_bound() -> void:
 	var link := Link.new()
 	var banned: Array = RunData.players_data[1].banned_items
-	banned.append("x".pad_zeros(4 * RunStore.TRAIL_PATCH))
+	banned.append(_text("x", 4 * RunStore.TRAIL_PATCH))
 	link.step(_serialized())
-	banned.append("y".pad_zeros(RunStore.TRAIL_PATCH + 100))
+	banned.append(_text("y", RunStore.TRAIL_PATCH + 100))
 	var data := _serialized()
 	var run = bytes2var(link.send(data), false)
 	var patched: bool = run.parts.has("p1") and run.parts.p1.has("base")
@@ -231,6 +231,13 @@ func _test_trail_bound() -> void:
 		% RunStore.TRAIL_PATCH
 	)
 	banned.resize(banned.size() - 2)
+
+
+static func _text(letter: String, length: int) -> String:
+	var text := letter
+	while text.length() < length:
+		text += text
+	return text
 
 
 # The debug builds' own oracle (RunApply.mismatch) tells types apart, unlike a compare after a
@@ -263,25 +270,19 @@ func _test_mismatch() -> void:
 
 
 # With a mod's extension of ProgressDataLoaderV3 (it may read any part) even a t-only change takes
-# the full way; the game's script is put back after.
+# the full way (RunStore.loader names the script checked: here an extension of the game's).
 func _test_loader_extended() -> void:
 	var link := Link.new()
 	link.step(_serialized())
-	var game: Script = load(RunApply.LOADER)
-	var extension: Script = load(
-		"res://mods-unpacked/einfluffles-TogetherTests/fixtures/loader_extension.gd"
-	)
-	extension.take_over_path(RunApply.LOADER)
+	link.store.loader = "res://mods-unpacked/einfluffles-TogetherTests/fixtures/loader_extension.gd"
 	RunData.add_tracked_value(0, RunData.tracked_item_effects[0].keys()[0], 2)
 	var data := _serialized()
 	var state := link.step(data)
-	game.take_over_path(RunApply.LOADER)
 	t._check(
 		(
 			link.store.partial == 0
 			and "extends" in link.store.last_fallback
 			and RunOracle.mismatch(data, state).empty()
-			and load(RunApply.LOADER) == game
 		),
 		"partial apply: a mod's ProgressDataLoaderV3 sends a t-only change the full way, exact"
 	)

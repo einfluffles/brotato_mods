@@ -73,7 +73,7 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 			return _no(made, "parts were added or removed")
 	if not RunParts.same_id(ids.get("c"), old.get("c")):
 		return _no(made, "part c moved")
-	if not _plain(LOADER):  # its deserialize_run_state may read any part
+	if not _plain(store.loader):  # its deserialize_run_state may read any part
 		return _no(made, "a mod extends the run state's deserializer")
 	var common = store._raw("c", ids.c)
 	var last: Dictionary = store._kept

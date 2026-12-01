@@ -14,16 +14,16 @@ const PATCHED := 3  # and with patches
 
 # Appends [kind, player, body (every part), body (patched)] of the panels' state now to bodies,
 # only when its run differs from the one recorded last (a free reroll changes no part).
-static func record(sync: Node, bodies: Array, kind: String, p: int) -> void:
-	var body = sync.state_body(StateStream.UPGRADES)
+static func record(upgrades: Node, bodies: Array, kind: String, p: int) -> void:
+	var body = upgrades.state_body(StateStream.UPGRADES)
 	if typeof(body) != TYPE_DICTIONARY:
 		return
 	body = bytes2var(var2bytes(body))
 	if not bodies.empty() and RunParts.same_ids(body.run.ids, bodies[-1][WHOLE].run.ids):
 		return
 	if bodies.empty():
-		sync.run_sender.forget(PEER)  # its first body whole
+		upgrades.run_sender.forget(PEER)  # its first body whole
 	var patched: Dictionary = body.duplicate()
-	patched["run"] = sync.state_patch(StateStream.UPGRADES, PEER).run
-	sync.state_sent(StateStream.UPGRADES, PEER)
+	patched["run"] = upgrades.state_patch(StateStream.UPGRADES, PEER).run
+	upgrades.state_sent(StateStream.UPGRADES, PEER)
 	bodies.append([kind, p, body, bytes2var(var2bytes(patched))])

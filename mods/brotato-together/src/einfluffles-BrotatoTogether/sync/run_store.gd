@@ -89,6 +89,7 @@ var fallbacks := 0  # run states RunApply could not build (the full deserialize 
 var mismatches := 0  # RunApply's states that verify found different from a whole deserialize
 var last_fallback := ""  # why RunApply last could not build a state
 var warm := true  # RunApply sets WARM fields too (false: HOT only, as the plan's R6 brief)
+var loader := RunApply.LOADER  # the run state deserializer RunApply checks (tests: an extension)
 # The debug oracle deserializes the run whole again: about 100 to 200 ms per partial state late in
 # a run, which timing tests on patched bodies measure too.
 var verify := OS.is_debug_build()
