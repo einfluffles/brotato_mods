@@ -56,10 +56,12 @@ const HOT_CHAIN := 8  # older versions a hot version remembers
 # key): a part or a patched one past it is refused. Decoded values take up to about 7 times their
 # bytes (empty arrays).
 const MAX_HELD := 16 * 1024 * 1024
-# Entries by id expanded in all versions held (each a whole item; a patched version counts the
-# ones it shares with its base too): a part past it is not expanded. A late run has about 300 per
-# player in each of two versions.
-const MAX_EXPANDED := 8192
+# What the entries by id of all versions held expand to (RunGearIds.expanded_size: their bases'
+# bytes plus EXPANDED_ENTRY each; a patched version counts the ones it shares with its base too):
+# a part past it is not expanded. An entry takes about 3 times its base's bytes plus 600 B of
+# memory, so this holds about 100 MB at most; a late run weighs about 1 MB per player and version.
+const MAX_EXPANDED := 32 * 1024 * 1024
+const EXPANDED_ENTRY := 1024
 const NEED_WAIT_MSEC := 3000  # a part asked for again and not here by then: a full resync
 
 var misses := 0  # bodies that named a part neither stored nor delivered
@@ -505,12 +507,12 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 	version.length = bytes.size()
 	version.hot = hot
 	version.entries = entries
-	var count := RunPipeline.entry_count(key, applied[0])
+	var size: int = gear_ids.expanded_size(key, applied[0], EXPANDED_ENTRY)
 	# Else _raw expands it whole when it is read (and says why not).
-	if base.value != null and _expanded_held() + count <= MAX_EXPANDED:
+	if base.value != null and _expanded_held() + size <= MAX_EXPANDED:
 		var made := RunPipeline.expand_patched(key, base.value, applied[0], patch[0], gear_ids)
 		version.value = made.value
-		version.expanded = count if made.value != null else 0
+		version.expanded = size if made.value != null else 0
 	_store(key, version, latest)
 	patched += 1
 	return ""
@@ -568,13 +570,13 @@ func _raw(key, id):
 	var raw = _read(key, found)
 	if raw == null:
 		return null
-	var count := RunPipeline.entry_count(key, raw)
+	var size: int = gear_ids.expanded_size(key, raw, EXPANDED_ENTRY)
 	var expanded := {
 		"value": null,
 		"need": [],
-		"error": "the run parts held here would pass %d entries by id" % MAX_EXPANDED,
+		"error": "the run parts held here would expand to more than %d bytes" % MAX_EXPANDED,
 	}
-	if _expanded_held() + count <= MAX_EXPANDED:
+	if _expanded_held() + size <= MAX_EXPANDED:
 		expanded = RunPipeline.expand(key, raw, gear_ids)
 	if not expanded.need.empty():
 		_parts[key].erase(found)
@@ -593,7 +595,7 @@ func _raw(key, id):
 		)
 		return null
 	found.value = expanded.value
-	found.expanded = count
+	found.expanded = size
 	return found.value
 
 
@@ -629,7 +631,7 @@ func _held() -> int:
 	return held
 
 
-# Entries by id in the expansions of the versions held (MAX_EXPANDED).
+# What the entries by id of the versions held expanded to (MAX_EXPANDED).
 func _expanded_held() -> int:
 	var held := 0
 	for key in _parts:
@@ -658,7 +660,7 @@ static func _version(id: Array, part: Dictionary) -> Dictionary:
 		"hot": [],
 		"entries": null,
 		"length": 0,  # bytes of raw, once decoded
-		"expanded": 0,  # entries by id in value, once expanded
+		"expanded": 0,  # RunGearIds.expanded_size of raw, once expanded
 	}
 
 

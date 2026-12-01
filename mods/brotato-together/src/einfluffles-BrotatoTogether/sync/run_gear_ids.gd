@@ -232,6 +232,24 @@ func accepted(my_id: String) -> bool:
 	return _accepted.has(my_id)
 
 
+# The bytes of the bases a decoded compact part's entries by id expand to (accepted ids; each
+# entry is a copy of its base), plus per_entry for each: about what expand_part makes beyond the
+# part's own bytes. 0 for other parts.
+func expanded_size(key: String, raw, per_entry := 0) -> int:
+	if not has_entries(key) or typeof(raw) != TYPE_DICTIONARY:
+		return 0
+	var shop := key == SHOP
+	var size := 0
+	for field in SHOP_FIELDS if shop else GEAR_FIELDS:
+		for entry in _entries(raw.get(field), shop):
+			if typeof(entry) != TYPE_ARRAY or entry.empty() or typeof(entry[0]) != TYPE_STRING:
+				continue
+			var base = _base(entry[0]) if _accepted.has(entry[0]) else null
+			if base != null:
+				size += base.check[1] + per_entry
+	return size
+
+
 # A decoded compact part as compact_part was given it (the part itself for other keys):
 # {"value": the part or null, "need": ids that cannot be expanded here (not accepted: announce
 # them again, or ask the host for them in full when accept refused them), "error": "" or why the
