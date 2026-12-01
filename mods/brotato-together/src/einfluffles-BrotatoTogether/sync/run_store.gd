@@ -311,6 +311,7 @@ func state_for(ids) -> Dictionary:
 		if made.why == "":
 			partial += 0 if made.get("whole", false) else 1
 			hot_set += made.hot
+			items_made += made.get("items", 0)
 			_commit(ids, made)
 			return made.state
 		_fell_back(made.why)

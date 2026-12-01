@@ -57,12 +57,13 @@ const PLAYER_FIELDS := [
 
 # {state, changed (players rebuilt or set), gear (player -> its g part moved), players,
 # aligned (player -> its items line up with its g part's), hot (players set HOT values only),
-# why ("" or why it cannot), dirty (kept objects changed before it found it cannot)}. store: the
+# why ("" or why it cannot), dirty (kept objects changed before it found it cannot), items (gear
+# items deserialized)}. store: the
 # RunStore whose last state_for this follows; hot, hot_needed: RunStore.HOT, HOT_NEEDED.
 static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dictionary:
 	var made := {
 		"state": {}, "changed": [], "gear": {}, "players": [], "aligned": {}, "hot": 0, "why": "",
-		"dirty": false,
+		"dirty": false, "items": 0,
 	}
 	var old: Dictionary = store._ids
 	if old.size() != ids.size():
@@ -109,6 +110,7 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 			return _no(made, "an item of player %d did not deserialize" % p)
 		made.players.append(player)
 		made.aligned[p] = plans[p].aligned
+		made.items += plans[p].raws.size()
 		if plans[p].mode != "keep":
 			made.changed.append(p)
 			made.gear[p] = plans[p].gear
