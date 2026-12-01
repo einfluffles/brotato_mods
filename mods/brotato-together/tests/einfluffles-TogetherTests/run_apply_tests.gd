@@ -22,6 +22,7 @@ const FUZZ_ROUNDS := 300
 const FUZZ_STEPS := 6
 const LATE_ITEMS := 240  # per player, as run_delta_late.gd
 const TIMED := 7
+const APPLY_TIMED := 5
 const PEER := 4646
 const OFFERS := 4  # offered items per player
 const WAVE_VALUE := 3
@@ -49,13 +50,23 @@ class Link:
 
 	# The client's run state after the host serialized data and sent it.
 	func step(serialized: Dictionary) -> Dictionary:
+		return take(send(serialized))
+
+	# The run as sent for serialized (var2bytes).
+	func send(serialized: Dictionary) -> PoolByteArray:
 		data = serialized
 		cache.update(data)
 		sender.offer(cache)
-		var run = bytes2var(var2bytes(sender.run_for(PEER)), false)
+		var bytes := var2bytes(sender.run_for(PEER))
 		sender.commit(PEER)
+		return bytes
+
+	# The client's run state from bytes, as the replay times it (decode, parse, deserialize).
+	func take(bytes: PoolByteArray) -> Dictionary:
+		var run = bytes2var(bytes, false)
 		if not store.ingest(run):
 			return {}
+		store.raws(run.ids)
 		return store.state_for(run.ids)
 
 
@@ -72,6 +83,7 @@ func run(_together: Node):
 	_test_fallbacks()
 	_late_gear()
 	_tree_numbers()
+	_apply_numbers()
 	_fixture.teardown()
 	yield(t.get_tree(), "idle_frame")
 
@@ -513,6 +525,57 @@ func _tree_numbers() -> void:
 	t._check(same, "check chunks: a late gear and player part's MD5 from chunks is var2bytes'")
 	for line in lines:
 		print("  info: check of a patched part: " + line)
+
+
+# The client's time for a late run's reroll (the offers whole, gold), buy (an item spliced in,
+# gold and stats, an offer gone) and level-up upgrade, with WARM fields and with HOT ones only (the
+# plan's brief). As in a session, the client has seen the offered ids and patched each part before
+# (no base checks, no first split of a part's chunks), and "first" as a new client that has not.
+# Medians of TIMED fresh clients. Printed.
+func _apply_numbers() -> void:
+	_offers = [_roll(0), _roll(1)]
+	var states := [_serialized()]
+	var first := _roll(0)
+	_offers[0] = first
+	RunData.add_item(_offers[1][1][0], 1)
+	states.append(_serialized())
+	_offers[0] = _roll(0)
+	RunData.add_gold(-7, 0)
+	states.append(_serialized())
+	_offers[0] = first
+	RunData.add_gold(-7, 0)
+	states.append(_serialized())  # reroll
+	var bought = _offers[1][0][0]
+	_offers[1].remove(0)
+	RunData.add_item(bought, 1)
+	RunData.add_gold(-40, 1)
+	states.append(_serialized())  # buy
+	RunData.add_upgrade(ItemService.upgrades[5], 0)
+	states.append(_serialized())  # upgrade
+	var exact := true
+	var lines := []
+	for mode in ["warm", "hot only", "warm, first"]:
+		var line: String = "%s:" % mode
+		for i in [3, 4, 5]:
+			var times := []
+			for _round in APPLY_TIMED:
+				var link := Link.new()
+				link.store.verify = false
+				link.store.warm = mode != "hot only"
+				for before in range(0 if mode != "warm, first" else i - 1, i):
+					link.step(states[before])
+				var bytes := link.send(states[i])
+				var started := OS.get_ticks_usec()
+				var state: Dictionary = link.take(bytes)
+				times.append(OS.get_ticks_usec() - started)
+				exact = exact and RunOracle.mismatch(states[i], state).empty()
+			times.sort()
+			var usec: int = times[APPLY_TIMED / 2]
+			line += " %s %.2f ms" % [["reroll", "buy", "upgrade"][i - 3], usec / 1000.0]
+		lines.append(line)
+	t._check(exact, "partial apply: a late run's reroll, buy and upgrade exact")
+	for line in lines:
+		print("  info: client, late run: " + line)
 
 
 # A copy of part with field changed as a step of a shop or a level-up changes it: an item consumed

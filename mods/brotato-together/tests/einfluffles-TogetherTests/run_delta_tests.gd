@@ -867,7 +867,7 @@ func _test_sequences():
 	yield(_test_real_shop(), "completed")
 	captured.append(sequences.capture_levelup())
 	for seq in captured:
-		var rows := Replay.replay(seq, true)
+		var rows := Replay.measure(seq)  # checked, times from a replay without the checks
 		var summary := Replay.summary(rows)
 		var bad := []
 		var patched := 0
