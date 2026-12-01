@@ -359,13 +359,17 @@ func _full_state(ids: Dictionary) -> Dictionary:
 		var same_gear: bool = (
 			RunParts.same_id(ids.get(g_key), _ids.get(g_key)) and p < _players.size()
 		)
-		if same_gear and RunParts.same_id(ids.get(p_key), _ids.get(p_key)):
+		var player_gear = _raw(g_key, ids.get(g_key))
+		# The game writes on the weapons of a state it was given: kept, they are checked and set.
+		var kept_weapons: bool = (
+			same_gear and RunApply.weapons_match(_players[p], player_gear)
+		)
+		if kept_weapons and RunParts.same_id(ids.get(p_key), _ids.get(p_key)):
 			continue
 		var rest = _raw(p_key, ids.get(p_key))
-		if same_gear and _hot_since(p_key, ids.get(p_key), _ids.get(p_key), rest):
+		if kept_weapons and _hot_since(p_key, ids.get(p_key), _ids.get(p_key), rest):
 			hot[p] = rest
 			continue
-		var player_gear = _raw(g_key, ids.get(g_key))
 		if rest == null or player_gear == null:
 			return {}
 		changed.append(p)
@@ -393,6 +397,8 @@ func _full_state(ids: Dictionary) -> Dictionary:
 	for p in int(count):
 		var index := changed.find(p)
 		players.append(fresh[index] if index >= 0 else _players[p])
+		if index < 0:
+			RunApply.refresh_weapons(_players[p], _raw("g%d" % p, ids.get("g%d" % p)))
 		if hot.has(p):
 			_set_hot(_players[p], hot[p])
 			hot_set += 1

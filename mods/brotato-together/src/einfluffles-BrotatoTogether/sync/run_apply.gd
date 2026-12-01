@@ -17,6 +17,9 @@ const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const LOADER := "res://singletons/progress_data_loader_v3.gd"
 const PLAYER := "res://singletons/player_run_data.gd"
 const SHOP_LISTS := ["shop_items", "locked_shop_items"]
+# What the game writes on a run's weapons during a wave (RunData.add_weapon_dmg_dealt,
+# WeaponData.on_tracked_value_updated, the resets at a wave's start). Items: nothing (game 1.2.0.4).
+const WEAPON_RUNTIME := ["dmg_dealt_last_wave", "tracked_value", "tracked_value_added_this_wave"]
 const SHOP_PLAYERS := 4  # deserialize_run_state's [[], [], [], []]
 # Player fields besides RunStore.HOT set on the kept player (_warm): effects whose values changed
 # (not added or removed, none deserialized into objects), appearances, upgrades and bans.
@@ -143,8 +146,12 @@ static func _player_plan(
 	}
 	var same_p := RunParts.same_id(ids.get(p_key), old.get(p_key))
 	var same_g := RunParts.same_id(ids.get(g_key), old.get(g_key))
+	var stale := false  # a kept weapon the game changed beyond its runtime fields
 	if same_p and same_g:
-		return plan
+		plan.gear_raw = store._raw(g_key, ids.get(g_key))
+		if weapons_match(store._players[p], plan.gear_raw):
+			return plan
+		stale = true
 	plan.rest = store._raw(p_key, ids.get(p_key))
 	plan.gear_raw = store._raw(g_key, ids.get(g_key))
 	if typeof(plan.rest) != TYPE_DICTIONARY or typeof(plan.gear_raw) != TYPE_DICTIONARY:
@@ -197,9 +204,51 @@ static func _player_plan(
 				plan.mode = "deserialize"
 	# Weapons share their effects with the player's (PlayerRunData._get_or_deserialize_effect). A
 	# mod's PlayerRunData may keep more than the game's fields, which only its deserialize sets.
-	if weapons or not _plain(PLAYER):
+	stale = stale or not weapons_match(store._players[p], plan.gear_raw)
+	if weapons or stale or not _plain(PLAYER):
 		plan.mode = "deserialize"
 	return plan
+
+
+# Whether player's weapons are those of gear (its g part) but for what the game writes on them
+# during a wave (WEAPON_RUNTIME, refresh_weapons sets it from the part): the same ids and effect
+# values (WeaponService.set_projectile_effects adds to a weapon's own effects' values). The game
+# writes into the objects of a run state it was given, and a kept player's are those.
+static func weapons_match(player: Object, gear) -> bool:
+	var raws = gear.get("weapons") if typeof(gear) == TYPE_DICTIONARY else null
+	if typeof(raws) != TYPE_ARRAY or raws.size() != player.weapons.size():
+		return false
+	for i in raws.size():
+		var raw = raws[i]
+		var weapon = player.weapons[i]
+		if typeof(raw) != TYPE_DICTIONARY or raw.get("my_id") != weapon.my_id:
+			return false
+		if not raw.has("dmg_dealt_last_wave") or not raw.has("tracked_value"):
+			return false
+		var effects = raw.get("effects")
+		if typeof(effects) != TYPE_ARRAY or effects.size() != weapon.effects.size():
+			return false
+		for j in effects.size():
+			if typeof(effects[j]) != TYPE_DICTIONARY:
+				return false
+			if str(effects[j].get("value")) != str(weapon.effects[j].value):
+				return false
+	return true
+
+
+# WEAPON_RUNTIME of player's weapons from gear as WeaponData.deserialize_and_merge reads them
+# (weapons_match was true).
+static func refresh_weapons(player: Object, gear: Dictionary) -> void:
+	for i in player.weapons.size():
+		var raw: Dictionary = gear.weapons[i]
+		var weapon = player.weapons[i]
+		weapon.dmg_dealt_last_wave = raw.dmg_dealt_last_wave as int
+		weapon.tracked_value = raw.tracked_value as int
+		weapon.tracked_value_added_this_wave = (
+			raw.tracked_value_added_this_wave as int
+			if "tracked_value_added_this_wave" in raw
+			else 0
+		)
 
 
 static func _all_in(fields: Array, allowed: Array) -> bool:
@@ -422,6 +471,7 @@ static func _resource(store, list: String, my_id: String):
 static func _player(store, plan: Dictionary, p: int):
 	var player = store._players[p]
 	if plan.mode == "keep":
+		refresh_weapons(player, plan.gear_raw)
 		return player
 	if plan.mode == "deserialize":
 		return _deserialized(plan)
@@ -441,6 +491,7 @@ static func _player(store, plan: Dictionary, p: int):
 			items.append(made[next])
 			next += 1
 	_warm(store, player, plan)
+	refresh_weapons(player, plan.gear_raw)
 	player.items = items
 	return player
 

@@ -82,6 +82,7 @@ func run(_together: Node):
 	_test_paths("both DLCs")
 	_test_fallbacks()
 	_test_trail_bound()
+	_test_game_writes()
 	_test_mismatch()
 	_test_loader_extended()
 	_late_gear()
@@ -238,6 +239,49 @@ static func _text(letter: String, length: int) -> String:
 	while text.length() < length:
 		text += text
 	return text
+
+
+# The game writes on the objects of a run state it was given, which a client keeps for the next
+# one: in a battle a weapon's damage and tracked value, and a projectile effect's value
+# (WeaponService.set_projectile_effects). The next state has the host's values again: when another
+# player moved (partial), when the player itself moved (hot) and the full way (part c moved).
+func _test_game_writes() -> void:
+	_offers = [_roll(0), _roll(1)]
+	var link := Link.new()
+	var state := link.step(_serialized())
+	var wrong := []
+	for case in ["other player", "hot", "effect", "full way"]:
+		var weapon = null
+		for candidate in state.players_data[0].weapons:
+			if weapon == null and (case != "effect" or not candidate.effects.empty()):
+				weapon = candidate
+		if weapon == null:
+			wrong.append("%s: no weapon" % case)
+			continue
+		weapon.dmg_dealt_last_wave += 99
+		weapon.on_tracked_value_updated(3)
+		if case == "effect":
+			weapon.effects[0].value += 5
+		match case:
+			"hot":
+				RunData.add_gold(1, 0)
+			"full way":
+				RunData.current_wave += 1
+			_:
+				RunData.add_gold(1, 1)
+		var counts := [link.store.mismatches, link.store.partial]
+		var data := _serialized()
+		state = link.step(data)
+		var partial: bool = link.store.partial == counts[1] + 1
+		if link.store.mismatches != counts[0] or partial != (case != "full way"):
+			wrong.append("%s: %s" % [case, link.store.last_fallback])
+		elif not RunOracle.mismatch(data, state).empty():
+			wrong.append("%s: not exact" % case)
+	RunData.current_wave -= 1
+	t._check(
+		wrong.empty(),
+		"partial apply: what the game writes on kept weapons is the host's again, exact %s" % [wrong]
+	)
 
 
 # The debug builds' own oracle (RunApply.mismatch) tells types apart, unlike a compare after a

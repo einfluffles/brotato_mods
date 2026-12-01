@@ -1570,6 +1570,17 @@ or of `PlayerRunData` (the player is deserialized), an item that does not deseri
 after `build` changed a kept object deserializes the run whole, the store's last state forgotten
 first.
 
+**What the game writes on kept objects.** `resume_from_state` duplicates the players but not their
+weapons and items, so the game writes into a kept player's weapons during a wave: its damage and
+tracked values (`RunData.add_weapon_dmg_dealt`, `WeaponData.on_tracked_value_updated`, the resets at
+a wave's start) and, through `WeaponService.set_projectile_effects`, the values of its own
+projectile effects. The stack's full check caught the damage (the oracle, after a battle). Every
+state therefore checks a kept player's weapons against its part (`RunApply.weapons_match`: ids and
+effect values; else the player is deserialized) and sets the runtime fields from it
+(`refresh_weapons`, as `deserialize_and_merge` reads them), the partial way and the full way
+alike. Nothing in the game (1.2.0.4) writes on a run's items during a wave. The `run_apply` suite
+writes all three on a kept weapon and checks the next state, partial, hot and the full way.
+
 **Game caches** (the gate's list). Every section still runs `RunStateCodec.apply` on the state
 `build` returns, so all of `RunData`'s caches are refreshed as before:
 
