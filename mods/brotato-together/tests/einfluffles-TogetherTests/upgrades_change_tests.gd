@@ -599,6 +599,7 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 	var times := {}  # kind -> [usec, states]
 	var crate := []  # the first crate item's [player, body]
 	var crate_cpu := []  # each crate item state's CPU usec
+	var last_ids := {}  # the run part ids of the body before
 	for recorded in _bodies:
 		var kind: String = recorded[0]
 		var p: int = recorded[1]
@@ -609,10 +610,15 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 		times[kind][1] += 1
 		for i in times[kind][2].size():
 			times[kind][2][i] += done.marks[i]
-		# A player deserialized brings new weapon objects (its gear page points at them); a patch
-		# RunApply follows keeps them unless its gear moved (the crate item).
+		# A player deserialized brings new weapon objects (its gear page points at them); RunApply
+		# keeps the player's objects: the page changes only with its gear part, and not for a copy
+		# of an item it shows already (shows_run checks the counts).
+		var ids: Dictionary = recorded[Bodies.WHOLE].run.ids
+		var moved: bool = not RunParts.same_id(ids.get("g%d" % p), last_ids.get("g%d" % p))
+		last_ids = ids
 		var gear: Array = all if kind == NEW_PANELS else [p]
-		gear = [] if at == Bodies.PATCHED and kind != CLIENT_KINDS[0] and gear == [p] else gear
+		if at == Bodies.PATCHED and kind != NEW_PANELS and (not moved or done.gear.empty()):
+			gear = []
 		var stats: Array = all if kind == NEW_PANELS else [p]
 		var what := "%s, client: %s (player %d)" % [label, kind, p]
 		_t._check(
