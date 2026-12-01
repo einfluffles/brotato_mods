@@ -801,8 +801,8 @@ func _apply_locks(shop: Node, locks) -> void:
 # The rows keep every element that shows the same (UpgradesGear.sync_inventory), so a cursor on
 # one stays, and so does the popup opened from one (its buttons, another mod's menu in it). Only
 # when that element is gone does the popup close; the cursor then goes to the element at its place.
-# items false: only p's other parts changed, its weapons are new objects of the same weapons (the
-# elements and an open popup are pointed at them, as a shop intent names them).
+# items false: only p's other parts changed, its weapons new objects of the same weapons or kept
+# (the elements and an open popup are pointed at them, as a shop intent names them).
 func _refresh_gear(shop: Node, p: int, items := true) -> void:
 	var gear = shop._get_gear_container(p)
 	var inventories := [gear.weapons_container._elements, gear.items_container._elements]

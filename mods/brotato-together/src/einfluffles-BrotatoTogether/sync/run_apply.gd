@@ -73,6 +73,8 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 			return _no(made, "parts were added or removed")
 	if not RunParts.same_id(ids.get("c"), old.get("c")):
 		return _no(made, "part c moved")
+	if not _plain(LOADER):  # its deserialize_run_state may read any part
+		return _no(made, "a mod extends the run state's deserializer")
 	var common = store._raw("c", ids.c)
 	var last: Dictionary = store._kept
 	if typeof(common) != TYPE_DICTIONARY or not common.get("has_run_state", false):
@@ -333,8 +335,6 @@ static func _shop(store, ids: Dictionary, old: Dictionary, last: Dictionary) -> 
 	if typeof(raw) != TYPE_DICTIONARY or typeof(sent) != TYPE_DICTIONARY:
 		return _no(shop, "part s is not readable")
 	var moved := not RunParts.same_id(ids.get("s"), old.get("s"))
-	if moved and not _plain(LOADER):
-		return _no(shop, "a mod extends the run state's deserializer")
 	var before = store.decoded("s", old.get("s")) if moved else sent
 	if typeof(before) != TYPE_DICTIONARY:
 		before = {}

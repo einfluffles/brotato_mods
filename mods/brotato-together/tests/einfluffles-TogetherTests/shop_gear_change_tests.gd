@@ -26,6 +26,7 @@ const FocusSync := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync
 const BUYER := 1  # the player whose gear changes (another player's panel on this client)
 const KINDS := ["purchase", "reroll", "weapon"]
 const RACE_ITEMS := 40
+const PEER := 4646  # the client of _late_run's patched bodies
 
 var _t: Node = null
 var _together: Node = null
@@ -43,6 +44,7 @@ func run(t: Node, together: Node):
 	var saved_players: Array = CoopService.connected_players.duplicate(true)
 	for players in [2, 4]:
 		yield(_late_run(players), "completed")
+	yield(_late_run(2, PEER), "completed")
 	yield(_cursor_race(), "completed")
 	Puppet.set_active(false)
 	_sync._host_shop = null
@@ -50,20 +52,24 @@ func run(t: Node, together: Node):
 	_sync.set_process(true)
 
 
-func _late_run(players: int):
+# peer: the bodies patched as the stream sends them to that peer (sync/run_apply.gd builds the
+# client's run state from the last one), 0: every part.
+func _late_run(players: int, peer := 0):
 	var label := "late endless run, %d players, %d items each" % [players, ShopChangeTests.LATE_ITEMS]
+	label += ", patched bodies" if peer != 0 else ""
 	_change._build_run(players, ShopChangeTests.LATE_ITEMS)
 	yield(_change._enter_shop(), "completed")
-	var states := {"start": _capture()}
+	_sync.run_sender.forget(peer)
+	var states := {"start": _capture(peer)}
 	var item = ItemService.items[7]
 	RunData.add_item(item, BUYER)
 	RunData.remove_gold(10, BUYER)
-	states.purchase = _capture()
+	states.purchase = _capture(peer)
 	RunData.remove_gold(3, BUYER)
-	states.reroll = _capture()
+	states.reroll = _capture(peer)
 	RunData.add_weapon(ItemService.weapons[3], BUYER)
 	RunData.remove_gold(10, BUYER)
-	states.weapon = _capture()
+	states.weapon = _capture(peer)
 
 	_sync._client_shop_id = 0
 	ShopStreamTests.deliver(_sync.state_stream, StateStream.RUN_SHOP, states.start)
@@ -83,7 +89,7 @@ func _late_run(players: int):
 			)
 			% [label, kind, done[kind].instanced, most[kind]]
 		)
-	if players == 2:
+	if players == 2 and peer == 0:
 		yield(_unreadable_part(shop, states.weapon, players), "completed")
 	var old: int = yield(_old_gear(shop), "completed")
 	var marks: Array = done.purchase.marks
@@ -137,10 +143,14 @@ func _unreadable_part(shop: Node, body: Dictionary, players: int):
 	)
 
 
-# The host's state now, as a client gets it (every part, a copy), for no player of its own.
-func _capture() -> Dictionary:
+# The host's state now, as a client gets it (every part, a copy), for no player of its own; peer:
+# as the stream sends it to that peer (patches against what it was sent).
+func _capture(peer := 0) -> Dictionary:
 	_sync.run_cache.force()
 	var body: Dictionary = _sync.state_body(StateStream.RUN_SHOP)
+	if peer != 0:
+		body["run"] = _sync.state_patch(StateStream.RUN_SHOP, peer).run
+		_sync.state_sent(StateStream.RUN_SHOP, peer)
 	body["you"] = -1
 	return bytes2var(var2bytes(body), false)
 

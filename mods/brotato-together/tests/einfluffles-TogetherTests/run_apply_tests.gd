@@ -81,6 +81,9 @@ func run(_together: Node):
 	_fixture.setup(t)
 	_test_paths("both DLCs")
 	_test_fallbacks()
+	_test_trail_bound()
+	_test_mismatch()
+	_test_loader_extended()
 	_late_gear()
 	_tree_numbers()
 	_apply_numbers()
@@ -202,6 +205,88 @@ static func _kept(name: String, before: Dictionary, after: Dictionary) -> String
 	return ""
 
 
+# A patch over RunStore.TRAIL_PATCH is applied but not remembered (the trail is not in the store's
+# held bytes): the next state deserializes that player, exact.
+func _test_trail_bound() -> void:
+	var link := Link.new()
+	var banned: Array = RunData.players_data[1].banned_items
+	banned.append("x".pad_zeros(4 * RunStore.TRAIL_PATCH))
+	link.step(_serialized())
+	banned.append("y".pad_zeros(RunStore.TRAIL_PATCH + 100))
+	var data := _serialized()
+	var run = bytes2var(link.send(data), false)
+	var patched: bool = run.parts.has("p1") and run.parts.p1.has("base")
+	link.store.ingest(run)
+	var version: Dictionary = link.store._find("p1", run.ids.p1)
+	var state: Dictionary = link.store.state_for(run.ids)
+	t._check(
+		(
+			patched
+			and not version.empty()
+			and version.trail.empty()
+			and link.store.partial == 1
+			and RunOracle.mismatch(data, state).empty()
+		),
+		"partial apply: a patch over %d B is not remembered, the player deserialized, exact"
+		% RunStore.TRAIL_PATCH
+	)
+	banned.resize(banned.size() - 2)
+
+
+# The debug builds' own oracle (RunApply.mismatch) tells types apart, unlike a compare after a
+# JSON round trip: two whole deserializes of a run are alike; a gold, an item's value, an offered
+# item's wave value as a float and an effect as a float are each found.
+func _test_mismatch() -> void:
+	_offers = [_roll(0), _roll(1)]
+	var link := Link.new()
+	link.step(_serialized())
+	var raws: Dictionary = link.store.raws(link.store._ids)
+	var wrong := []
+	if not RunApply.mismatch(RunApply.whole_state(raws), RunApply.whole_state(raws)).empty():
+		wrong.append("alike")
+	for name in ["gold", "item", "shop item", "effect type"]:
+		var forged := RunApply.whole_state(raws)
+		var player = forged.players_data[0]
+		match name:
+			"gold":
+				player.gold += 1
+			"item":
+				player.items[0].value += 1
+			"shop item":
+				forged.shop_items[0][0][1] = float(forged.shop_items[0][0][1])
+			"effect type":
+				var luck = player.effects[Keys.stat_luck_hash]
+				player.effects[Keys.stat_luck_hash] = float(luck) if luck is int else int(luck)
+		if RunApply.mismatch(RunApply.whole_state(raws), forged).empty():
+			wrong.append(name)
+	t._check(wrong.empty(), "partial apply: RunApply.mismatch finds what differs %s" % [wrong])
+
+
+# With a mod's extension of ProgressDataLoaderV3 (it may read any part) even a t-only change takes
+# the full way; the game's script is put back after.
+func _test_loader_extended() -> void:
+	var link := Link.new()
+	link.step(_serialized())
+	var game: Script = load(RunApply.LOADER)
+	var extension: Script = load(
+		"res://mods-unpacked/einfluffles-TogetherTests/fixtures/loader_extension.gd"
+	)
+	extension.take_over_path(RunApply.LOADER)
+	RunData.add_tracked_value(0, RunData.tracked_item_effects[0].keys()[0], 2)
+	var data := _serialized()
+	var state := link.step(data)
+	game.take_over_path(RunApply.LOADER)
+	t._check(
+		(
+			link.store.partial == 0
+			and "extends" in link.store.last_fallback
+			and RunOracle.mismatch(data, state).empty()
+			and load(RunApply.LOADER) == game
+		),
+		"partial apply: a mod's ProgressDataLoaderV3 sends a t-only change the full way, exact"
+	)
+
+
 # What does not follow: part c moved, a part that came whole, another mod's field in a player, a
 # player whose items no longer line up with its part (one this game leaves out), and with verify,
 # a partial state that differs (forged) gives the whole deserialize. Each exact.
@@ -257,15 +342,23 @@ func _test_fallbacks() -> void:
 	forged.store.oracle = Forged.new()
 	forged.step(_serialized())
 	RunData.add_gold(3, 1)
+	var meta: String = RunStore.MISMATCHES
+	var before: int = Engine.get_meta(meta) if Engine.has_meta(meta) else 0
 	var state := forged.step(_serialized())
 	t._check(
 		(
 			forged.store.mismatches == 1
 			and forged.store.partial == 0
 			and RunOracle.mismatch(forged.data, state).empty()
+			and Engine.get_meta(meta) == before + 1
 		),
 		"partial apply: a state the oracle finds different is replaced by the whole deserialize"
 	)
+	# Forged: the test mod fails at its end on any other (mod_main._finish).
+	if before == 0:
+		Engine.remove_meta(meta)
+	else:
+		Engine.set_meta(meta, before)
 
 
 # An oracle that finds every partial state different.

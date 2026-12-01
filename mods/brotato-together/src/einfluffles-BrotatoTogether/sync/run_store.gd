@@ -60,7 +60,11 @@ const HOT_NEEDED := [
 ]
 const HOT_CHAIN := 8  # older versions a hot version remembers
 const TRAIL := 8  # patches a version remembers it was made by (RunApply follows them)
+# Decoded bytes of a patch a version remembers at most (real ones about 1 KB): at most TRAIL of them
+# per version, about 3 MB for all keys held.
+const TRAIL_PATCH := 16 * 1024
 const FALLBACK_LOG_MSEC := 60000
+const MISMATCHES := "bt_run_apply_mismatches"  # Engine meta: mismatches of every store (the tests)
 # Decoded bytes of all versions held (a late run's whole state is about 1.3 MB, two versions per
 # key): a part or a patched one past it is refused. Decoded values take up to about 7 times their
 # bytes (empty arrays).
@@ -85,6 +89,8 @@ var fallbacks := 0  # run states RunApply could not build (the full deserialize 
 var mismatches := 0  # RunApply's states that verify found different from a whole deserialize
 var last_fallback := ""  # why RunApply last could not build a state
 var warm := true  # RunApply sets WARM fields too (false: HOT only, as the plan's R6 brief)
+# The debug oracle deserializes the run whole again: about 100 to 200 ms per partial state late in
+# a run, which timing tests on patched bodies measure too.
 var verify := OS.is_debug_build()
 var oracle: Object = null  # compare(partial, whole) -> differing paths; null: RunApply.mismatch
 var session: Object = null  # ask_resync on a missing part, RUN_NEED (session/session.gd)
@@ -315,7 +321,11 @@ func state_for(ids) -> Dictionary:
 			_commit(ids, made)
 			return made.state
 		_fell_back(made.why)
-		if made.dirty:
+		if made.dirty:  # kept objects changed: none is kept, also if the whole way fails
+			_ids = {}
+			_players = []
+			_kept = {}
+			_aligned = {}
 			return _whole(ids)
 	return _full_state(ids)
 
@@ -437,6 +447,8 @@ func _verified(ids: Dictionary, made: Dictionary) -> Dictionary:
 	if paths.empty():
 		return made
 	mismatches += 1
+	var all_stores: int = Engine.get_meta(MISMATCHES) if Engine.has_meta(MISMATCHES) else 0
+	Engine.set_meta(MISMATCHES, all_stores + 1)
 	ModLoaderLog.warning(
 		"Partial run state differs from a whole deserialize (%s); using the whole one" % [paths],
 		LOG_NAME
@@ -465,14 +477,19 @@ func _aligned_of(ids: Dictionary, players: Array, rebuilt: Array) -> Dictionary:
 	return aligned
 
 
+# A wave start (part c moved) and a gear part sent whole (its patch was not under half of it).
+static func _expected(why: String) -> bool:
+	return why == "part c moved" or (why.begins_with("part g") and why.ends_with("came whole"))
+
+
 func _fell_back(why: String) -> void:
 	fallbacks += 1
 	last_fallback = why
 	if _fallback_reasons.has(why) or _fallback_reasons.size() < 16:
 		_fallback_reasons[why] = _fallback_reasons.get(why, 0) + 1
 	var now := OS.get_ticks_msec()
-	if now - _fallback_logged < FALLBACK_LOG_MSEC:
-		return
+	if _expected(why) or now - _fallback_logged < FALLBACK_LOG_MSEC:
+		return  # counted, and in the next line logged
 	var reasons := []
 	for reason in _fallback_reasons:
 		reasons.append("%s: %d" % [reason, _fallback_reasons[reason]])
@@ -657,7 +674,9 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 	version.raw = applied[0]
 	version.length = length
 	version.hot = hot
-	version.trail = base.trail + [[base.id, patch[0]]]
+	# A large patch is not remembered (_held does not count trails): RunApply finds no trail then.
+	if part.size <= TRAIL_PATCH:
+		version.trail = base.trail + [[base.id, patch[0]]]
 	if version.trail.size() > TRAIL:
 		version.trail = version.trail.slice(version.trail.size() - TRAIL, version.trail.size() - 1)
 	version.tree = tree

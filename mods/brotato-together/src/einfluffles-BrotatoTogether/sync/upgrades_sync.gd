@@ -642,7 +642,7 @@ func apply(main: Node, msg: Dictionary) -> void:
 		var gear_cursor := []
 		if gear_changed:
 			gear_cursor = UpgradesGear.rebuild_gear(ui, container, p)
-		elif player_changed:  # its weapons are new objects
+		elif player_changed:  # its weapons are new objects, or kept (sync/run_apply.gd)
 			gear_cursor = UpgradesGear.rebuild_gear(ui, container, p, false)
 		if player_changed:
 			container.update_stats()

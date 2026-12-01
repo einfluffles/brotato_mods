@@ -1530,7 +1530,10 @@ unchanged items kept).
 
 **By part.** A patched version remembers the patches it was made by (`trail`: base id and patch,
 the last `RunStore.TRAIL` = 8), so a state can follow several bodies that arrived between two
-states.
+states. A patch over `TRAIL_PATCH` (16 KB decoded; real ones are about 1 KB) is not remembered, as
+`_held` does not count trails: the gate's probe of 29 patches of 3.2 MB strings kept 83 MB in trails
+under a 16 MB `MAX_HELD`. That version then has no trail: its player is deserialized, a gear part
+falls back.
 
 | Part | What `build` does |
 |---|---|
@@ -1557,13 +1560,15 @@ hand to `RunStateCodec.apply`, not on `RunData` directly: every section still ca
 `RunData.reset_run_caches` and `resume_from_state`, unchanged.
 
 **Falls back** (the full way, counted in `RunStore.fallbacks`, the last reason in `last_fallback`,
-logged as one info line at most every 60 s with the count per reason, no names): `c` moved (every
+logged as one info line at most every 60 s with the count per reason, no names; `c` moved and a
+gear part that came whole are expected and only counted, in the next line): `c` moved (every
 wave start), parts added or removed, a gear part that came whole or a patch of it that is not a
 splice or element patch, a player whose items do not line up with its part, a field in a player
 part that `PlayerRunData.serialize` (game 1.2.0.4) does not write (another mod's), a mod's
-extension of `ProgressDataLoaderV3` (when `s` moved) or of `PlayerRunData` (the player is
-deserialized), an item that does not deserialize. A fallback after `build` changed a kept object
-deserializes the run whole (nothing kept).
+extension of `ProgressDataLoaderV3` (its `deserialize_run_state` may read any part, so any change)
+or of `PlayerRunData` (the player is deserialized), an item that does not deserialize. A fallback
+after `build` changed a kept object deserializes the run whole, the store's last state forgotten
+first.
 
 **Game caches** (the gate's list). Every section still runs `RunStateCodec.apply` on the state
 `build` returns, so all of `RunData`'s caches are refreshed as before:
@@ -1590,7 +1595,13 @@ the tests and the run state replay set `Replay.Compare`, `RunOracle` on both), e
 `RunApply.mismatch` (both serialized by the game; equal bytes, else compared key by key in any
 order, NaN equal to NaN). On a difference the whole state is used, `mismatches` counted and a
 warning logged. `run_oracle.gd` is in the dev mod, so `src/` never preloads it. A checked replay
-counts such a state as not exact; its timed replays run without the check.
+counts such a state as not exact; its timed replays run without the check. The check costs about
+100 to 200 ms per partial state late in a run, which timing tests on patched bodies measure too.
+Every mismatch also counts in the Engine meta `RunStore.MISMATCHES`: the test mod fails at its end
+when any suite had one. `RunApply.mismatch` is type-exact (an int and a float differ); the replay's
+`Compare` reads both after a JSON round trip and cannot tell them apart. `shop_gear_change` and
+`upgrades_change` replay their late runs with patched bodies as well (the stream's `state_patch`
+for one peer), so the screens see players kept and gear spliced, not only the fallback.
 
 **The check of a patched part** (R5's review: the check cost 4.3 ms on a 406 KB gear part while
 decode, apply and expand took 0.1 ms). A version keeps its bytes in chunks (`RunPipeline.tree`): per

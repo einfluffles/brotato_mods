@@ -994,5 +994,6 @@ func _on_watchdog() -> void:
 
 
 func _finish() -> void:
+	_check(not Engine.has_meta("bt_run_apply_mismatches"), "no partial run state differed (RunApply)")
 	print("MOD-TESTS: %s" % ("PASS" if _failures.empty() else "FAIL %s" % [_failures]))
 	get_tree().quit(0 if _failures.empty() else 1)

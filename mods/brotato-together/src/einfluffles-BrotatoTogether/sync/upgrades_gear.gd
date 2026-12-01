@@ -86,7 +86,7 @@ static func weapon_slot(ui: Node, container: Node, p: int) -> int:
 # crashes, a focus neighbour naming one logs "Node not found"), so a cursor on one is taken off
 # and the rows are relinked (relink_gear: this does not go through the panel's update_inventory).
 # Returns where the cursor was ([] when not in the gear) for put_gear_cursor. items false: only
-# the player's other parts changed (its weapons are new objects of the same weapons).
+# the player's other parts changed (its weapons new objects of the same weapons, or kept).
 static func rebuild_gear(ui: Node, container: Node, p: int, items := true) -> Array:
 	var emulator = container.focus_emulator
 	var cursor := _gear_place(container, emulator.focused_control)
