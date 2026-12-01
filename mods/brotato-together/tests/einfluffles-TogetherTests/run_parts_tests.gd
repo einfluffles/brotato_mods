@@ -581,13 +581,14 @@ static func _by_id(value):
 	return value
 
 
-# After a change of player changed only (-1: player 0): its PlayerRunData is new, the others
-# keep theirs; the store names it, and its gear when gear.
+# After a change of player changed only (-1: player 0): the others keep their PlayerRunData (its
+# own is new, or since R6 set in place, sync/run_apply.gd); the store names it, and its gear when
+# gear.
 func _check_players(label: String, before: Array, gear: bool, changed := 0) -> void:
 	var players: Array = _state.players_data
 	var kept := players.size() == before.size()
 	for p in min(players.size(), before.size()):
-		kept = kept and (players[p] == before[p]) == (p != changed)
+		kept = kept and (players[p] == before[p] or p == changed)
 	_t._check(
 		(
 			kept
