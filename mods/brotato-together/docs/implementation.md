@@ -2672,35 +2672,50 @@ which already meant "where it was last sent" (`Snapshot.resolve`).
 **When.** The budget engages only once a snapshot with every position would be over it, and lets
 go once that would be under 90% of it. Until then the host sends every position and captures
 everything as before, at the same cost: in `late_load` the 400-enemy crowd and the 420-entity mix
-never engage it. After it lets go, every position goes out for 4 snapshots (`REST_RESEND`), so
-that clients get two equal positions of an entity that stopped while it was not sent. When it
-engages, each record takes what clients have from its last snapshot (they had every position).
+never engage it. After it lets go, for 4 snapshots (`REST_RESEND`) the positions of entities
+that clients may still move on (their last two sent differ, or the last is not where they are) go
+out even if they rest, so that clients stop them; it does not engage again during those. When it
+engages, each record takes what clients have from its last snapshot (they had every position): a
+resting entity stays there, any other gets its next position as if it were its second (clients
+may have only one), so the first engaged snapshot carries about every position.
 
 **Why not 2400 B.** Every entity stays listed (id, type, flags): about 1.5 B an entity, 2 KB at
-1300. On top come the positions sent whatever the budget (below): at 1300 entities the first tier
-alone is a few hundred shots near the players, and an eighth of about 1150 moving entities per
-snapshot keeps each within 8 snapshots. 2400 B cannot hold that without a layout change, and with
+1300. On top come the positions sent whatever the budget (below): the first tier, the minimum
+chosen by priority, and an eighth of about 1150 moving entities per snapshot to keep each within
+8 snapshots. 2400 B cannot hold that without a layout change, and with
 the events it would be 3 packets anyway.
 
 **Engaged, the host sends:**
 - whatever the budget: an entity's first two positions (the second gives clients its speed), a
   posed one's (a pose goes with its position, and a missing pose means "parts gone"), a resting
-  one's refresh every `REST_REFRESH` snapshots, bosses and projectiles within 400 px of a player
-  (the first tier, in every snapshot), moving ones `MAX_AGE` (8) snapshots after the clients last
-  had them right, and the oldest (from 5 snapshots on) until an eighth of the moving ones is sent,
-  so that the 8-snapshot ones do not come due together (a wave's first snapshot sends everything);
-- then the others by priority while bytes are left: weight times snapshots since the clients had
-  it right. Weight: kind (the players' shots and bosses 4, enemies and their shots 2, others 1)
-  times distance (within 400 px of a player 4, beyond 1100 px of every player 0.25, else 1) times
-  speed (0.25 to 2, 1 at 300 px/s; the larger of its own and the one clients move it on with).
-  Only entities whose priority reaches an adaptive threshold get a sort key (about what fits);
-- then old-style rest confirmations while bytes are left.
+  one's refresh every `REST_REFRESH` snapshots, bosses and enemy projectiles within 400 px of a
+  player (the first tier, in every snapshot);
+- the other moving ones by priority while bytes are left, and at least `MIN_CHOSEN` (64) of them
+  past the budget if need be: weight times snapshots since the clients had it right. Weight: kind
+  (the players' shots and bosses 4, enemies and their shots 2, others 1) times distance (within
+  400 px of a player 4, beyond 1100 px of every player 0.25, else 1) times speed (0.25 to 2, 1 at
+  300 px/s; the larger of its own and the one clients move it on with). Only entities whose
+  priority reaches an adaptive threshold get a sort key (about what fits);
+- moving ones `MAX_AGE` (8) snapshots after the clients last had them right, and the oldest (of
+  any age) until an eighth of the moving ones (first tier aside) is sent in this snapshot, by
+  priority or for their age, so that the 8-snapshot ones do not come due together; past the
+  budget if need be;
+- old-style rest confirmations while bytes are left.
+
+**The players' own shots near a player** (a deviation from the brief, the maintainer's middle
+way): they are not first tier, which at 1300 entities held several hundred of them in every
+snapshot. They weigh the most (up to 32 a snapshot) and so lead the ranking: the 64 positions
+chosen by priority in every snapshot go to them in turn, so with n of them each goes about every
+n / 64 snapshots, and never later than every 8 (`MAX_AGE`). In `late_load` at 1300 entities they
+were at most 4 snapshots old.
 
 The weight and the first tier are worked out again every 4th snapshot (staggered by net id), and
-when an entity starts to move or was just sent unless it is first: a projectile that comes near a
+when an entity starts to move or was just sent unless it is first: an enemy shot that comes near a
 player is first within 4 snapshots, one that leaves stays first for up to 3. Animations and looks
 are captured for every entity as before; angles only with the position (`Facing.keep` holds the
-others', so an unchanged angle is not sent again). Bytes are counted as `Snapshot.encode` and
+others', so an unchanged angle is not sent again). `Facing`'s repeat of a changed angle (3
+snapshots) and its refresh (every 15) count snapshots, not sends: under the budget a changed angle
+goes out with the projectile's next position, maybe only once. Bytes are counted as `Snapshot.encode` and
 `var2bytes` write them, padding included; the looks, angles and FX are known only after the
 captures, so their bytes are guessed from the last snapshot and the least urgent positions chosen
 are taken back if the guess was short (`SnapshotBudget.fit`). `position_budget` 0 is the host
@@ -2713,16 +2728,19 @@ around render time has no position for an entity, `_moved_on` moves it toward th
 sent after render time at the speed that gets it there in time, or past the newest at the speed
 of its last two for at most `MAX_AGE + 1` snapshot intervals (at least 300 ms), and holds then. A
 change of course (a new position, a stop, a turn) is blended in over 100 ms and never takes it
-past the position it moves toward. A jump of more than 400 px between two positions waits at the
-older one and then jumps (a spawn marker starts again), whatever the time between them. Where
-every position kept is newer than render time (a render delay longer than 4 positions), the two
-snapshots' own positions are used as before. Entities with a position in both snapshots move as
-before.
+past the position it moves toward. For a unit or a spawn marker a jump of more than 400 px between
+two positions waits at the older one and then jumps (a spawn marker starts again), whatever the
+time between them; for a projectile only a jump faster than 6000 px/s does (the game's own fly at
+up to 3000 px/s, 800 px in 8 snapshots). Where every position kept is newer than render time (a
+render delay longer than 4 positions), the two snapshots' own positions are used as before.
+Entities with a position in both snapshots move as before, and their motion starts again from
+there the next time one is left out (a motion kept from before would draw it a step back).
 
 **Gate topics.**
 - Fairness: priority is weight times age, reset when sent; the 8-snapshot floor and the
-  oldest-first share spread the forced sends over the snapshots; ties turn with the snapshot
-  count. Under load, entities far from every player and slow ones go every 8 snapshots.
+  oldest-first share spread the forced sends over the snapshots (in `late_load` at 1300 entities
+  76 to 120 a snapshot, no bursts); ties turn with the snapshot count. Under load, entities far
+  from every player and slow ones go every 8 snapshots.
 - Hit numbers and pickups: entities stay listed, so every puppet exists and a damage event finds
   its target (suite `snapshot_budget`). Pickups read the puppets and the newest snapshot's
   positions; a slow item's speed is kept exactly (no longer rounded to 0 below 15 px/s), so the
@@ -2732,7 +2750,7 @@ before.
   positions and then jumping (up to 8 snapshots) in very large waves: the client must tell the two
   hosts apart to show them right, so the release with the budget bumps `Protocol.VERSION`.
 - The host report's 10 s line adds, while the budget was engaged: in how many snapshots, positions
-  sent and past the budget on average, and the oldest position in snapshots.
+  sent and forced (sent whatever the budget) on average, and the oldest position in snapshots.
 
 **Measured** (`late_load_tests.gd`, headless, each wave recorded with every position and then with
 the budget in the same run, 2026-12-01). Bytes without events mean (max); host build mean; client
