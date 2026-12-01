@@ -13,28 +13,31 @@
 # tools/check.sh -p, the game runs without MALLOC_PERTURB_ and with glibc's tcache: both slow
 # every allocation and distort the parse and deserialize times this measures.
 #
-# Usage: tools/run-state-replay.sh [-n repeat] [-s sequences] [-l label] [-m mod]... <saves dir>
-#            <out dir>
+# Usage: tools/run-state-replay.sh [-n repeat] [-s sequences] [-l label] [-u] [-m mod]...
+#            <saves dir> <out dir>
 #   <saves dir>  folder with run_*.json (the game's save format), read in descending name order;
 #                mounted read only and never copied. Never put such saves in the repo.
 #   -n  replays per sequence (default 3; times are the median per state)
 #   -s  comma-separated: saves, shop, levelup (default all)
 #   -l  the report's name (default docker)
+#   -u  survey on (REPLAY_SURVEY=1): what JSON would change and bin_keys keeps, per path
 #   -m  a mod folder or zip the saves need (repeatable)
 # Environment: CONTAINER as for tools/check.sh, REPLAY_TIMEOUT (seconds, default 3600).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$ROOT/reference/project.godot" ] || { echo "reference/ missing" >&2; exit 1; }
-usage="Usage: $0 [-n repeat] [-s sequences] [-l label] [-m mod folder or zip]... <saves dir> <out dir>"
+usage="Usage: $0 [-n repeat] [-s sequences] [-l label] [-u] [-m mod folder or zip]... <saves dir> <out dir>"
 repeat=3
 sequences=""
 replay_label="docker"
+survey=""
 mods=()
-while getopts "n:s:l:m:" opt; do
+while getopts "n:s:l:um:" opt; do
   case "$opt" in
     n) repeat="$OPTARG" ;;
     s) sequences="$OPTARG" ;;
     l) replay_label="$OPTARG" ;;
+    u) survey=1 ;;
     m) mods+=("$OPTARG") ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
@@ -83,7 +86,7 @@ name="run-state-replay-$$"
 watchdog=$!
 "$RUNTIME" run --rm --name "$name" "${run_as[@]}" -e HOME=/tmp \
   -e REPLAY_DATA=/data -e REPLAY_OUT=/out -e REPLAY_SEQUENCES="$sequences" \
-  -e REPLAY_REPEAT="$repeat" -e REPLAY_LABEL="$replay_label" \
+  -e REPLAY_REPEAT="$repeat" -e REPLAY_LABEL="$replay_label" -e REPLAY_SURVEY="$survey" \
   -v "$GAME:/proj${label:+:${label#,}}" --tmpfs "$empty_mods" \
   -v "$work/zips:/mods:ro$label" -v "$work/steam.tres:/proj/$STEAM_PROFILE:ro$label" \
   -v "$saves:/data:ro$label" -v "$out:/out$label" \

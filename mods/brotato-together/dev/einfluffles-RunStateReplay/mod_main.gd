@@ -15,11 +15,14 @@ extends Node
 #   REPLAY_REPEAT     replays per sequence (default 3): times are the median per state
 #   REPLAY_LABEL      the report's name (default "replay"; the runners pass docker or game-engine)
 #   REPLAY_SEED       seed of the game's random numbers before each capture (default 1)
+#   REPLAY_SURVEY     1: RunPartCodec's survey on (what JSON would change and bin_keys keeps, per
+#                     path; costs host time); its paths are printed and in the report's notes
 
 # Its scripts are loaded in _run, never preloaded: they preload brotato:together's run state
 # files, and tools/check-pair.sh and play-local.ps1 load every dev mod next to an older release
 # of brotato:together that lacks them (a parse error there turns mods off at the next boot).
 const DIR := "res://mods-unpacked/einfluffles-RunStateReplay/"
+const CODEC := "res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 const PREFIX := "REPLAY: "
 
 var _out := ""
@@ -50,6 +53,9 @@ func _run() -> void:
 	var sequences_script = load(DIR + "replay_sequences.gd")
 	var replay = load(DIR + "replay.gd")
 	var report = load(DIR + "replay_report.gd")
+	var codec = load(CODEC) if OS.get_environment("REPLAY_SURVEY") == "1" else null
+	if codec != null:
+		codec.set_survey(true)
 	var owned: Array = replay_dlcs.own_all().ids
 	ItemService.init_unlocked_pool()  # the shop's pools with them
 	var sequences = sequences_script.new(get_tree())
@@ -88,6 +94,15 @@ func _run() -> void:
 		var result := {"name": seq.name, "rows": replay.measure(seq, repeat)}
 		results.append(result)
 		print(PREFIX + report.line(result))
+	if codec != null:
+		var paths: Array = codec.surveyed()
+		sequences.notes.append(
+			"Survey (JSON would change, bin_keys keeps): %s"
+			% ("nothing" if paths.empty() else ", ".join(PoolStringArray(paths)))
+		)
+		print(PREFIX + "survey: %d paths" % paths.size())
+		for path in paths:
+			print(PREFIX + "survey: " + path)
 	var text: String = report.markdown(results, sequences.notes, label, repeat)
 	_write("report-%s.md" % label, text)
 	_write(

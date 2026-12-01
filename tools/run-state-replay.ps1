@@ -15,13 +15,15 @@
 # never copied.
 #
 # Usage: tools\run-state-replay.ps1 -Data <dir> [-Out <dir>] [-Repeat 3] [-Sequences saves,shop]
-#            [-Label game-engine] [-m <mod folder or zip>,...]
+#            [-Label game-engine] [-Survey] [-m <mod folder or zip>,...]
+#   -Survey  REPLAY_SURVEY=1: what JSON would change and bin_keys keeps, per path (in the report)
 param(
     [Parameter(Mandatory = $true)][string]$Data,
     [string]$Out = "",
     [int]$Repeat = 3,
     [string]$Sequences = "",
     [string]$Label = "game-engine",
+    [switch]$Survey,
     [Alias("m")][string[]]$Mods = @()
 )
 $ErrorActionPreference = "Stop"
@@ -109,6 +111,7 @@ $environment = [ordered]@{
     REPLAY_REPEAT = "$Repeat"
     REPLAY_SEQUENCES = $Sequences
     REPLAY_LABEL = $Label
+    REPLAY_SURVEY = $(if ($Survey) { "1" } else { "" })
 }
 $saved = @{}
 foreach ($key in $environment.Keys) {
