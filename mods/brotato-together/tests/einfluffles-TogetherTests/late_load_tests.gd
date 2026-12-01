@@ -80,6 +80,7 @@ const RECORD_MSEC := 5000
 const SETTLE_MSEC := 1500  # the crowd closes in and the bullets come before recording
 const PACKET_BYTES := 1200  # about what one UDP packet of Steam's carries
 const SNAPSHOT_HZ := 30
+const NEAR_SNAPSHOTS := 5  # BattleHost.WEIGH_EVERY + 1
 
 var _t: Node
 var _shots := []  # flying synthetic projectiles: [node, velocity, usec to pool it at]
@@ -142,13 +143,26 @@ func run(together: Node):
 			result.entities >= result.target * 0.85,
 			"%s: the host has %d entities on average" % [result.name, result.entities]
 		)
-	# Up to about 1000 entities the budget holds; past that the listing of every entity and the
-	# positions that keep each one within MAX_AGE need more (docs/implementation.md).
-	for result in results.slice(0, 1):
+	# Past about 1000 entities the positions sent whatever the budget need more than it (the
+	# listing of every entity, the first tier, MAX_AGE): the host's own choice keeps to it.
+	for result in results:
+		if result.engaged == 0:
+			continue
 		_t._check(
-			result.without_max <= budget,
-			"%s: without its events every snapshot is within the budget of %d B (at most %d)"
-			% [result.name, budget, result.without_max]
+			result.wrong.empty(),
+			(
+				"%s: the host counts each snapshot's bytes without events as they go out and"
+				+ " chooses none past %d B (engaged in %d) %s"
+			)
+			% [result.name, budget, result.engaged, result.wrong.slice(0, 3)]
+		)
+		_t._check(
+			result.first_seen > 0 and result.first_missed == 0,
+			(
+				"%s: every projectile moving near a player (for %d snapshots) is in the snapshot (%d"
+				+ " seen, %d missed)"
+			)
+			% [result.name, NEAR_SNAPSHOTS, result.first_seen, result.first_missed]
 		)
 	for result in results:
 		_t._check(
@@ -178,6 +192,8 @@ func _record(host: Node, spec: Dictionary):
 	var snapshots := []
 	var build_usec := []
 	var oldest := 0  # snapshots since the last position of a moving entity, when sent again
+	var near := {}  # net id -> [snapshots a projectile has moved near a player, its position]
+	var budget := {"engaged": 0, "wrong": [], "first_seen": 0, "first_missed": 0}
 	var frames := []  # the host's whole frames
 	var harness := []  # of which the top-ups and flights of this suite, per snapshot
 	var mix := {"enemies": [], "projectiles": [], "gold": [], "structures": []}
@@ -206,6 +222,7 @@ func _record(host: Node, spec: Dictionary):
 		build_usec.append(OS.get_ticks_usec() - started)
 		snapshots.append(bytes2var(var2bytes(message), false))
 		oldest = int(max(oldest, host._budget.stats.oldest))
+		_check_budget(main, host, message, near, budget)
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
 	start.types = {}
 	for path in host._types:
@@ -227,6 +244,7 @@ func _record(host: Node, spec: Dictionary):
 	result.build = _mean(build_usec) / 1000.0
 	result.build_p95 = _percentile(build_usec, 0.95) / 1000.0
 	result.oldest = oldest
+	result.merge(budget)
 	return {"start": start, "snapshots": snapshots, "result": result}
 
 
@@ -383,7 +401,7 @@ func _print_wire(spec: Dictionary, snapshots: Array, build_usec: Array) -> Dicti
 	for msg in snapshots:
 		sizes.append(var2bytes(msg).size())
 		var snap := Snapshot.parse(msg[1])
-		without.append(sizes[-1] - _events_bytes(snap.events))
+		without.append(sizes[-1] - SnapshotBudget.events_bytes(snap.events))
 		entities.append(snap.ids.size())
 		var flags: PoolByteArray = snap.flags
 		var resting := 0
@@ -525,6 +543,47 @@ func _print_summary(results: Array) -> void:
 		)
 
 
+# With the budget engaged: the host's count of the bytes against the wire and its choice against
+# the budget, and the projectiles that moved near a player for NEAR_SNAPSHOTS (the host weighs an
+# entity again every 4th snapshot) against the snapshot.
+func _check_budget(main: Node, host: Node, message: Array, near: Dictionary, budget: Dictionary):
+	var stats: Dictionary = host._budget.stats
+	var snap := Snapshot.parse(message[1])
+	var players := []
+	for player in main._players:
+		players.append(player.global_position)
+	var still_near := {}
+	for container in [main._player_projectiles, main._enemy_projectiles]:
+		if not is_instance_valid(container):
+			continue
+		for node in container.get_children():
+			if not node is Projectile or not node.has_meta(host.NET_ID_META):
+				continue
+			var closest := INF
+			for at in players:
+				closest = min(closest, node.global_position.distance_to(at))
+			if closest > SnapshotBudget.NEAR:
+				continue
+			var id: int = node.get_meta(host.NET_ID_META)
+			var before: Array = near.get(id, [0, null])
+			if before[1] == node.global_position:  # resting: clients have it where it is
+				continue
+			still_near[id] = [before[0] + 1, node.global_position]
+			if stats.engaged and still_near[id][0] >= NEAR_SNAPSHOTS:
+				var i := Snapshot.index_of(snap, id)
+				budget.first_seen += 1
+				if i < 0 or Snapshot.get_flags(snap.flags, i) & Snapshot.FLAG_REST:
+					budget.first_missed += 1
+	near.clear()
+	near.merge(still_near)
+	if not stats.engaged:
+		return
+	budget.engaged += 1
+	var wire: int = var2bytes(message).size() - SnapshotBudget.events_bytes(snap.events)
+	if wire != stats.bytes or wire > host.position_budget and stats.chosen > 0:
+		budget.wrong.append([wire, stats.bytes, stats.chosen])
+
+
 # S2's A/B: each wave recorded with every position (the host before S2) and with the budget, one
 # after the other in this run.
 func _print_budget(plain: Array, budgeted: Array) -> void:
@@ -542,17 +601,6 @@ func _print_budget(plain: Array, budgeted: Array) -> void:
 				a.without, a.without_max, b.without, b.without_max, b.oldest
 			]
 		)
-
-
-# The events section as Snapshot.encode writes it.
-static func _events_bytes(events: Array) -> int:
-	var buf := StreamPeerBuffer.new()
-	buf.put_u8(events.size())
-	var seq := 0
-	for event in events:
-		SnapshotEvents._put_event(buf, event, seq)
-		seq = Snapshot.number_seq(event, seq)
-	return buf.get_size()
 
 
 # "mean / 95th percentile / max"
