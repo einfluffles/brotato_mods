@@ -29,9 +29,13 @@ const MAX_INTERP_SPEED := 6000.0  # px/s
 # sends a moving entity's position every MAX_AGE snapshots at least.
 const MAX_MOVE_ON_MSEC := 9 * 1000.0 / 30.0
 # Between two positions sent a jump longer than this is not slid over: it waits at the older one,
-# then jumps (and a spawn marker starts again), whatever the time between them. Not for
-# projectiles: the game's own fly at up to 3000 px/s, only MAX_INTERP_SPEED holds for them.
+# then jumps (and a spawn marker starts again). Not for projectiles: the game's own fly at up to
+# 3000 px/s, only MAX_INTERP_SPEED holds for them.
 const TELEPORT_PX := 400.0
+# For a unit the limit grows with the time between the two (sent every MAX_AGE snapshots, a charge
+# goes far), up to UNIT_JUMP_PX. The game's fastest charges are about 1200 px/s.
+const UNIT_JUMP_SPEED := 2400.0  # px/s
+const UNIT_JUMP_PX := 1200.0
 const BLEND_MSEC := 100.0  # a correction (a stop, a turn) is blended in over this long
 const MAX_POOLED_PER_TYPE := 128  # non-Entity puppets (projectiles, gold, consumables)
 const BRACHIOSAURUS_FOOT := (
@@ -152,7 +156,8 @@ func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
 				at = motion[0] + motion[1] * clamp(rt - motion[2], 0.0, motion[4])
 			elif track != null:
 				var jump: float = INF if kind & KIND_PROJECTILE else TELEPORT_PX
-				at = _moved_on(id, track, rt, horizon, jump)
+				var jump_speed: float = UNIT_JUMP_SPEED if kind & KIND_UNIT else 0.0
+				at = _moved_on(id, track, rt, horizon, jump, jump_speed)
 				motion = _motions.get(id)
 				if at != null and at.distance_to(_last_positions.get(id, at)) > jump:
 					_last_positions.erase(id)  # see the teleport below
@@ -231,11 +236,13 @@ static func _rests(flags: PoolByteArray, i: int) -> bool:
 # Where an entity is at render time rt (host msec) from its track (Snapshot.resolve), or null
 # when every position kept is newer than rt (the caller takes the snapshots' own then). A change
 # of course (a new position, a stop, a turn) is blended in over BLEND_MSEC, a teleport (a jump
-# longer than `jump` px) is not.
-func _moved_on(id: int, track: Array, rt: float, horizon: float, jump := TELEPORT_PX):
+# longer than `jump` px, see _slides) is not.
+func _moved_on(
+	id: int, track: Array, rt: float, horizon: float, jump := TELEPORT_PX, jump_speed := 0.0
+):
 	var motion = _motions.get(id)
 	if motion == null or rt < motion[2] or rt >= motion[3] or track[-2] != motion[5]:
-		var next = _motion(track, rt, horizon, jump)
+		var next = _motion(track, rt, horizon, jump, jump_speed)
 		if next == null:
 			_motions.erase(id)
 			return null
@@ -265,9 +272,11 @@ static func _at(motion: Array, rt: float) -> Vector2:
 
 
 # Toward the next position sent after rt at the speed that takes it there in time, or past the
-# newest at the speed of the last two for at most horizon ms. A jump longer than `jump` px (or
-# faster than MAX_INTERP_SPEED) waits at the older position. See _motions for the entries.
-static func _motion(track: Array, rt: float, horizon: float, jump := TELEPORT_PX):
+# newest at the speed of the last two for at most horizon ms. A jump (_slides) waits at the older
+# position. See _motions for the entries.
+static func _motion(
+	track: Array, rt: float, horizon: float, jump := TELEPORT_PX, jump_speed := 0.0
+):
 	var newest: int = track[-2]
 	var k: int = track.size() - 2
 	while k >= 0 and track[k] > rt:
@@ -279,19 +288,22 @@ static func _motion(track: Array, rt: float, horizon: float, jump := TELEPORT_PX
 	var velocity := Vector2.ZERO
 	if k + 2 < track.size():
 		var span: int = track[k + 2] - t
-		if _slides(track[k + 3] - position, span, jump):
+		if _slides(track[k + 3] - position, span, jump, jump_speed):
 			velocity = (track[k + 3] - position) / float(span)
 		return [position, velocity, float(t), float(track[k + 2]), float(span), newest, Vector2(), 0.0]
 	if k >= 2:
 		var span: int = max(t - track[k - 2], 1)
-		if _slides(position - track[k - 1], span, jump):
+		if _slides(position - track[k - 1], span, jump, jump_speed):
 			velocity = (position - track[k - 1]) / float(span)
 	return [position, velocity, float(t), INF, horizon, newest, Vector2(), 0.0]
 
 
-static func _slides(moved: Vector2, msec: int, jump: float) -> bool:
+# Longer than `jump` px, or than jump_speed (px/s) over msec up to UNIT_JUMP_PX, or faster than
+# MAX_INTERP_SPEED: a jump.
+static func _slides(moved: Vector2, msec: int, jump: float, jump_speed := 0.0) -> bool:
 	var length := moved.length()
-	return length <= jump and length <= MAX_INTERP_SPEED * msec / 1000.0
+	var limit: float = max(jump, min(jump_speed * msec / 1000.0, UNIT_JUMP_PX))
+	return length <= limit and length <= MAX_INTERP_SPEED * msec / 1000.0
 
 
 # What a puppet needs every frame, decided once when it spawns.

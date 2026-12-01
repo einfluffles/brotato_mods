@@ -11,8 +11,8 @@ extends Reference
 #   left, and at least MIN_CHOSEN of them past the budget if need be (the players' own shots near
 #   a player weigh the most: they take turns in these);
 # - moving ones MAX_AGE snapshots after the clients last had them right, and the oldest until an
-#   eighth of the moving ones (first tier aside) is sent, so that the MAX_AGE ones do not come due
-#   together, past the budget if need be;
+#   eighth of the moving ones (first tier aside) is sent, before the priority picks, so that the
+#   MAX_AGE ones do not come due together, past the budget if need be;
 # - old-style rest confirmations while bytes are left.
 # BattleHost._list_entities sorts the entities into the lists (per entity, without calls),
 # choose() and fit() pick from them, decide() engages and releases.
@@ -105,37 +105,50 @@ static func weight(kind: float, near: float, moved: float) -> float:
 	return kind * clamp(moved / SPEED_UNIT, MIN_SPEED, MAX_SPEED)
 
 
-# Indices chosen by priority (most urgent first, then rest confirmations): while room (budget
-# bytes left after the forced positions) lasts, and at least MIN_CHOSEN. Adds to `due` the oldest
-# others until an eighth of the moving ones (first tier aside) is sent.
+# Adds to `due` the oldest others until an eighth of the moving ones (first tier aside) goes out,
+# whatever the priority picks: these are mostly young (the players' shots near a player). Returns
+# the indices chosen by priority (most urgent first, then rest confirmations): while room (budget
+# bytes left after the forced positions) lasts, and at least MIN_CHOSEN. When the threshold left
+# too few with a sort key for that, the oldest of the others make up the rest.
 func choose(room: int) -> Array:
-	var chosen := []
-	var taken := {}
-	room -= due.size() * POSITION_BYTES
-	if not others.empty():
-		others.sort()
-		for k in range(others.size() - 1, -1, -1):
-			if room < POSITION_BYTES and chosen.size() >= MIN_CHOSEN:
-				break
-			var index: int = others[k] & INDEX_MASK
-			chosen.append(index)
-			taken[index] = true
-			room -= POSITION_BYTES
-	if room >= POSITION_BYTES and waiting > 0:
-		threshold = 0.0
-	elif others.size() > 2 * chosen.size() + MIN_KEYS:
-		threshold = max(threshold * 1.25, MIN_THRESHOLD)
 	var moving: int = others.size() + waiting + due.size()
-	var short: int = int(ceil(moving / float(MAX_AGE))) - chosen.size() - due.size()
+	var short: int = int(ceil(moving / float(MAX_AGE))) - due.size()
+	var taken := {}
 	for age in range(MAX_AGE - 1, 0, -1):
 		if short <= 0:
 			break
 		for index in ages[age]:
 			if short <= 0:
 				break
+			due.append(index)
+			taken[index] = true
+			short -= 1
+	var oldest := taken.size()
+	room -= due.size() * POSITION_BYTES
+	var chosen := []
+	if not others.empty():
+		others.sort()
+		for k in range(others.size() - 1, -1, -1):
+			if room < POSITION_BYTES and chosen.size() >= MIN_CHOSEN:
+				break
+			var index: int = others[k] & INDEX_MASK
 			if not taken.has(index):
-				due.append(index)
-				short -= 1
+				chosen.append(index)
+				taken[index] = true
+				room -= POSITION_BYTES
+	var keyed := chosen.size()
+	if waiting > 0 and (room >= POSITION_BYTES or keyed < MIN_CHOSEN):
+		threshold = 0.0
+		for age in range(MAX_AGE - 1, 0, -1):
+			for index in ages[age]:
+				if room < POSITION_BYTES and chosen.size() >= MIN_CHOSEN:
+					break
+				if not taken.has(index):
+					chosen.append(index)
+					taken[index] = true
+					room -= POSITION_BYTES
+	elif others.size() > 2 * keyed + oldest + MIN_KEYS:
+		threshold = max(threshold * 1.25, MIN_THRESHOLD)
 	for index in spares:
 		if room < POSITION_BYTES:
 			break

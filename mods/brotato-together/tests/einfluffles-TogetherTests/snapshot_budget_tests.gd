@@ -2,14 +2,19 @@ extends Reference
 # Suite snapshot_budget: the host's position budget (sync/snapshot_budget.gd) and how a client
 # moves an entity on between its positions (sync/entity_mirror.gd).
 # - the client's motion on its own: a walker at 300 px/s sent every MAX_AGE snapshots at 30 and 15
-#   snapshots a second, one that stops, one that jumps
+#   snapshots a second, one that stops, one that jumps; a unit at 1800 px/s slides, one that
+#   teleports jumps
 # - a host battle under a full budget: every moving entity is sent within MAX_AGE snapshots, a
 #   boss and the projectiles near a player are in every snapshot, the host counts the bytes as they
-#   go out and its choice keeps to the budget without the events; replayed on a client, a shot at
-#   300 px/s stays within 16 px of the host's path, and a damage number finds an entity whose
-#   position the last snapshot left out
+#   go out and its choice keeps to the budget without the events; the players' own shots near a
+#   player take the MIN_CHOSEN picks and the positions forced for their age still spread over the
+#   snapshots; replayed on a client, a shot at 300 px/s stays within 16 px of the host's path, and
+#   a damage number finds an entity whose position the last snapshot left out
 # - with room for every position (as at 200 entities) the budget does not engage: every moving
 #   entity is sent every time and the bytes are those of the host without a budget
+# - stop-and-go under a tight budget: what the host books of each entity is what a client applying
+#   every snapshot has, across engaging and letting go
+# - a threshold that leaves fewer than MIN_CHOSEN with a sort key: the oldest make up the rest
 # - the host report's line while the budget is engaged
 # (late_load checks the first tier and the bytes at 800 and 1300 entities.)
 
@@ -30,9 +35,11 @@ const PuppetEntity := preload(
 const HostReport := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/host_report.gd")
 const SnapshotTests := preload("res://mods-unpacked/einfluffles-TogetherTests/snapshot_tests.gd")
 const SHOT := "res://projectiles/bullet_enemy/enemy_projectile.tscn"
+const OWN_SHOT := "res://projectiles/bullet/bullet_projectile.tscn"
 const BOSS := "res://entities/units/enemies/jungle/bosses/brachiosaurus/brachiosaurus.tscn"
 const FAR_SHOTS := 300
 const NEAR_SHOTS := 4
+const OWN_SHOTS := 120  # the players', near a player: more than MIN_CHOSEN
 const SPEED := 10.0  # px a snapshot: 300 px/s
 const SNAPSHOTS := 40
 const FULL_BUDGET := 1200  # B: room for a few dozen positions besides the listing
@@ -59,6 +66,8 @@ func run(together: Node):
 	yield(_test_full_budget(together), "completed")
 	yield(_test_roomy(together), "completed")
 	yield(_test_resting(together), "completed")
+	yield(_test_booked(together), "completed")
+	_test_few_keys()
 	_test_report()
 
 
@@ -117,6 +126,26 @@ func _test_motion() -> void:
 		jump.slid == 0 and jump.last == _host_at("teleport", JUMP_MSEC),
 		"one that jumps 1000 px waits, then jumps: %d positions between (%s)" % [jump.slid, jump.last]
 	)
+	var unit := [EntityMirror.TELEPORT_PX, EntityMirror.UNIT_JUMP_SPEED]
+	var dash := _play(30.0, "dash", sparse, 33, -1.0, unit[0], unit[1])
+	var frozen := _play(30.0, "dash", sparse, 33, -1.0, unit[0])
+	_t._check(
+		dash.worst <= PATH_TOLERANCE and frozen.worst > PATH_TOLERANCE,
+		(
+			"a unit at 1800 px/s sent every %d snapshots stays within %d px (%.1f px); a fixed %d px"
+			+ " jump rule would stop it (%.1f px)"
+		)
+		% [SnapshotBudget.MAX_AGE, PATH_TOLERANCE, dash.worst, unit[0], frozen.worst]
+	)
+	var leap := _play(30.0, "leap", [0, 1, 17, 18], 30, -1.0, unit[0], unit[1])
+	_t._check(
+		leap.slid == 0 and leap.last == _host_at("leap", JUMP_MSEC),
+		(
+			"a unit that teleports 1500 px between positions 16 snapshots apart waits, then jumps:"
+			+ " %d positions between (%s)"
+		)
+		% [leap.slid, leap.last]
+	)
 
 
 # Snapshots at hz with the entity's position in the ones listed in `sent`, rendered
@@ -126,14 +155,14 @@ func _test_motion() -> void:
 # (past STOP_MSEC's spot along the walk), slid (positions away from both ends of a jump), last.
 func _play(
 	hz: float, path: String, sent: Array, snapshots: int, horizon := -1.0,
-	jump := EntityMirror.TELEPORT_PX
+	jump := EntityMirror.TELEPORT_PX, jump_speed := 0.0
 ) -> Dictionary:
 	var cache := {}
 	var mirror = EntityMirror.new(null)
 	var interval := 1000.0 / hz
 	var result := {"worst": 0.0, "held": 0.0, "step": 0.0, "beyond": 0.0, "slid": 0, "shown": 0}
 	var walked: Vector2 = _host_at("stop", STOP_MSEC)
-	var ends: Array = [_host_at("teleport", 0), _host_at("teleport", JUMP_MSEC)]
+	var ends: Array = [_host_at(path, 0), _host_at(path, JUMP_MSEC)]
 	var held := Vector2.ZERO
 	var last = null
 	for n in snapshots:
@@ -152,7 +181,7 @@ func _play(
 		var track: Array = cache.tracks[7]
 		var rt := t - RENDER_DELAY_MSEC
 		while rt < t - RENDER_DELAY_MSEC + interval:
-			var at = mirror._moved_on(7, track, rt, limit, jump) if rt >= 0 else null
+			var at = mirror._moved_on(7, track, rt, limit, jump, jump_speed) if rt >= 0 else null
 			for k in range(track.size() - 2, -1, -2):
 				if track[k] <= rt:
 					held = track[k + 1]
@@ -179,8 +208,12 @@ static func _host_at(path: String, t: float) -> Vector2:
 		return walk * min(t, STOP_MSEC)
 	if path == "teleport":
 		return Vector2.ZERO if t < JUMP_MSEC else Vector2(1000, 0)
+	if path == "leap":
+		return Vector2.ZERO if t < JUMP_MSEC else Vector2(1500, 0)
 	if path == "fast":
 		return walk * 10.0 * t
+	if path == "dash":
+		return walk * 6.0 * t
 	return walk * t
 
 
@@ -201,6 +234,9 @@ func _test_full_budget(together: Node):
 		var offset := Vector2(150, 0).rotated(i * TAU / NEAR_SHOTS)
 		var across := offset.rotated(PI / 2).normalized() * SPEED / 2.0
 		near.append(_shoot(main, player + offset, across))
+	for i in OWN_SHOTS:  # around the player, within NEAR all along
+		var offset := Vector2(200 + (i % 4) * 30, 0).rotated(i * TAU / OWN_SHOTS)
+		_shoot(main, player + offset, offset.rotated(PI / 2).normalized() * SPEED / 2.0, OWN_SHOT)
 	var boss: Node = _t._spawn_on_host(
 		main._entity_spawner, BOSS, EntityType.BOSS, player + Vector2(250, 0)
 	)
@@ -217,7 +253,7 @@ func _test_full_budget(together: Node):
 		var message: Array = host._build_snapshot()
 		recorded.append(bytes2var(var2bytes(message), false))
 		var stats: Dictionary = host._budget.stats
-		counted.append([stats.bytes, stats.chosen, stats.engaged])
+		counted.append([stats.bytes, stats.chosen, stats.engaged, stats.due])
 		var t: int = Snapshot.parse(message[1]).t
 		for node in far.slice(0, 9):
 			var id: int = node.get_meta(host.NET_ID_META)
@@ -246,11 +282,16 @@ func _check_host(recorded: Array, ids: Dictionary, counted: Array) -> void:
 	var every := {"near": true, "boss": true}
 	var engaged := 0
 	var wrong := []
+	var due := []
+	var chosen := []
 	for n in recorded.size():
 		var snap := Snapshot.parse(recorded[n][1])
 		var bytes: int = var2bytes(recorded[n]).size() - SnapshotBudget.events_bytes(snap.events)
 		if counted[n][2]:
 			engaged += 1
+			if n >= 2:  # 0, 1: engaging
+				chosen.append(counted[n][1])
+				due.append(counted[n][3])
 			var past: bool = bytes > FULL_BUDGET and counted[n][1] > SnapshotBudget.MIN_CHOSEN
 			if bytes != counted[n][0] or past:
 				wrong.append([n, bytes, counted[n]])
@@ -278,6 +319,19 @@ func _check_host(recorded: Array, ids: Dictionary, counted: Array) -> void:
 		worst_gap <= SnapshotBudget.MAX_AGE,
 		"every moving shot is sent within %d snapshots (at most %d apart)"
 		% [SnapshotBudget.MAX_AGE, worst_gap]
+	)
+	_t._check(
+		not due.empty() and due.max() <= 2 * _mean(due) + 32,
+		(
+			"with %d of the players' shots near a player, the positions forced for their age spread"
+			+ " over the snapshots (%s)"
+		)
+		% [OWN_SHOTS, due]
+	)
+	_t._check(
+		not chosen.empty() and chosen.min() >= SnapshotBudget.MIN_CHOSEN,
+		"at least %d positions are chosen by priority in every snapshot (%s)"
+		% [SnapshotBudget.MIN_CHOSEN, chosen]
 	)
 	_t._check(every.boss, "the boss near a player is in every snapshot")
 	_t._check(every.near, "the shots near a player are in every snapshot")
@@ -505,6 +559,114 @@ func _test_resting(together: Node):
 	)
 
 
+# Resting shots and shots that stop and go each on its own beat (a tenth of them start and a tenth
+# stop in every snapshot), the budget engaged and let go every few snapshots: a client that takes
+# every snapshot (_check_booked) has what the host books after each one.
+func _test_booked(together: Node):
+	var host: Node = together.battle_host
+	var main: Node = yield(_battle(host), "completed")
+	var zone: Rect2 = ZoneService.get_current_zone_rect()
+	for i in RESTING / 2:
+		var at := zone.position + Vector2(60 + (i % 30) * 25, 600 + (i / 30) * 12)
+		_shoot(main, at, Vector2.ZERO)
+	var movers := []
+	for i in FAR_SHOTS:
+		var at := zone.position + Vector2(860 + (i % 10) * 25, 80 + (i / 10) * 12)
+		movers.append(_shoot(main, at, Vector2(0, SPEED)))
+	var budget: int = host.position_budget
+	var booked := {"engaged": 0, "released": 0, "wrong": []}
+	var cache := {}
+	for n in 2 * BURST:
+		host.position_budget = FULL_BUDGET if n % 16 < 9 else 0
+		yield(_t.get_tree().create_timer(1.0 / 30.0), "timeout")
+		for i in movers.size():
+			if ((n + i) / 5) % 2 == 0:
+				movers[i].global_position += Vector2(0, SPEED)
+		var message: Array = host._build_snapshot()
+		_check_booked(host, Snapshot.parse(message[1]), cache, booked)
+	host.position_budget = budget
+	host._end_battle()
+	_clear(host)
+	_t._check(
+		booked.engaged > 10 and booked.released > 10 and booked.wrong.empty(),
+		(
+			"a client that takes every snapshot has what the host books (%d engaged snapshots, %d"
+			+ " after letting go) %s"
+		)
+		% [booked.engaged, booked.released, booked.wrong.slice(0, 4)]
+	)
+
+
+# A lossless client (Snapshot.resolve of every snapshot) against the host after each one. Engaged:
+# each position the host books as the clients' newest is the client's, and one booked as resting
+# (speed 0) is not moved on by the client (its last two positions are equal). Not engaged: an
+# entity left out is where the host has it and is not moved on.
+func _check_booked(host: Node, view: Dictionary, cache: Dictionary, result: Dictionary) -> void:
+	var engaged: bool = host._budget.stats.engaged
+	var n: int = host._snapshot_count - 1
+	Snapshot.resolve(view, cache)
+	var tracks: Dictionary = cache.tracks
+	var rec: Dictionary = host.Rec
+	var records := {}
+	for record in host._records.values():
+		records[record[rec.ID]] = record
+	if engaged:
+		result.engaged += 1
+	elif host._budget.engaged_at >= 0:
+		result.released += 1
+	for i in view.ids.size():
+		var id: int = view.ids[i]
+		var record: Array = records[id]
+		var track = tracks.get(id)
+		var newest = track[-1] if track != null else null
+		var moves_on: bool = track != null and track.size() >= 4 and track[-1] != track[-3]
+		if engaged:
+			if record[rec.SENT_AT] < 0:
+				continue
+			var sent := Vector2(record[rec.SENT_X], record[rec.SENT_Y]) / Snapshot.POS_SCALE
+			if newest != sent:
+				result.wrong.append([n, id, "booked %s, client %s" % [sent, newest]])
+			elif record[rec.SENT_SPEED] == 0 and moves_on:
+				result.wrong.append([n, id, "booked resting, the client moves it on"])
+		elif Snapshot.get_flags(view.flags, i) & Snapshot.FLAG_REST:
+			var at := Vector2(record[rec.X], record[rec.Y]) / Snapshot.POS_SCALE
+			if newest != at or moves_on:
+				var what := "left out at %s, client %s, moves on %s" % [at, newest, moves_on]
+				result.wrong.append([n, id, what])
+
+
+# No room left, a threshold too high for MIN_CHOSEN: 30 with a sort key (age 2), 100 waiting at age
+# 5 and 300 at age 1. The quota takes the oldest 54, the keys go first, then the oldest without one.
+func _test_few_keys() -> void:
+	var budget = SnapshotBudget.new()
+	budget.begin([])
+	budget.threshold = 10.0
+	for index in 430:
+		var age := 2 if index < 30 else (5 if index < 130 else 1)
+		budget.ages[age].append(index)
+		if index < 30:
+			var fixed := int((30 - index) * SnapshotBudget.PRIORITY_SCALE)
+			budget.others.append((fixed << SnapshotBudget.PRIORITY_SHIFT) | index)
+	budget.waiting = 400
+	var chosen: Array = budget.choose(-100)
+	var seen := {}
+	for index in budget.due + chosen:
+		seen[index] = true
+	var keyed := range(30)
+	_t._check(
+		(
+			budget.due.size() == 54 and chosen.size() == SnapshotBudget.MIN_CHOSEN
+			and seen.size() == 54 + chosen.size() and chosen.slice(0, 29) == keyed
+			and chosen[30] == 84 and budget.threshold == 0.0
+		),
+		(
+			"with 30 sort keys and 400 waiting: %d due, %d chosen (keys first, then the oldest: %s),"
+			+ " the threshold back to %.1f"
+		)
+		% [budget.due.size(), chosen.size(), chosen.slice(28, 32), budget.threshold]
+	)
+
+
 # The window line gets the engaged snapshots' positions, those past the budget and the oldest.
 func _test_report() -> void:
 	var report = HostReport.new()
@@ -531,9 +693,10 @@ func _battle(host: Node):
 	return main
 
 
-func _shoot(main: Node, at: Vector2, velocity: Vector2) -> Node2D:
-	var node: Node2D = load(SHOT).instance()
-	main._enemy_projectiles.add_child(node)
+func _shoot(main: Node, at: Vector2, velocity: Vector2, scene := SHOT) -> Node2D:
+	var node: Node2D = load(scene).instance()
+	var own := scene == OWN_SHOT
+	(main._player_projectiles if own else main._enemy_projectiles).add_child(node)
 	PuppetEntity.puppetize(node)
 	node.global_position = at
 	node.rotation = velocity.angle()
