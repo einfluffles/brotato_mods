@@ -9,8 +9,13 @@ extends Node
 # - section PAUSE_BATTLE of the state stream while the battle is paused
 
 # What is known about a mirrored node once it has its net id (see _record): looked up per
-# snapshot instead of asking the node again.
-enum Rec { ID, TYPE, KIND, NODE, X, Y, STILL }
+# snapshot instead of asking the node again. X / Y: its position in the last snapshot, SENT_*:
+# the last one sent (SENT_AT: snapshot count, -1: never), SENT_SPEED: what the clients move it on
+# with (wire units per snapshot, -1 after the first), SYNCED: the last snapshot the clients had it
+# where it was, WEIGHT and VIEW (SEEN | FIRST): sync/snapshot_budget.gd's.
+enum Rec {
+	ID, TYPE, KIND, NODE, X, Y, STILL, SENT_X, SENT_Y, SENT_AT, SENT_SPEED, SYNCED, WEIGHT, VIEW
+}
 
 const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
@@ -34,6 +39,9 @@ const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_host.gd")
 const HostReport := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/host_report.gd")
+const SnapshotBudget := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot_budget.gd"
+)
 const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:BattleHost"
 const BATTLE_SCENE := "res://main.tscn"
@@ -57,6 +65,16 @@ const KIND_POSE := 4  # its scene has parts that sync/pose.gd captures
 const KIND_LOOK := 8  # can show a lasting look (sync/looks.gd)
 const KIND_FACING := 16  # a projectile whose rotation is sent (sync/facing.gd)
 const KIND_REVIVES := 32  # dead is a state it comes back from (Scapegoat): stays in snapshots
+const KIND_BOSS := 64  # bosses and elites: first for a position (sync/snapshot_budget.gd)
+const KIND_PROJECTILE := 128
+const KIND_SHOT := 256  # a player's projectile
+const SENDS := 1  # per entity of a snapshot being built: its position goes out
+const SEEN := 2  # it is in a player's view
+const FIRST := 4  # its position goes before the others' (a boss, a projectile near a player)
+const WEIGH_EVERY := 4  # snapshots
+const POSITION_BYTES := SnapshotBudget.POSITION_BYTES
+const NEAR_2 := SnapshotBudget.NEAR * SnapshotBudget.NEAR
+const VIEW_RADIUS_2 := SnapshotBudget.VIEW_RADIUS * SnapshotBudget.VIEW_RADIUS
 # Snapshot time runs with the simulation; it is set back onto the wall clock when they part
 # (a pause, a long hitch, a host that cannot keep 8 physics steps per frame).
 const MAX_CLOCK_DRIFT_MSEC := 250.0
@@ -68,6 +86,7 @@ var snapshot_bytes := 0  # size of the last snapshot, for the lobby page
 var pause_control: Node = null  # who paused (section PAUSE_BATTLE)
 var run_sender = null  # RunSender (sync/run_sender.gd), shared with ShopSync and UpgradesSync
 var runtime_scenes = null  # RuntimeScenes (sync/runtime_scenes.gd)
+var position_budget := SnapshotBudget.BUDGET_BYTES  # 0: every position, as before (tests' A/B)
 
 var _main: Node = null
 var _battle_live := false  # between _start_battle and _end_battle
@@ -92,6 +111,7 @@ var _facing = Facing.new()
 var _battle_scene = BattleScene.new()  # weapons at wave start, sent speeds
 var _fx = FxHost.new()  # code-made visual nodes (watching from main's ready)
 var _report = HostReport.new()  # telemetry lines in the host's log
+var _budget = SnapshotBudget.new()  # which positions a snapshot carries
 var _run_cache = RunCache.new("battle")  # the run of the BATTLE_START being sent, in parts
 var _entry_id := 0  # the battle scene whose entry _run_cache holds the run of (0: none)
 
@@ -175,6 +195,7 @@ func _start_battle(main: Node) -> void:
 	main.connect("tree_exited", self, "_on_battle_scene_exited", [_battle_id], CONNECT_ONESHOT)
 	_paused = false
 	_events.clear()
+	_budget = SnapshotBudget.new()
 	_anim_mirror = AnimMirror.new()
 	_feedback = FeedbackMirror.new()
 	_numbers = HitNumbers.new()
@@ -430,10 +451,11 @@ func _build_snapshot() -> Array:
 	var wave_timer = _main.get("_wave_timer")
 	view.wave_time_left = wave_timer.time_left if wave_timer != null else 0.0
 	# Grouped by type (types travel as runs) in the order the types first appear, so bosses stay
-	# first; ids sorted inside a group (they travel as deltas).
-	var groups := {}  # type idx -> net ids
+	# first; ids sorted inside a group (they travel as deltas). A group holds
+	# (net id << 16) | index in recs.
+	var groups := {}  # type idx -> packed net ids
 	var order := []
-	var by_id := {}  # net id -> record
+	var recs := []
 	var records := {}
 	for node in _tracked_nodes():
 		if not is_instance_valid(node):
@@ -455,82 +477,36 @@ func _build_snapshot() -> Array:
 			group = []
 			groups[type_idx] = group
 			order.append(type_idx)
-		group.append(record[Rec.ID])
-		by_id[record[Rec.ID]] = record
-	var flags := []
-	var ids := PoolIntArray()
-	var types := PoolIntArray()
-	var positions := PoolVector2Array()
-	var live := {}
-	for type_idx in order:
-		var group: Array = groups[type_idx]
-		group.sort()
-		for net_id in group:
-			var record: Array = by_id[net_id]
-			var node: Node2D = record[Rec.NODE]
-			var kind: int = record[Rec.KIND]
-			var position: Vector2 = node.global_position
-			live[net_id] = true
-			ids.append(net_id)
-			types.append(type_idx)
-			positions.append(position)
-			# Facing is host state: behaviors turn units toward their target, and knockback would
-			# flip a puppet that faced its interpolated motion (JumpAttackBehavior turns it toward
-			# its landing spot). Hidden: e.g. stampede dinos before their charge.
-			var node_flags := 0 if node.visible else Snapshot.FLAG_HIDDEN
-			if kind & KIND_UNIT:
-				var sprite = node.sprite
-				if sprite != null:
-					if sprite.scale.x < 0:
-						node_flags |= Snapshot.FLAG_FACING_LEFT
-					if sprite.flip_h:
-						node_flags |= Snapshot.FLAG_FLIP_H
-			if kind & KIND_ENTITY:
-				_anim_mirror.capture(node, net_id, _events)
-			if kind & KIND_LOOK:
-				var entity: bool = kind & KIND_ENTITY
-				var unit: bool = kind & KIND_UNIT
-				_looks.capture(node, net_id, ids.size() - 1, _snapshot_count, entity, unit)
-			if kind & KIND_FACING:
-				_facing.capture(node, net_id, ids.size() - 1, _snapshot_count)
-			var posed := false
-			if kind & KIND_POSE:
-				var pose: PoolRealArray = _pose.capture(node)
-				if not pose.empty():
-					view.poses[ids.size() - 1] = pose
-					posed = true
-			# Unmoved for REST_AFTER snapshots: the position is left out (clients keep the last
-			# one), except in a refresh every REST_REFRESH snapshots for clients that missed it.
-			if not posed:
-				var x := int(round(position.x * Snapshot.POS_SCALE))
-				var y := int(round(position.y * Snapshot.POS_SCALE))
-				if x != record[Rec.X] or y != record[Rec.Y]:
-					record[Rec.X] = x
-					record[Rec.Y] = y
-					record[Rec.STILL] = 0
-				else:
-					record[Rec.STILL] += 1
-					if (
-						record[Rec.STILL] >= REST_AFTER
-						and (_snapshot_count + net_id) % REST_REFRESH != 0
-					):
-						node_flags |= Snapshot.FLAG_REST
-			flags.append(node_flags)
+		group.append((record[Rec.ID] << 16) | recs.size())
+		recs.append(record)
+	var listed := _list_entities(view, order, groups, recs)
+	var entries: Array = listed[0]
+	var states: PoolByteArray = listed[1]
+	var flags: Array = listed[2]
+	var sends: Array = listed[3]  # indices of the positions sent whatever the budget
+	var budget := position_budget
+	var chosen := []
+	var base := 0
+	if budget > 0:
+		base = SnapshotBudget.base_bytes(view.players, listed[4], listed[5], entries.size(), view.poses)
+		var room: int = budget - base - _budget.guess_extras(budget) - sends.size() * POSITION_BYTES
+		chosen = _budget.choose(room)
+		for index in _budget.due:
+			states[index] |= SENDS
+		for index in chosen:
+			states[index] |= SENDS
+	_capture_entities(entries, states, budget > 0)
 	_records = records
 	_fresh_ids.clear()
-	_live_ids = live
+	_live_ids = listed[6]
 	_anim_mirror.end_snapshot()
-	view.ids = ids
-	view.types = types
-	view.positions = positions
-	view.flags = Snapshot.pack_flags(flags)
 	# Nobody to send it to: new FX nodes wait in FxHost's pending list.
 	var fx_wanted := false
 	for steam_id in session.peers:
 		fx_wanted = fx_wanted or session.peers[steam_id].ready
 	view["fx"] = (
 		_report.capture_fx(
-			_fx, _main, live, _snapshot_count, funcref(self, "_type_idx"),
+			_fx, _main, _live_ids, _snapshot_count, funcref(self, "_type_idx"),
 			funcref(self, "_on_fx_template")
 		)
 		if fx_wanted
@@ -542,9 +518,238 @@ func _build_snapshot() -> Array:
 	_numbers.sent(view.events)
 	view["looks"] = _looks.end_snapshot()
 	view["angles"] = _facing.end_snapshot()
+	if budget > 0:
+		for index in _fit(base, view, sends.size(), chosen):
+			states[index] &= ~SENDS
+	_budget.stats.budget = budget
+	_budget.stats.forced = sends.size() + _budget.due.size()
+	_budget.stats.sent = _budget.stats.forced + chosen.size()
+	_budget.stats.oldest = 0
+	if budget > 0:
+		for list in [sends, _budget.due, chosen]:
+			for index in list:
+				_note_sent(entries[index])
+	for index in entries.size():
+		if not states[index] & SENDS:
+			flags[index] |= Snapshot.FLAG_REST
+	view.flags = Snapshot.pack_flags(flags)
 	_events = []
 	_snapshot_count += 1
 	return [Protocol.Msg.SNAPSHOT, Snapshot.encode(view)]
+
+
+# Lists every entity in wire order (ids, types, positions and poses into the view) and sorts the
+# moving ones into the budget's lists (sync/snapshot_budget.gd). Per entity, so without calls.
+# Returns [records by index, SEEN / SENDS per index, flags, indices sent whatever the budget,
+# type runs, bytes of the ids, live net ids].
+func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Array) -> Array:
+	var budget_on := position_budget > 0
+	_budget.begin(_main, view.players)
+	var view_rect: Rect2 = _budget.view_rect
+	var players_at: Array = _budget.players_at
+	var first: Array = _budget.first
+	var others: Array = _budget.others
+	var ages: Array = _budget.ages
+	var due: Array = _budget.due
+	var spares: Array = _budget.spares
+	var threshold: float = _budget.threshold
+	var waiting := 0
+	var count := _snapshot_count
+	var entries := []
+	var states := PoolByteArray()
+	var flags := []
+	var sends := []
+	var runs := []
+	var ids_bytes := 0
+	var ids := PoolIntArray()
+	var types := PoolIntArray()
+	var positions := PoolVector2Array()
+	var live := {}
+	var index := -1
+	var previous := 0
+	for type_idx in order:
+		var group: Array = groups[type_idx]
+		group.sort()
+		runs.append(type_idx)
+		runs.append(group.size())
+		for packed in group:
+			var record: Array = recs[packed & 0xFFFF]
+			var net_id: int = packed >> 16
+			var node: Node2D = record[Rec.NODE]
+			var kind: int = record[Rec.KIND]
+			var position: Vector2 = node.global_position
+			index += 1
+			live[net_id] = true
+			ids.append(net_id)
+			types.append(type_idx)
+			positions.append(position)
+			entries.append(record)
+			# As Snapshot.encode writes them: 1 byte for a delta of 0 to 63.
+			var delta := net_id - previous
+			ids_bytes += 1 if delta >= 0 and delta < 64 else SnapshotBudget.id_bytes(delta)
+			previous = net_id
+			# Facing is host state: behaviors turn units toward their target, and knockback would
+			# flip a puppet that faced its interpolated motion (JumpAttackBehavior turns it toward
+			# its landing spot). Hidden: e.g. stampede dinos before their charge.
+			var node_flags := 0 if node.visible else Snapshot.FLAG_HIDDEN
+			if kind & KIND_UNIT:
+				var sprite = node.sprite
+				if sprite != null:
+					if sprite.scale.x < 0:
+						node_flags |= Snapshot.FLAG_FACING_LEFT
+					if sprite.flip_h:
+						node_flags |= Snapshot.FLAG_FLIP_H
+			flags.append(node_flags)
+			var state := 0
+			if kind & KIND_POSE:  # a pose goes with its position; no pose means its parts are gone
+				var pose: PoolRealArray = _pose.capture(node)
+				if not pose.empty():
+					view.poses[index] = pose
+					state = SENDS
+			var x := int(round(position.x * Snapshot.POS_SCALE))
+			var y := int(round(position.y * Snapshot.POS_SCALE))
+			var speed: int = abs(x - record[Rec.X]) + abs(y - record[Rec.Y])
+			if speed != 0:
+				record[Rec.X] = x
+				record[Rec.Y] = y
+				record[Rec.STILL] = 0
+			else:
+				record[Rec.STILL] += 1
+			if not budget_on:  # as before the budget: SENT_* and SYNCED are not kept
+				if state != 0 or record[Rec.STILL] < REST_AFTER or (count + net_id) % REST_REFRESH == 0:
+					state = SENDS
+					sends.append(index)
+				states.append(state)
+				continue
+			# Where the clients have it and not moving on: unmoved for REST_AFTER snapshots it is
+			# left out, except in a refresh every REST_REFRESH snapshots for clients that missed it.
+			var moving := false
+			if state != 0 or record[Rec.SENT_AT] < 0 or record[Rec.SENT_SPEED] < 0:
+				state = SENDS  # its first position, and its second: the speed clients move it on at
+			elif x == record[Rec.SENT_X] and y == record[Rec.SENT_Y] and record[Rec.SENT_SPEED] == 0:
+				if record[Rec.STILL] >= REST_AFTER:
+					if (count + net_id) % REST_REFRESH == 0:
+						state = SENDS
+				else:
+					spares.append(index)
+			else:
+				moving = true
+			if not moving:
+				record[Rec.SYNCED] = count
+				if state != 0:
+					sends.append(index)
+				states.append(state | (SEEN if view_rect.has_point(position) else 0))
+				continue
+			# Priority: weight (kind * distance * speed) * snapshots since the clients had it right.
+			# The weight is worked out when it starts to move or was just sent and every WEIGH_EVERY
+			# snapshots (staggered by net id).
+			if record[Rec.SYNCED] == count - 1 or (count + net_id) % WEIGH_EVERY == 0:
+				var near := INF
+				for at in players_at:
+					var d: float = position.distance_squared_to(at)
+					if d < near:
+						near = d
+				var weight := SnapshotBudget.KIND_OTHER
+				if kind & (KIND_SHOT | KIND_BOSS):
+					weight = SnapshotBudget.KIND_FIRST
+				elif kind & (KIND_UNIT | KIND_PROJECTILE):
+					weight = SnapshotBudget.KIND_HOSTILE
+				var found := 0
+				if near <= VIEW_RADIUS_2 or view_rect.has_point(position):
+					found = SEEN
+				if near <= NEAR_2:
+					weight *= SnapshotBudget.NEAR_FACTOR
+					if kind & KIND_PROJECTILE:
+						found |= FIRST
+				elif found == 0:
+					weight *= SnapshotBudget.AWAY_FACTOR
+				if kind & KIND_BOSS:
+					found |= FIRST
+				var moved: float = max(speed, record[Rec.SENT_SPEED]) / SnapshotBudget.SPEED_UNIT
+				record[Rec.WEIGHT] = weight * clamp(
+					moved, SnapshotBudget.MIN_SPEED, SnapshotBudget.MAX_SPEED
+				)
+				record[Rec.VIEW] = found
+			var sight: int = record[Rec.VIEW]
+			states.append(sight & SEEN)
+			var age: int = count - record[Rec.SYNCED]
+			if age >= SnapshotBudget.MAX_AGE:
+				due.append(index)
+				continue
+			if age >= SnapshotBudget.OLD_AGE:
+				ages[age].append(index)
+			var priority: float = record[Rec.WEIGHT] * age
+			if sight & FIRST or priority >= threshold:
+				var fixed := int(min(priority * SnapshotBudget.PRIORITY_SCALE, SnapshotBudget.MAX_PRIORITY))
+				var key: int = (
+					(fixed << SnapshotBudget.PRIORITY_SHIFT)
+					| (((net_id * 7 + count) & SnapshotBudget.INDEX_MASK) << SnapshotBudget.TURN_SHIFT)
+					| index
+				)
+				if sight & FIRST:
+					first.append(key | SnapshotBudget.FIRST_TIER)
+				else:
+					others.append(key)
+			else:
+				waiting += 1
+	_budget.waiting = waiting
+	view.ids = ids
+	view.types = types
+	view.positions = positions
+	return [entries, states, flags, sends, runs, ids_bytes, live]
+
+
+# Animations and looks of the entities the players see or get a position of, angles of those that
+# get a position (of all of them without a budget).
+func _capture_entities(entries: Array, states: PoolByteArray, budget_on: bool) -> void:
+	var count := _snapshot_count
+	for index in entries.size():
+		var state: int = states[index] if budget_on else SENDS
+		if state == 0:
+			continue
+		var record: Array = entries[index]
+		var node: Node2D = record[Rec.NODE]
+		var kind: int = record[Rec.KIND]
+		var net_id: int = record[Rec.ID]
+		if kind & KIND_ENTITY:
+			_anim_mirror.capture(node, net_id, _events)
+		if kind & KIND_LOOK:
+			var entity: bool = kind & KIND_ENTITY
+			var unit: bool = kind & KIND_UNIT
+			_looks.capture(node, net_id, index, count, entity, unit)
+		if kind & KIND_FACING and state & SENDS:
+			_facing.capture(node, net_id, index, count)
+
+
+# The looks, angles and FX are known now: if the guess of their bytes was short, the last chosen
+# positions (the least urgent) wait for the next snapshot. Returns them, taken out of chosen.
+func _fit(base: int, view: Dictionary, forced: int, chosen: Array) -> Array:
+	var extras := SnapshotBudget.extra_bytes(view.looks, view.angles, view.fx)
+	_budget.note_extras(extras)
+	var positions: int = forced + _budget.due.size() + chosen.size()
+	var over: int = base + extras + positions * POSITION_BYTES - position_budget
+	var dropped := []
+	while over > 0 and not chosen.empty():
+		dropped.append(chosen.pop_back())
+		over -= POSITION_BYTES
+		positions -= 1
+	_budget.stats.bytes = base + extras + positions * POSITION_BYTES
+	return dropped
+
+
+func _note_sent(record: Array) -> void:
+	var x: int = record[Rec.X]
+	var y: int = record[Rec.Y]
+	var at: int = record[Rec.SENT_AT]
+	var speed := -1  # one position: no speed yet
+	if at >= 0:
+		speed = (abs(x - record[Rec.SENT_X]) + abs(y - record[Rec.SENT_Y])) / max(1, _snapshot_count - at)
+		_budget.stats.oldest = int(max(_budget.stats.oldest, _snapshot_count - record[Rec.SYNCED]))
+	record[Rec.SENT_X] = x
+	record[Rec.SENT_Y] = y
+	record[Rec.SENT_AT] = _snapshot_count
+	record[Rec.SYNCED] = _snapshot_count
+	record[Rec.SENT_SPEED] = speed
 
 
 func _fx_template_body(idx: int) -> Dictionary:
@@ -568,6 +773,10 @@ func _record(node: Node, key: int) -> Array:
 	if node is Scapegoat:
 		# It dies (plays "dead") and rises again on the same node: one net id, one puppet.
 		kind |= KIND_REVIVES
+	if node is Boss:
+		kind |= KIND_BOSS
+	if node is Projectile:
+		kind |= KIND_PROJECTILE | (KIND_SHOT if node is PlayerProjectile else 0)
 	_feedback.track(node)
 	var layout: Dictionary = _pose.layout(node)
 	if not layout.parts.empty() or layout.group != Pose.Group.NONE:
@@ -576,8 +785,9 @@ func _record(node: Node, key: int) -> Array:
 		kind |= KIND_FACING  # a laser's aim is a pose value
 	if Looks.can_have_look(node):
 		kind |= KIND_LOOK
-	# X / Y: no position yet (out of the wire's range), so the first snapshot never rests.
-	return [node.get_meta(NET_ID_META), _type_idx(_type_key(node)), kind, node, 1 << 20, 0, 0]
+	# X / Y: no position yet (out of the wire's range); never sent: the first snapshot sends it.
+	var record := [node.get_meta(NET_ID_META), _type_idx(_type_key(node)), kind, node, 1 << 20, 0]
+	return record + [0, 1 << 20, 0, -1, 0, -1, 0.0, 0]
 
 
 func _capture_players() -> Array:
