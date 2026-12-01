@@ -10,8 +10,8 @@ extends Reference
 # entries cannot be expanded (an item id this game has another base for), drops the part and asks
 # the host for it again (Msg.RUN_NEED), once until a whole part of that key arrives. hash() does
 # not tell every value from every other (null from false, for one: docs/implementation.md,
-# "Patches"): a wrong patch with such a difference passes the check and stays until the part
-# changes again.
+# "Patches"): a wrong patch with such a difference passes the check, and the wrong value stays
+# through later patches until one rewrites it or the part comes whole (a resync).
 #
 # Hot values: a player part ("p<N>") made by patches that touched only HOT's keys since the
 # version state_for last built that player from sets those values on its PlayerRunData, as

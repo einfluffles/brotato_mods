@@ -1011,7 +1011,7 @@ func _late_numbers():
 	seed(1)
 	captured.append(sequences.capture_levelup())
 	for seq in captured:
-		var result := {"name": "late " + seq.name, "rows": Replay.measure(seq, 1)}
+		var result := {"name": "late " + seq.name, "rows": Replay.measure(seq, 5)}
 		print("  info: " + ReplayReport.line(result))
 		for row in result.rows:
 			print(

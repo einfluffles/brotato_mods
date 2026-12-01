@@ -1253,14 +1253,18 @@ deep, the patch is malformed or does not fit the base (`RunDiff.try_apply`'s rea
 the base id is missing, or the result does not hash as the host's. A part whose entries cannot be
 expanded (an id whose base differs here, below) is dropped and asked for the same way, with those ids
 in `full`. The host forgets that key for the peer and marks the shop and the level-up sections dirty
-for it when they are active (`StateStream.resend`): the next body carries the part whole. With
-neither active (the body was a `BATTLE_START`, or the screen closed meanwhile) it queues a full
-resync for that peer, which sends `BATTLE_START` again with every part whole. A shop or panels body
-that lacks only parts asked for less than 3 s ago waits for them; any other missing part, or one
-asked for longer ago, still asks for a full resync (`RunStore.take`). A `BATTLE_START` never waits:
-no screen resends it, so a part it lacks, or one dropped when its run is read, asks for a full
-resync at once (`BattleRun`). The host logs a warning per request ("Peer ... asked for run parts
-[p0] again ..."), the client one per dropped part with the reason; a clean session has none.
+for it when they are active (`StateStream.resend` asks the provider for its key at once, not the
+last check's): the next body carries the part whole. With neither active (the body was a
+`BATTLE_START`, or the screen closed meanwhile) it queues a full resync for that peer, which sends
+`BATTLE_START` again with every part whole. A shop or panels body that lacks only parts asked for
+less than 3 s ago waits for them; any other missing part, or one asked for longer ago, still asks
+for a full resync (`RunStore.take`). A `BATTLE_START` never waits: no screen resends it, so a part
+it lacks, or one dropped when its run is read, asks for a full resync at once (`BattleRun`); a
+run that is complete and readable but makes no run state asks once per run, then only logs. A
+client's resync asked for within a second of the last one goes out when the second has passed
+(`Session.process_resyncs`), instead of being dropped. The host logs a warning per request ("Peer
+... asked for run parts [p0] again ...", at most one per peer every 10 s with the count of the
+others), the client one per dropped part with the reason; a clean session has none.
 
 A whole part replaces a stored version of the same id that patches made or whose bytes differ (a
 resync then mends what `hash()` let through, and a peer's variant replaces the shared text); an
@@ -1273,7 +1277,8 @@ a `run_for` whose body never went out is not recorded by a later send.
 **What the check does not see.** The patched copy is compared by `hash()`, which does not tell
 `null` from `false` or `0`, `true` from `1`, `-0.0` from `0.0`, ints past 32 bits apart, and mixes
 containers linearly (see [Patches](#patches)). A wrong patch that leaves `null` where `false` belongs
-passes the check, and the client keeps that value until the part changes again. The base id is
+passes the check, and the client keeps that wrong value through later patches (they patch its copy)
+until one of them rewrites that value or the part comes whole, as on a resync. The base id is
 compared exactly, so a patch is never applied to another version. R5 adds a check over the bytes.
 
 **Items by id.** `RunCache.update` compacts a part only after its hash changed (R2 measured 30 to 44
@@ -1282,7 +1287,10 @@ check once per id and peer, with the first part that names it. A client whose ow
 resource changed at run time, another version of a mod) cannot expand that entry: it asks for the
 part again with the id in `full`, and from then on the host sends that peer a variant of every part
 naming such an id: the entry's text parsed, expanded with the host's own bases and compacted again
-with the peer's full ids, under the same part id. Only such peers pay for variants.
+with the peer's full ids, under the same part id. Only such peers pay for variants. The host takes
+only ids of at most 128 characters that a part it offers or the peer holds names, so a client
+cannot make it build variants for ids of its own choosing. A provider's body takes no base checks
+(`RunCache.all()`; `all(true)` for a client with nothing): `run_for` replaces its run per peer.
 
 **Expanding a patched part.** A patched gear or shop part is expanded from its base's expansion:
 only the entries the patch touched go through `RunGearIds.expand_part`, the rest are shared with the
@@ -1320,25 +1328,28 @@ ones alive), shared between peers on the same version. The client keeps two vers
 before; a patched version shares its unchanged subtrees with its base, in the parse and in the
 expansion.
 
-**Measured** (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6, one replay, other
-checks running on the same machine; the acceptance numbers in the plan need the maintainer's saves).
-On the fixture run (both DLCs, cursed, mutated and foreign-mod items): every state of the three
-sequences exact, none asked for again; the shop's later states 76.5 KB to 13 KB, the level-up
-panels' 28.3 KB to 4.8 KB. On the fixture with a late run's gear (240 items per player, every other
-one cursed, the same seeded states before and after):
+**Measured** (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6, other checks running
+on the same machine; the acceptance numbers in the plan need the maintainer's saves). On the
+fixture run (both DLCs, cursed, mutated and foreign-mod items): every state of the three sequences
+exact, none asked for again; the shop's later states 76.5 KB to 13 KB, the level-up panels' 28.3
+KB to 4.8 KB. On the fixture with a late run's gear (240 items per player, every other one cursed,
+the same seeded states before and after; before: one replay, after: the median of 5, whose first
+replay also runs the oracle and is slower):
 
 | sequence | later bytes | host ms later | client parse ms later | client deserialize ms later |
 |---|---|---|---|---|
-| saves (wave to wave, 3) | 80.4 KB to 2.0 KB | 42.2 to 69.8 | 21.9 to 2.0 | 27.4 to 14.9 |
-| shop (16) | 194.6 KB to 30.5 KB | 129.2 to 168.0 | 66.1 to 42.4 | 111.2 to 74.2 |
-| level-up panels (10) | 91.9 KB to 4.8 KB | 69.2 to 98.3 | 21.1 to 4.1 | 67.0 to 35.4 |
+| saves (wave to wave, 3) | 80.4 KB to 2.1 KB | 42.2 to 66.3 | 21.9 to 1.6 | 27.4 to 12.7 |
+| shop (16) | 194.6 KB to 30.9 KB | 129.2 to 143.1 | 66.1 to 34.1 | 111.2 to 57.4 |
+| level-up panels (10) | 91.9 KB to 4.8 KB | 69.2 to 78.8 | 21.1 to 3.1 | 67.0 to 29.5 |
 
 An xp step: 7.3 KB to about 500 B, and 0.7 ms on the client (parse and set). Two things keep the
-shop's parse high on this run: two items the game removes from the middle of a player's list (one
-on a reroll, one on a buy) while appending at the end, which `RunDiff`'s one splice per array
-cannot express in under half the part, so `g<N>` goes whole twice (about 11 KB and 11 ms each);
-and the base checks of ids the shop offers for the first time in a session (about 0.5 ms per id
-here, 4.3 ms over the sequence; the replay's client is new for every sequence).
+shop's parse high on this run. Twice (a reroll, a buy) the game removes an item from the middle of
+a player's list and appends at the end: the list keeps its size, so `RunDiff` patches it element by
+element, and every element after the removed one has moved by one place. That patch is not under
+half the part, so `g<N>` goes whole (about 11 KB and 11 ms each). A diff that matches shifted
+elements changes the patch format (R5). And the base checks of ids the shop offers for the first
+time in a session (about 0.5 ms per id here, 4.2 ms over the sequence; the replay's client is new
+for every sequence).
 
 #### bin_keys on the wire
 
