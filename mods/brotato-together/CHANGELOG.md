@@ -10,50 +10,27 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
-- Online co-op: in character selection, clients who hold accept before the host has joined now
-  see "Waiting for the host to join first" on the free slots instead of the hold-to-join hint, and
-  no hold progress that cannot finish. The host's screen says "Join first so your friends can
-  join". Once the host's player is in, everything works as before. Clients need this update to see
-  the text.
-- Online co-op: clients now see the effects other mods draw in code during a wave, such as
-  Kozmik's item effects, enemy hazards and zone events, and the stampede's warning arrow and line.
-  Before, only the host saw them, and a client could be hit by a hazard it never saw. Kozmik's
-  sounds now play on clients too. Host and clients need this update (protocol 36).
-- Online co-op: a wave starts faster, for the host and for clients: the battle screen stays loaded
-  for the whole session instead of loading again after every shop.
-- Online co-op: the freeze when a wave starts on a client no longer includes preparing the
-  wave's enemies and effects (up to about 0.2 s late in a run). They are now prepared during the
-  wave's first frames.
-- Online co-op: on a client, the level-up panels at the end of a wave open without the stutter
-  that grew with the run. The gear pages are now prepared during the wave.
-- Online co-op: clients stutter less in the shop and on the level-up screens late in a run. The
-  host now sends only what changed in the run (a reroll or a purchase a few KB instead of tens of
-  KB), and a client no longer rebuilds a player when only gold, xp or health changed. Host and
-  clients need this update (protocol 37).
-- Online co-op: late in a run, the shop costs the host and clients less again. The run now travels
-  in the game engine's own binary format instead of text, and an item that leaves the middle of a
-  player's items (used up on a reroll, mutated, hatched) no longer makes the host send that
-  player's whole gear again. Clients also get the host's exact numbers. Host and clients need this
-  update (protocol 38).
-- Online co-op: late in a run, clients stutter less on buys, rerolls and level-up choices. A client
-  now updates only what changed in its copy of the run (a bought item, the offered items, gold and
-  stats) instead of rebuilding the players and the shop.
-- Online co-op: in very large late waves (several hundred enemies and projectiles) the host now
-  sends a third to half less data to each client; clients move the enemies and projectiles it
-  updates less often on between their updates. Host and clients need this update (protocol 39).
-- Online co-op (game 1.2.0.6): the Archaeologist's dig sites are where the host has them again on
-  clients. Since the game update a client showed dig sites of its own at other places, and not
-  the ones players could dig up.
-- Online co-op: at the end of a run, scrolling an item's description now shows on every screen,
-  as in the shop: each player's popup follows that player's scrolling.
-- Online co-op (game 1.2.0.6): clients now see the Hungry Hungry Dinosaur grow as it eats fruit,
-  like the host. Before, it kept its starting size on clients.
-- Online co-op with game version 1.2.0.6: the host's mouse only acts for the host's own players
-  again. A click on a character in character selection no longer moves the other players'
-  cursors onto it, and pointing at or clicking another player's panel (weapon selection, the end of
-  the run) no longer moves that player's cursor, opens its item popups or presses its buttons.
-  The game now shows and uses the mouse in co-op, and took a remote player who plays on keyboard
-  for a mouse user on the host.
+- Online co-op: the host and all clients need this update.
+- Online co-op: updated for game version 1.2.0.6. On clients, the Archaeologist's dig sites are
+  where the host has them again, and the Hungry Hungry Dinosaur grows as it eats fruit.
+- Online co-op (game 1.2.0.6): the host's mouse no longer moves other players' cursors, opens
+  their item popups or presses their buttons (character and weapon selection, end of the run).
+- Online co-op (game 1.2.0.6): a client that played with the host's DLC no longer keeps some of
+  that DLC's rules (curses, evolution) in its own runs afterwards.
+- Online co-op: clients now see the effects other mods draw during a wave, such as Kozmik's item
+  effects, enemy hazards and zone events, and the stampede's warning arrow and line. Kozmik's
+  sounds play on clients too. Before, a client could be hit by a hazard it never saw.
+- Online co-op: waves start faster for the host and for clients, and on clients the level-up
+  panels open without the stutter that grew with the run.
+- Online co-op: late in a run, clients stutter much less in the shop and on the level-up screens
+  when somebody buys, rerolls or picks an upgrade.
+- Online co-op: very large late waves (several hundred enemies and projectiles) need a third to
+  half less data, which helps on slower connections.
+- Online co-op: in character selection, a player who holds to join before the host's own player
+  is in now sees "Waiting for the host to join first". The host sees "Join first so your friends
+  can join".
+- Online co-op: at the end of a run, scrolling an item's description shows on every player's
+  screen, as in the shop.
 
 ## 2026-11-29 19:32 UTC
 
