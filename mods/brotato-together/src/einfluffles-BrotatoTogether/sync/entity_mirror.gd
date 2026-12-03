@@ -4,6 +4,9 @@ extends Reference
 # Entity are pooled here. The battle's scene, types, looks, poses, pickups and warm pools stay the
 # client's (_client).
 
+const BattleScene := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd"
+)
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const PuppetEntity := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/puppet_entity.gd"
@@ -422,7 +425,9 @@ func _container_for(node: Node) -> Node:
 		return _client._main.get("_births_container")
 	if Puddles.is_puddle(node):
 		return Puddles.container(_client._main, node)
-	if node is Hole or node is DigSite:
+	if node is DigSite:
+		return BattleScene.dig_site_container(_client._main)
+	if node is Hole:
 		return _client._main.get("_gpe_container")
 	if node.get_script() != null and node.get_script().resource_path.begins_with("res://items/"):
 		return _client._main.get("_materials_container")

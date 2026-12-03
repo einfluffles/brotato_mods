@@ -12,7 +12,7 @@ const DlcBorrow := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sess
 # Returns the stash for restore(); its "ids" are the DLCs registered here ([] when all were owned).
 static func own_all() -> Dictionary:
 	var stash := {"ids": [], "progress": {}, "items": {}}
-	for field in DlcBorrow.PROGRESS_FIELDS:
+	for field in DlcBorrow.progress_fields():
 		stash.progress[field] = ProgressData.get(field).duplicate()
 	for field in DlcBorrow.ITEM_SERVICE_FIELDS:
 		stash.items[field] = ItemService.get(field).duplicate(true)

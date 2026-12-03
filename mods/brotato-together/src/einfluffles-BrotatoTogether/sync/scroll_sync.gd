@@ -62,12 +62,21 @@ func _on_lobby_left() -> void:
 
 
 # Player p's panels on scene: the co-op shop's player container, the level-up / crate panel
-# while it shows, the selection screens' panel. [] elsewhere.
+# while it shows, the selection screens' panel, the end of run's panel and item popup. []
+# elsewhere.
 static func panel_roots(scene: Node, p: int) -> Array:
 	if scene == null or not is_instance_valid(scene) or not RunData.is_coop_run:
 		return []
 	if p < 0 or p >= MAX_PLAYERS:
 		return []
+	if is_end_run(scene):
+		var roots := []
+		if p < RunData.get_player_count():
+			for list in [scene.player_containers, scene.item_popups]:
+				var node = list[p] if p < list.size() else null
+				if node is Control and is_instance_valid(node) and node.is_visible_in_tree():
+					roots.append(node)
+		return roots
 	var root = null
 	if scene.has_method("_get_coop_player_container"):
 		if p < RunData.get_player_count():
@@ -85,6 +94,11 @@ static func panel_roots(scene: Node, p: int) -> Array:
 
 static func is_selection(scene: Node) -> bool:
 	return scene.has_method("_get_panels") and scene.has_method("_get_inventory_containers")
+
+
+# CoopEndRun: a player's item popup is the scene's child, not its panel's.
+static func is_end_run(scene: Node) -> bool:
+	return scene.get("player_containers") is Array and scene.get("item_popups") is Array
 
 
 # The ScrollContainers below roots that show and can scroll, in tree order. Buttons hold none
@@ -123,6 +137,8 @@ static func describe_player(scene: Node, p: int) -> Array:
 static func _describe(scroll: Node, scene: Node, p: int, root: Node) -> Array:
 	if is_selection(scene):
 		return FocusTargets.describe(scroll, root)
+	if is_end_run(scene):  # relative to the scene: the popup is not below the panel
+		return FocusTargets.describe(scroll, scene)
 	return FocusTargets.describe(scroll, scene, p)
 
 
@@ -132,14 +148,17 @@ static func resolve(scene: Node, p: int, target) -> ScrollContainer:
 	if roots.empty():
 		return null
 	var node = null
-	if is_selection(scene):
+	if is_selection(scene) or is_end_run(scene):
 		if typeof(target) == TYPE_ARRAY and not target.empty() and target[0] == FocusTargets.SCENE:
-			node = FocusTargets.resolve(target, roots[0])
+			node = FocusTargets.resolve(target, scene if is_end_run(scene) else roots[0])
 	else:
 		node = FocusTargets.resolve(target, scene, p)
-	if not (node is ScrollContainer) or not (node == roots[0] or roots[0].is_a_parent_of(node)):
+	if not (node is ScrollContainer):
 		return null
-	return node
+	for root in roots:  # only below one of p's roots, whatever the target names
+		if node == root or root.is_a_parent_of(node):
+			return node
+	return null
 
 
 # Cheap: instance ids and values, no description.
@@ -224,7 +243,7 @@ func own_player(scene: Node) -> int:
 		for emulator in focus_sync.local_emulators:
 			if is_instance_valid(emulator) and scene.is_a_parent_of(emulator):
 				return emulator.player_index
-	if Puppet.is_active() and is_selection(scene):
+	if Puppet.is_active() and (is_selection(scene) or is_end_run(scene)):
 		return SharedScroll.own_player()
 	return -1
 

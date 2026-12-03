@@ -151,7 +151,21 @@ func snapshot() -> Dictionary:
 		var timer = scene.get("_wave_timer")
 		state["wave_left"] = timer.time_left if timer != null else -1.0
 		state["upgrades"] = _shown(scene.get("_upgrades_ui")) or _shown(scene.get("_coop_upgrades_ui"))
+		state["dig_sites"] = dig_sites(scene)
 	return state
+
+
+# Every DigSite in one of main's containers, whichever (a client's own ones and puppets too):
+# [x, y, dug_up, container name], sorted.
+static func dig_sites(main: Node) -> Array:
+	var sites := []
+	for container in main.get_children():
+		for node in container.get_children():
+			if node is DigSite and not node.is_queued_for_deletion():
+				var at: Vector2 = node.global_position
+				sites.append([at.x, at.y, node.dug_up, str(container.name)])
+	sites.sort()
+	return sites
 
 
 # The control with the keyboard focus: Godot 3 asks any control of the viewport for it, so the

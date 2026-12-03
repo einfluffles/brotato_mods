@@ -181,6 +181,7 @@ mechanism: `tools\play-scenarios.ps1` only starts them and collects what they sa
 | `dlc_borrow` | host with every DLC, client with none (`host_dlcs=all client_dlcs=none`) | At the title screen in the lobby the client's game is its own (the borrowed DLC is parked); from character selection on it uses the host's DLC it lacks and its lobby details say "Using the host's DLC for this session: ..." (also on the lobby page, opened from the pause menu in the shop); back at the title screen it is parked again, and after leaving the lobby the client has only its own. |
 | `language` | host, client | Windows only (screenshots): both games switch to German and Russian at the title screen, in character selection, in the wave and in the shop. |
 | `damage_tiers` | host, client | Windows only (screenshots): in wave 1 every player gets a weapon of tier II, III and IV (the director's `debug` with `weapons`); the damage meter at each life bar outlines its sources in their tier's color. |
+| `dig_sites` | host, client | The host gets the Archaeologist's dig sites (two a wave from wave 2 on, the director's `debug` with `dig_sites`) and digs one up each wave (`dig`); in waves 2 to 4 the client shows as many sites as the host, each at one of the host's positions (within 4 px), so none it rolled itself. The shop's Go goes through `debug` with `go`. |
 
 Every scenario but `language` and `damage_tiers` runs in both places, headless here and in windows; the windows add
 a screenshot of every game after every step.

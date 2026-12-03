@@ -98,13 +98,20 @@ static func spawned_holes(main) -> Array:
 # static snapshot entities, their progress as pose values (sync/pose.gd).
 static func dig_sites(main) -> Array:
 	var sites := []
-	var container = main.get("_gpe_container")
+	var container = dig_site_container(main)
 	if not is_instance_valid(container):
 		return sites
 	for child in container.get_children():
 		if child is DigSite and not child.is_queued_for_deletion():
 			sites.append(child)
 	return sites
+
+
+# Where DigSiteSceneEffectBehavior puts the sites: main's own container (%DigSites) since game
+# 1.2.0.5, the gameplay elements' before.
+static func dig_site_container(main):
+	var container = main.get("_dig_sites_container")
+	return container if is_instance_valid(container) else main.get("_gpe_container")
 
 
 static func free_own_dig_sites(main: Node) -> void:

@@ -23,6 +23,7 @@ const RunPipeline := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
 )
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const GearRebuildTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/gear_rebuild_tests.gd"
 )
@@ -256,10 +257,14 @@ func _host_meca(t: Node, panels: Node, ui: Node, battle_id: int) -> void:
 		"battle_id": battle_id, "seq": seq, "kind": "weapon_meca_roll", "id": weapon.my_id, "weapon": 0
 	}
 	RunData.players_data[1].meca_parts = cost + 1
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
 		t._check(not panels.host_apply_intent(ui, 1, roll), "meca roll without the DLC dropped")
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
+	if MecaDlc.has_stats():  # game 1.2.0.5 on: the DLC on, its evolution stat turned off
+		ProgressData.get("active_dlc_stats").erase(MecaDlc.STAT)
+		t._check(not panels.host_apply_intent(ui, 1, roll), "meca roll without evolution dropped")
+		ProgressData.get("active_dlc_stats").push_back(MecaDlc.STAT)
 	RunData.players_data[1].meca_parts = 0
 	t._check(not panels.host_apply_intent(ui, 1, roll), "meca roll without parts dropped")
 	RunData.players_data[1].meca_parts = cost + 1
@@ -330,7 +335,7 @@ func _host_meca(t: Node, panels: Node, ui: Node, battle_id: int) -> void:
 	again.seq = panels._seqs[1]
 	t._check(not panels.host_apply_intent(ui, 1, again), "a pick without a remembered roll dropped")
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	RunData.players_data[1].meca_parts = 0
 	t._check(RunData.remove_weapon_by_index(0, 1) >= 0, "meca weapon removed again")
 
@@ -654,9 +659,9 @@ func _client_meca(main: Node, msg: Dictionary, panels: Node, own: Node, weapons:
 		return
 	var popup = own.item_popup
 	var list = own.crate_weapons_container
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
 	var parts: int = RunData.get_player_meca_parts(1)
 	RunData.players_data[1].meca_parts = 5
 	yield(_click(list.get_element(0)), "completed")
@@ -733,7 +738,7 @@ func _client_meca(main: Node, msg: Dictionary, panels: Node, own: Node, weapons:
 	t._check(panels.last_intent.get("meca") == 0, "the first option picked by index")
 	panels.last_intent = {}  # nothing of the wave may be kept (cleanup_tests.gd)
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	RunData.players_data[1].meca_parts = parts
 
 

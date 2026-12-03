@@ -16,6 +16,7 @@ const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const GearView := preload("res://mods-unpacked/einfluffles-TogetherTests/gear_view.gd")
 const Bodies := preload("res://mods-unpacked/einfluffles-TogetherTests/upgrades_change_bodies.gd")
 const NonFiniteTests := preload("res://mods-unpacked/einfluffles-TogetherTests/non_finite_tests.gd")
@@ -182,9 +183,9 @@ func _test_weapons() -> void:
 	if dlc == null:
 		print("  info: no %s data, meca roll and upgrade not tested" % MecaChoice.MECA_DLC)
 		return
-	var was_active: bool = MecaChoice.MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MecaChoice.MECA_DLC)
+		MecaDlc.turn_on()
 	var weapon = RunData.get_player_weapons(1)[0]
 	RunData.players_data[1].meca_parts = dlc.get_meca_upgrade_cost(weapon) + 1
 	_expect_run("meca parts")
@@ -198,7 +199,7 @@ func _test_weapons() -> void:
 		_t._check(_sync.host_apply_intent(_ui, 1, pick), "upgrades change: meca pick applied")
 		_expect_run("meca upgrade (weapon_meca intent)")
 	if not was_active:
-		ProgressData.active_update_data.erase(MecaChoice.MECA_DLC)
+		MecaDlc.turn_off()
 
 
 func _test_mod_intent() -> void:

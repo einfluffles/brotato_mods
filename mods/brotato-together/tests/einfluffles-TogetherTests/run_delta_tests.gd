@@ -715,7 +715,7 @@ func _test_hot_fields() -> void:
 		"gold": 5, "current_xp": 1.5, "current_level": 1, "current_health": -1,
 		"max_health_end_of_wave": 2, "meca_parts": 1, "chal_recycling_current": 1,
 		"consumables_picked_up_this_run": 1, "curse_locked_shop_items_pity": 1,
-		"remaining_ban_token": 1,
+		"remaining_ban_token": 1, "ban_token_last_gain_wave": 1,
 	}
 	for field in RunStore.HOT:
 		moved[field] = float(raw.get(field, 0)) + deltas[field]
@@ -724,6 +724,7 @@ func _test_hot_fields() -> void:
 	for field in ["current_health", "max_health_end_of_wave", "meca_parts"]:
 		lacking.erase(field)
 	lacking.erase("curse_locked_shop_items_pity")
+	lacking.erase("ban_token_last_gain_wave")
 	cases["optional ones missing"] = lacking
 	var no_ban: Dictionary = moved.duplicate(true)
 	no_ban.erase("uses_ban")

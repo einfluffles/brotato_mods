@@ -36,6 +36,11 @@ upload; three of them are marked where the upload may have differed.
 - Online co-op: in very large late waves (several hundred enemies and projectiles) the host now
   sends a third to half less data to each client; clients move the enemies and projectiles it
   updates less often on between their updates. Host and clients need this update (protocol 39).
+- Online co-op (game 1.2.0.6): the Archaeologist's dig sites are where the host has them again on
+  clients. Since the game update a client showed dig sites of its own at other places, and not
+  the ones players could dig up.
+- Online co-op: at the end of a run, scrolling an item's description now shows on every screen,
+  as in the shop: each player's popup follows that player's scrolling.
 
 ## 2026-11-29 19:32 UTC
 

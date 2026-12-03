@@ -79,6 +79,7 @@ func run(_together: Node):
 	_test_tree_shapes()
 	_test_paths("base game")
 	_fixture.setup(t)
+	_test_player_fields()
 	_test_paths("both DLCs")
 	_test_fallbacks()
 	_test_trail_bound()
@@ -415,6 +416,16 @@ class Forged:
 
 
 # The shop's arguments with the current offers.
+# RunApply.PLAYER_FIELDS names every field this game's PlayerRunData.serialize writes: a new one
+# (game 1.2.0.5's ban_token_last_gain_wave) would send every player part the full way.
+func _test_player_fields() -> void:
+	var unknown := []
+	for field in RunStateCodec.serialize().players_data[0]:
+		if not field in RunApply.PLAYER_FIELDS:
+			unknown.append(field)
+	t._check(unknown.empty(), "every field the game writes on a player is known (%s)" % [unknown])
+
+
 func _serialized() -> Dictionary:
 	return RunStateCodec.serialize([_offers, [1, 2], [0, 1], [1, 1], [0, 0], [0, 1]])
 

@@ -40,6 +40,7 @@ func run(test_mod: Node, menus: Node, scene: Node):
 	yield(wheel.check_wheel("end of run, client", containers[OWN], containers[0]), "completed")
 	yield(_buttons(), "completed")
 	yield(_mouse_at(Vector2(2, 2), "move"), "completed")
+	yield(_scroll_mirror(wheel), "completed")
 
 
 func _frames(count: int):
@@ -141,6 +142,48 @@ func _pages():
 		yield(_frames(2), "completed")
 	_t._check(own.index == 1, "end of run: a key brings the own panel back to the host's page")
 	yield(_click(own.arrow_left), "completed")  # the wheel checks the own items page
+
+
+# The host scrolls an item's description in a player's popup: the copy's popup follows (section
+# SCROLLS), and the own panel is the one this client reports (PANEL_SCROLL).
+func _scroll_mirror(wheel):
+	var sync: Node = _menus.get_parent().scroll_sync
+	var element: Control = _scene.player_containers[0].weapons_container.get_element(0)
+	var popup: Control = _scene.item_popups[0]
+	if element == null or sync == null:
+		_t._check(false, "end of run: P1 shows a weapon to scroll the description of")
+		yield(_frames(1), "completed")
+		return
+	popup.display_element(element)
+	yield(_frames(2), "completed")
+	var scroll: ScrollContainer = popup._panel.get_description_scroll()
+	scroll.get_parent().show()
+	scroll.show()
+	wheel.make_tall(scroll)
+	yield(_frames(2), "completed")
+	scroll.scroll_vertical = 40
+	var described: Array = sync.describe_player(_scene, 0)
+	var body := {"scene": _scene.filename, "players": [[0, described]]}
+	_t._check(
+		described.size() == 1 and described[0][1] == 40 and sync.state_key(0) != "",
+		"end of run: a scrolled item description is part of the scrolls state (%s)" % [described]
+	)
+	scroll.scroll_vertical = 0
+	var taken: bool = sync.apply_state(0, bytes2var(var2bytes(body)), 1)
+	for _i in 10:
+		sync.step_follow(0.1)
+	_t._check(
+		taken and scroll.scroll_vertical == 40,
+		"end of run: the copy's popup follows the host's description scroll (%d)"
+		% scroll.scroll_vertical
+	)
+	_t._check(
+		sync.own_player(_scene) == OWN,
+		"end of run: the own panel is this client's to scroll (%d)" % sync.own_player(_scene)
+	)
+	wheel.restore()
+	popup.hide()
+	yield(_frames(1), "completed")
 
 
 # Restart, new run and exit: a click presses nothing here and holds no button for the host.

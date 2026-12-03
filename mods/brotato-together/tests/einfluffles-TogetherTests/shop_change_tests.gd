@@ -21,6 +21,7 @@ const EffectArgs := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd"
 )
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const PEER := 4343
 const REMOTE := 1  # the player whose intents the host applies
 const PISTOL := "weapon_pistol_1"
@@ -232,9 +233,9 @@ func _test_meca():
 	if dlc == null:
 		print("  info: no %s data, meca roll and upgrade not tested" % MecaChoice.MECA_DLC)
 		return
-	var was_active: bool = MecaChoice.MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MecaChoice.MECA_DLC)
+		MecaDlc.turn_on()
 	var weapon = RunData.get_player_weapons(0)[0]
 	RunData.players_data[0].meca_parts += dlc.get_meca_upgrade_cost(weapon) + 1
 	_expect_run("meca parts")
@@ -248,7 +249,7 @@ func _test_meca():
 		yield(_frames(1), "completed")
 		_expect_run("meca upgrade (item_meca_upgrade_selected)")
 	if not was_active:
-		ProgressData.active_update_data.erase(MecaChoice.MECA_DLC)
+		MecaDlc.turn_off()
 
 
 # A stat written directly (another mod's way; the game's own stat changes in the shop come with

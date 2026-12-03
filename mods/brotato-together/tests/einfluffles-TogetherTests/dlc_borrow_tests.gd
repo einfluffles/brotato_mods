@@ -114,6 +114,7 @@ func _host_run() -> Dictionary:
 	return {
 		"payload": bytes2var(var2bytes(RunStateCodec.encode()), false),
 		"expected": _run_summary(),
+		"dlc_stats": RunData.get("active_dlc_stats"),  # null before game 1.2.0.5
 		"effect_item": effect_item.my_id if effect_item != null else "",
 	}
 
@@ -182,6 +183,7 @@ func _test_borrowed_session(
 	var session: Node = _together.session
 	var lobby: Node = _together.get_node("LobbyMenu")
 	var lent := DlcBorrow.missing([OTHER_DLC, DLC])  # in update_data_list order
+	var stats_before := str(ProgressData.get("active_dlc_stats"))  # null before game 1.2.0.5
 	_join(transport, [DLC, OTHER_DLC, "bogus_dlc"])
 	_t._check(
 		DlcBorrow.borrowed_ids() == lent and DLC in lent,
@@ -214,6 +216,12 @@ func _test_borrowed_session(
 		_t._check(
 			ZoneService.get_zone_data(RunData.current_zone).dlc_id == DLC, "host's DLC zone"
 		)
+		if host_run.dlc_stats != null:  # game 1.2.0.5 on
+			_t._check(
+				str(ProgressData.get("active_dlc_stats")) == str(host_run.dlc_stats)
+				and "evolution" in ProgressData.get("active_dlc_stats"),
+				"the host's DLC stats on the client (%s)" % [ProgressData.get("active_dlc_stats")]
+			)
 		if host_run.effect_item == "":
 			print("  info: no item or weapon with a DLC-only effect script found")
 		else:
@@ -228,6 +236,10 @@ func _test_borrowed_session(
 	transport.leave_lobby()
 	_t._check(not DlcBorrow.is_active() and not Puppet.blocks_progress(), "leaving ends borrow")
 	_expect_reverted(before, "after leaving")
+	_t._check(
+		str(ProgressData.get("active_dlc_stats")) == stats_before,
+		"after leaving: the DLC stats as before (%s)" % [ProgressData.get("active_dlc_stats")]
+	)
 	_t._check(save_fingerprint() == save_before, "nothing DLC-related saved after leaving")
 
 
@@ -367,7 +379,7 @@ func fingerprint() -> Dictionary:
 		"characters": str(ItemService.characters).hash(),
 		"weapons": str(ItemService.weapons).hash(),
 	}
-	for field in DlcBorrow.PROGRESS_FIELDS:
+	for field in DlcBorrow.progress_fields():
 		result[field] = str(ProgressData.get(field)).hash()
 	var lists := ["backgrounds", "title_screen_backgrounds", "entities", "effects"]
 	for field in lists + DlcBorrow.ITEM_SERVICE_FIELDS:
@@ -384,7 +396,7 @@ func save_fingerprint() -> String:
 
 func _stash_state() -> Dictionary:
 	var stash := {"progress": {}, "items": {}}
-	for field in DlcBorrow.PROGRESS_FIELDS:
+	for field in DlcBorrow.progress_fields():
 		stash.progress[field] = ProgressData.get(field).duplicate()
 	for field in DlcBorrow.ITEM_SERVICE_FIELDS:
 		stash.items[field] = ItemService.get(field).duplicate(true)

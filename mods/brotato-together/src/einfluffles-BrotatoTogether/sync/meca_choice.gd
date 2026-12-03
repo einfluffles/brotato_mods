@@ -22,10 +22,18 @@ static func dlc_data():
 	return ItemService.get_dlc_data_by_id(MECA_DLC)
 
 
+# Whether this run has meca upgrades, as ItemPopup.can_meca_upgrade asks: the evolution DLC stat
+# since game 1.2.0.5 (a player can turn it off with the DLC on), the DLC's update data before.
+static func is_active() -> bool:
+	if ProgressData.has_method("is_evolution_active"):
+		return ProgressData.call("is_evolution_active")
+	return MECA_DLC in ProgressData.active_update_data
+
+
 # ItemPopup.can_meca_upgrade for player p's weapon, whether or not the popup shows it.
 static func can_upgrade(item_popup: Node, weapon, p: int) -> bool:
 	var dlc = dlc_data()
-	if dlc == null or not (MECA_DLC in ProgressData.active_update_data):
+	if dlc == null or not is_active():
 		return false
 	if item_popup == null or item_popup.get("_upgrade_button") == null:
 		return false  # ItemPopup.has_meca_upgrade_ui

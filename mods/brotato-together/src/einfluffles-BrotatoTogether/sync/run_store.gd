@@ -52,6 +52,7 @@ const HOT := [
 	"consumables_picked_up_this_run",
 	"curse_locked_shop_items_pity",
 	"remaining_ban_token",
+	"ban_token_last_gain_wave",  # since game 1.2.0.5, moves with remaining_ban_token
 ]
 # Fields of HOT deserialize reads without a check for the key ("remaining_ban_token" only with
 # "uses_ban"): without one, the player is deserialized instead.
@@ -573,6 +574,10 @@ static func _set_hot(player: Object, data: Dictionary) -> void:
 		int(data.max_health_end_of_wave) if "max_health_end_of_wave" in data else 0
 	)
 	player.remaining_ban_token = data.remaining_ban_token if data.has("uses_ban") else 0
+	if "ban_token_last_gain_wave" in player:  # game 1.2.0.5 on
+		player.ban_token_last_gain_wave = (
+			int(data.ban_token_last_gain_wave) if data.has("ban_token_last_gain_wave") else -1
+		)
 
 
 # The item objects of p's last PlayerRunData its new items can keep: only the others are

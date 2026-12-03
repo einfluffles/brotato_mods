@@ -25,8 +25,8 @@ const SHOP_PLAYERS := 4  # deserialize_run_state's [[], [], [], []]
 # (not added or removed, none deserialized into objects), appearances, upgrades and bans.
 const WARM := ["effects", "appearances", "upgrades_taken", "banned_items"]
 const WARM_NEEDED := ["appearances", "upgrades_taken", "banned_items"]
-# What PlayerRunData.serialize writes (game 1.2.0.4): a player part with another field (a mod's)
-# goes the full way.
+# What PlayerRunData.serialize writes (game 1.2.0.4 and 1.2.0.6): a player part with another field
+# (a mod's) goes the full way.
 const PLAYER_FIELDS := [
 	"current_character",
 	"current_health",
@@ -54,6 +54,7 @@ const PLAYER_FIELDS := [
 	"banned_items",
 	"upgrades_taken",
 	"remaining_ban_token",
+	"ban_token_last_gain_wave",  # since game 1.2.0.5
 	"uses_ban",
 ]
 

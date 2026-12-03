@@ -497,7 +497,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player. Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `go` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `go`: every player's Go in the co-op shop. Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -520,8 +520,9 @@ the other build this game runs, empty for this worktree's), `role`; on the title
 `frame_texts` (what the lobby frame's visible labels and buttons show, translated as drawn; empty
 without the frame); on the co-op resume screen
 `resume_shown` (the saved player shown), `resume_gold` and `resume_progress`; in a wave
-`wave_left` and `upgrades` (the level-up or crate panels are shown). A client's copy of a screen
-is the game's own scene, so its state reads the same way.
+`wave_left`, `upgrades` (the level-up or crate panels are shown) and `dig_sites`
+(`[x, y, dug_up, container]` of every dig site in one of main's containers). A client's copy of a
+screen is the game's own scene, so its state reads the same way.
 
 Godot's headless build never flushes the input events `Input.parse_input_event` buffers (the
 desktop builds do it every frame), so in a headless game the director flushes them every frame;
@@ -1332,15 +1333,18 @@ game deep copies, as before. The `run_delta` suite compares each such expansion 
 
 **Hot values.** A `p<N>` patch whose top-level keys are all in `RunStore.HOT` (`gold`, `current_xp`,
 `current_level`, `current_health`, `max_health_end_of_wave`, `meca_parts`, `chal_recycling_current`,
-`consumables_picked_up_this_run`, `curse_locked_shop_items_pity`, `remaining_ban_token`) records
-the version it was made from. When `state_for` meets a player whose gear did not change and whose
-part goes back to the version it last built that player from through such patches only (up to 8),
-it sets those values on that `PlayerRunData` and does not deserialize it. `_set_hot` sets each one
-as `PlayerRunData.deserialize` (game 1.2.0.4) sets it on a new player: `int()` for gold, level,
-health (10 without the key), `max_health_end_of_wave` and meca parts (0 without them), the parsed
-value for xp, `chal_recycling_current` and `consumables_picked_up_this_run`, the pity count or 0,
-the ban tokens only with `uses_ban` (else 0). A part that lacks a key deserialize reads without a
-check goes the full way, as does every other change. The player still counts as changed
+`consumables_picked_up_this_run`, `curse_locked_shop_items_pity`, `remaining_ban_token`,
+`ban_token_last_gain_wave`) records the version it was made from. When `state_for` meets a player
+whose gear did not change and whose part goes back to the version it last built that player from
+through such patches only (up to 8), it sets those values on that `PlayerRunData` and does not
+deserialize it. `_set_hot` sets each one as `PlayerRunData.deserialize` (game 1.2.0.4 and 1.2.0.6)
+sets it on a new player: `int()` for gold, level, health (10 without the key),
+`max_health_end_of_wave` and meca parts (0 without them), the parsed value for xp,
+`chal_recycling_current` and `consumables_picked_up_this_run`, the pity count or 0, the ban tokens
+only with `uses_ban` (else 0), the wave of the last token gain (game 1.2.0.5 on: `int()`, -1
+without the key; `RunData.on_wave_end` sets it with the token, so the two move in one patch). A
+part that lacks a key deserialize reads without a check goes the full way, as does every other
+change. The player still counts as changed
 (`changed_players`), its gear as unchanged. A mod that derives other state from these values inside
 `PlayerRunData.deserialize` would not see the change; none of the known ones does.
 
@@ -1564,7 +1568,8 @@ logged as one info line at most every 60 s with the count per reason, no names; 
 gear part that came whole are expected and only counted, in the next line): `c` moved (every
 wave start), parts added or removed, a gear part that came whole or a patch of it that is not a
 splice or element patch, a player whose items do not line up with its part, a field in a player
-part that `PlayerRunData.serialize` (game 1.2.0.4) does not write (another mod's), a mod's
+part that `PlayerRunData.serialize` (game 1.2.0.6) does not write (another mod's; the `run_apply`
+suite checks that `RunApply.PLAYER_FIELDS` names every field the game writes), a mod's
 extension of `ProgressDataLoaderV3` (its `deserialize_run_state` may read any part, so any change)
 or of `PlayerRunData` (the player is deserialized), an item that does not deserialize. A fallback
 after `build` changed a kept object deserializes the run whole, the store's last state forgotten
@@ -3630,12 +3635,14 @@ both orders and with a cursor on the item that comes in: `shop_gear_change_tests
 
 **Mirroring.** A panel is scrolled where it is driven, so the positions travel both ways. This
 covers the co-op shop (`CoopShopPlayerContainer`), the level-up / crate panels
-(`UpgradesUIPlayerContainer`) and the selection screens (the player's panel).
+(`UpgradesUIPlayerContainer`), the selection screens (the player's panel) and the end of run
+(`CoopEndRun.player_containers` and `item_popups`: a player's item popup is the scene's child).
 
 - A panel's positions are every `ScrollContainer` below it that shows and has more content than room
   (`WheelScroll.can_scroll`), as `[target, scroll_vertical]`, at most 16 per player. The target is a
   cursor target by the player's anchors, or relative to the player's panel on the selection
-  screens, which have no anchors.
+  screens, which have no anchors, or to the scene at the end of run (the copy still takes it only
+  below one of that player's panels).
 - Client to host: `PANEL_SCROLL = {scene, scrolls}`, reliable, on change, checked every 0.1 s, for
   the own panel only. The host takes it for the sender's player on the same scene.
 - Host to clients: section `scrolls`, `{scene, players: [[player, [[target, value]]]]}`. The key is
@@ -3736,8 +3743,9 @@ the shop by itself) and its `_input` is off (cancel loads the title screen).
   took away closes. A page turned here stays until the host's page of that panel changes
   (`MenuPuppet._apply_pages` applies a page only when it differs from the last one received). A
   key or pad press brings the own panel back to the host's page, where its cursor moves.
-- The wheel goes on to the emulators (`WheelScroll`, the own panel). The end of run has no
-  scroll mirror, so it stays local.
+- The wheel goes on to the emulators (`WheelScroll`, the own panel). The own panel's positions go
+  to the host (`PANEL_SCROLL`) and the other panels follow the host's, item popups included (see
+  [Scroll positions](#scroll-positions-wheel-and-right-stick)).
 - Nothing is handled while the lobby popup is open (`InputSync.local_input_blocked`).
 - The script is loaded when the copy is ready, not preloaded: compiling its game classes at mod
   init broke the shop hints' scripts (`coop_ban_shop_hint.gd` parse errors).

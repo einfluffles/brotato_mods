@@ -19,6 +19,9 @@ const ScenarioRunner := preload(
 	"res://mods-unpacked/einfluffles-TogetherLocal/scenario_runner.gd"
 )
 const Compat := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/compat.gd")
+const BattleScene := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd"
+)
 const LOBBY_FRAME := "BrotatoTogetherLobbyFrame"  # ui/lobby_frame.gd's NODE_NAME
 const POLL_SEC := 0.1
 const WAIT_SEC := 30.0  # default timeout of the commands that wait
@@ -611,7 +614,7 @@ func _cmd_stall(command: Dictionary):
 
 
 # Test settings of the game's own DebugService (host): invulnerable, wave_sec (the next waves'
-# length), and in a run xp, gold and weapons for every player.
+# length), and in a run xp, gold and weapons for every player, dig sites (_debug_dig_sites).
 func _cmd_debug(command: Dictionary):
 	yield(get_tree(), "idle_frame")
 	var applied := {}
@@ -635,9 +638,33 @@ func _cmd_debug(command: Dictionary):
 		if given is String:
 			return [given, {}]
 		applied["weapons"] = given
+	_debug_dig_sites(command, applied)
 	if applied.empty():
-		return ["nothing to set (invulnerable, wave_sec, xp, gold, weapons)", {}]
+		return ["nothing to set (invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, go)", {}]
 	return ["", applied]
+
+
+# debug's dig_sites (that many sites from the next wave on, the Archaeologist's periodic effect
+# on player 1), dig (player 1 on a site that is all but dug up) and go (every player's Go in the
+# co-op shop).
+func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
+	var scene := get_tree().current_scene
+	if command.has("dig_sites") and RunData.get_player_count() > 0:
+		var sites := [[int(command.dig_sites), 1]]
+		RunData.players_data[0].effects[Keys.dig_sites_every_x_waves_hash] = sites
+		applied["dig_sites"] = int(command.dig_sites)
+	if command.has("dig") and scene != null and scene.get("_players") is Array:
+		for site in BattleScene.dig_sites(scene):
+			if not site.dug_up:
+				site.progress = site.dig_time - 0.3
+				scene._players[0].global_position = site.global_position
+				applied["dig"] = true
+				break
+	if command.has("go") and scene != null and scene.has_method("_on_GoButton_pressed"):
+		for p in RunData.get_player_count():
+			if not scene._player_pressed_go_button[p]:
+				scene._on_GoButton_pressed(p)
+		applied["go"] = true
 
 
 # weapons: ids (an array, or one string with commas), added to every player's run and, in a wave,

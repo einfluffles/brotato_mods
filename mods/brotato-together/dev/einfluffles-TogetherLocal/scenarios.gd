@@ -17,14 +17,14 @@ const Compat := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session
 const NAMES := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "language", "three_players", "dlc_borrow",
-	"version_mismatch_build", "damage_tiers"
+	"version_mismatch_build", "damage_tiers", "dig_sites"
 ]
 # What tools/check-pair.sh runs by default: every scenario with checks (language and damage_tiers
 # have none).
 const HEADLESS := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "three_players", "dlc_borrow",
-	"version_mismatch_build"
+	"version_mismatch_build", "dig_sites"
 ]
 # What a scenario needs from the launcher, one line each, read as text by tools\play-local.ps1
 # and tools/check-pair.sh (keep the form "<name>": "key=value ..."): clients (how many), host_dlcs
@@ -41,6 +41,7 @@ const LAUNCH_KEYS := ["clients", "host_dlcs", "client_dlcs", "no_join", "client_
 const OTHER_VERSION := "0.0.0-pair"
 const EXTRA_MOD := "einfluffles-PairExtra"  # a mod only the client has in mod_mismatch
 const EXTRA_VERSION := "1.0.0"
+const DIG_SITE_PX := 4.0  # dig_sites: how far a client's site may be from the host's
 
 
 # --- Scenarios ---
@@ -72,6 +73,65 @@ func scenario_join(r):
 		host.session.error == "" and client.session.error == "",
 		"no lobby error on either side ('%s', '%s')" % [host.session.error, client.session.error]
 	)
+
+
+# The host's Archaeologist dig sites (2 a wave from wave 2 on), one dug up per wave: the client
+# shows the host's sites where the host has them and none it rolled itself (they are random on
+# every machine, and the game moved them to main's own container in 1.2.0.5).
+func scenario_dig_sites(r):
+	var wave_sec := 10
+	yield(lobby_step(r, wave_sec), "completed")
+	yield(character_join_step(r), "completed")
+	yield(select_until(r, "main"), "completed")
+	yield(r.on(H, {"cmd": "debug", "dig_sites": 2}), "completed")
+	yield(wave_to_shop(r, wave_sec), "completed")
+	for wave in [2, 3, 4]:
+		yield(r.step("dig_sites%d" % wave), "completed")
+		yield(r.on(H, {"cmd": "debug", "go": true}), "completed")
+		yield(r.on("all", {"cmd": "wait_for", "scene": "main"}), "completed")
+		for k in 3:
+			yield(r.pause(2.0), "completed")
+			if k == 1:
+				yield(r.on(H, {"cmd": "debug", "dig": true}), "completed")
+				continue
+			var host = yield(r.state(H), "completed")
+			var client = yield(r.state(C), "completed")
+			var sites: Array = host.get("dig_sites", [])
+			r.check(
+				not sites.empty() and same_dig_sites(sites, client.get("dig_sites", [])),
+				"wave %d check %d: the client shows the host's dig sites (%s / %s)" % [
+					wave, k, sites, client.get("dig_sites")
+				]
+			)
+		for _i in wave_sec + 60:
+			var state = yield(r.state(H), "completed")
+			if state.scene == "coop_shop":
+				break
+			if state.scene == "main" and state.get("upgrades", false):
+				yield(r.on("all", {"cmd": "press", "key": "Enter"}), "completed")
+			yield(r.pause(1.0), "completed")
+		yield(r.on("all", {"cmd": "wait_for", "scene": "coop_shop"}), "completed")
+		yield(r.pause(2.0), "completed")
+
+
+# Whether client_sites (the menu driver's dig_sites) are host_sites: as many, each one at a
+# different host site's position give or take DIG_SITE_PX (puppets take the host's position as the
+# snapshot carries it), so none of the client's own.
+static func same_dig_sites(host_sites: Array, client_sites) -> bool:
+	if typeof(client_sites) != TYPE_ARRAY or client_sites.size() != host_sites.size():
+		return false
+	var left := host_sites.duplicate()
+	for site in client_sites:
+		var found := -1
+		for i in left.size():
+			var host_at := Vector2(left[i][0], left[i][1])
+			if host_at.distance_to(Vector2(site[0], site[1])) <= DIG_SITE_PX:
+				found = i
+				break
+		if found < 0:
+			return false
+		left.remove(found)
+	return true
 
 
 func scenario_join_wave_shop(r):
