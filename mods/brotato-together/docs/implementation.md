@@ -2893,6 +2893,22 @@ buttons are newest-wins on arrival.
 mouse as in solo play, shows the mouse when it moves and does not emulate echo actions. The left
 stick is sent as menu directions.
 
+- **Stale echo directions.** `InputService._emulate_action` presses `ui_left` etc. with action
+  events and never releases them. The game only reacts to the events, but `Input` keeps the
+  actions pressed, so outside client mode (own menus, the main menu before joining) every
+  direction the stick moved stays pressed until the d-pad or a key releases it. Entering client
+  mode releases the four directions (`InputSync._release_echo_directions`); a d-pad or key held at
+  that moment needs a new press. Without this the host saw them held (a cursor running left and
+  down on its own, with the menu echo).
+- **Sticks** (`sync/pad_sticks.gd`). Read as the game's echo reads them: axes 0 and 1 of pads
+  0..7 (`InputService.MAX_DEVICE_COUNT`), past `InputService.joystick_deadzone`, x before y. An
+  axis counts only once it has been inside the deadzone since its pad connected (per pad and axis,
+  reset on reconnect; a pad's readings count 100 ms after it connects, before that it reads 0). A
+  device whose axis sits at an end by itself (wheel, pedals, a throttle, a virtual pad, a pad that
+  reports -1 until moved) would otherwise hold a direction for the host the whole time, while the
+  player's own co-op game ignores it (an unassigned device's echo is a plain `ui_*` event that
+  co-op screens do not read).
+
 **Aim** (`sync/local_aim.gd`). The client's own `manual_aim` / `manual_aim_on_mouse_press` settings
 and device decide. Mouse users send the direction from their predicted player to the mouse as the
 stick. On the host a `Utils` extension answers `is_manual_aim` for virtual devices from that flag.
@@ -4569,6 +4585,9 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 | "Reliable burst to ..." | `net/traffic.gd` | one message above 32 KB or more than 64 KB queued after a send, at most one per peer in 5 s | which message filled the queue |
 | snapshot / input gap | `sync/stream_gaps.gd` | a stream stops for 200 ms or more, at most one line per 5 s per stream | see below |
 | "Input from ...: N missing input(s) filled in ..." | `InputSync` | after a client's gap, at most one per 5 s per client | inputs filled in from redundancy, steps caught up, steps dropped and how many of them moved |
+| "Pad N: name, GUID ..., SDL mapping, axes x y", "No pads connected" | `sync/pad_sticks.gd` | client: once per pad and lobby session, at its first sample (and after a reconnect) | the local pads: index, name, GUID, whether Godot knows an SDL mapping (otherwise raw axes), the stick's values then; pads 8 and up are marked as not read |
+| "Pad N (...) axis x at -1.00 before it ever rested: ignored ...", "Pad N axis x rests now ..." | `sync/pad_sticks.gd` | client: once per pad and axis until it reconnects | a stick axis held at an end by itself (wheel, pedals, drift) that is not sent as a menu direction |
+| "Client input on: released [...]" | `InputSync` | client: entering client mode with menu directions still pressed | directions the game's menu echo left pressed, see [Remote input](#remote-input) |
 | "Shop state held ...", "Shop 40: 28 states ..." | state stream, `RunSender` | when the screen closes | see [State stream](#5-state-stream-and-run-state) |
 | "... run state changed without a change of its fingerprint ..." | `RunCache` | a safety net hit | a gap in the fingerprint, with the paths |
 | "nan at p1.effects.stat_luck sent as 0 ..." | `sync/finite_json.gd` | host: a NaN or infinite number in a sent text, at most once a minute per path, 3 lines and a summary per print | which value of the run state the game made non-finite, see [Run state serialization](#run-state-serialization) |

@@ -6,7 +6,6 @@ extends Reference
 const WheelScrollTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/wheel_scroll_tests.gd"
 )
-const InputSync := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/input_sync.gd")
 const OWN := 1
 
 var _t: Node = null
@@ -200,7 +199,7 @@ func _buttons():
 			continue
 		yield(_mouse(button, "move"), "completed")
 		yield(_mouse(button, "down"), "completed")
-		held |= InputSync.local_buttons()
+		held |= _menus.input_sync.local_buttons()
 		yield(_mouse(button, "up"), "completed")
 	for button in buttons:
 		button.disconnect("pressed", self, "_on_pressed")

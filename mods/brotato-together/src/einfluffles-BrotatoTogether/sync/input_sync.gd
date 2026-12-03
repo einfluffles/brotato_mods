@@ -16,6 +16,7 @@ const RemoteButtons := preload(
 const LocalAim := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/local_aim.gd")
 const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
+const PadSticks := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pad_sticks.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:InputSync"
 # host: without INPUT for this long a remote player lets go of its buttons, aim and stick. Equal
 # to the client's prediction limit and longer than a full backlog takes to drain.
@@ -34,7 +35,6 @@ const MAX_BACKLOG := 36
 const CATCH_UP_PER_TICK := 1
 const RECOVERY_LOG_INTERVAL_MSEC := StreamGaps.LOG_INTERVAL_MSEC
 const HISTORY_SIZE := 180  # 3 s at 60 Hz
-const NAV_DEADZONE := 0.5  # InputService.joystick_deadzone (left stick -> menu directions)
 
 var session: Node = null
 var battle_client: Node = null  # client: own player position for mouse aim
@@ -59,6 +59,8 @@ var host_paused := {}
 var last_local_change := ""
 # host: the last line about filled-in, caught-up or dropped inputs
 var last_recovery_line := ""
+# client: the left sticks as menu directions (each axis counts once it has rested)
+var pad_sticks = PadSticks.new()
 
 var _seq := 0
 var _presses = PressCounter.new()
@@ -93,6 +95,7 @@ func setup(netplay_session: Node) -> void:
 
 func _ready() -> void:
 	pause_mode = PAUSE_MODE_PROCESS
+	pad_sticks.logger = self
 	VirtualDevices.register_actions()
 	# Emitted at the start of every physics tick (also while paused), before any node's
 	# _physics_process: the players read their device after the tick's input is on it.
@@ -104,10 +107,29 @@ func _physics_process(_delta: float) -> void:
 	var client_mode: bool = session.is_client() and not local_input_blocked
 	if client_mode != VirtualDevices.is_client_mode():
 		VirtualDevices.set_client_mode(client_mode)
+		if client_mode:
+			_release_echo_directions()
 	if session.is_client():
 		_send_local_input()
 	elif session.is_host():
 		_release_timed_out()
+
+
+# InputService's echo presses ui_left / ui_right / ui_up / ui_down with action events and never
+# releases them (the next echo is just another press). The game only reacts to those events, but
+# Input keeps the actions pressed: outside client mode (own menus, the main menu before joining)
+# every direction the stick ever moved stays pressed until the d-pad or a key releases it. Read
+# as held they would hold those directions for the host. A d-pad or key held right now is let go
+# as well and needs a new press.
+func _release_echo_directions() -> void:
+	var released := []
+	for i in VirtualDevices.NAV_INDICES:
+		var name: String = VirtualDevices.BUTTON_ACTIONS[i]
+		if Input.is_action_pressed(name):
+			Input.action_release(name)
+			released.append(name)
+	if not released.empty():
+		info_later("Client input on: released %s (left pressed by menu echo)" % [released])
 
 
 func _process(delta: float) -> void:
@@ -340,23 +362,14 @@ func _local_movement() -> Vector2:
 	return analog if analog.length() > digital.length() else digital
 
 
-# Held mask of BUTTON_ACTIONS. The left stick also counts as menu directions (the game turns it
-# into ui_* actions only through its echo emulation, which a client doesn't run).
-static func local_buttons() -> int:
+# Held mask of BUTTON_ACTIONS. The left stick also counts as menu directions (sync/pad_sticks.gd).
+func local_buttons() -> int:
 	var buttons := 0
 	for i in VirtualDevices.BUTTON_ACTIONS.size():
 		if Input.is_action_pressed(VirtualDevices.BUTTON_ACTIONS[i]):
 			buttons |= 1 << i
-	for pad in Input.get_connected_joypads():
-		var x := Input.get_joy_axis(pad, JOY_AXIS_0)
-		var y := Input.get_joy_axis(pad, JOY_AXIS_1)
-		var nav := ""
-		if abs(x) > NAV_DEADZONE:
-			nav = "ui_right" if x > 0 else "ui_left"
-		elif abs(y) > NAV_DEADZONE:
-			nav = "ui_down" if y > 0 else "ui_up"
-		if nav != "":
-			buttons |= 1 << VirtualDevices.BUTTON_ACTIONS.find(nav)
+	for nav in pad_sticks.directions():
+		buttons |= 1 << VirtualDevices.BUTTON_ACTIONS.find(nav)
 	return buttons
 
 
@@ -430,6 +443,7 @@ func _on_lobby_ready(_lobby_id: int, _is_host: bool) -> void:
 # mapping stay, so the same friends get their characters back in a new lobby.
 func _on_lobby_left() -> void:
 	CoopService.bt_set_lobby(false)
+	pad_sticks.new_session()
 	history.clear()
 	_remote.clear()
 	_input_gaps.clear()

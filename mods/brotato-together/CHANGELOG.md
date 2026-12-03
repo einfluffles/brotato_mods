@@ -30,6 +30,8 @@ upload; three of them are marked where the upload may have differed.
   can join".
 - Online co-op: at the end of a run, scrolling an item's description shows on every player's
   screen, as in the shop.
+- Online co-op: a client's gamepad cursor no longer moves on its own after joining (such as left
+  and down in character selection), also with a wheel, pedals or a second pad plugged in.
 - Online co-op: the host and all clients need this update.
 
 ## 2026-11-29 19:32 UTC

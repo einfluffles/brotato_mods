@@ -55,6 +55,8 @@ func run():
 	_test_pause_edges()
 	_test_echo()
 	_test_dropped_while_host_paused()
+	_test_echo_directions_released()
+	yield(_test_resting_sticks(), "completed")
 	_probe.queue_free()
 	yield(_test_aim(), "completed")
 	yield(_test_pause_menu(), "completed")
@@ -158,6 +160,130 @@ func _test_echo() -> void:
 	buttons.process_echo(1.0, true)
 	Input.flush_buffered_events()
 	t._check(_take_events() == [["ui_left", false]], "released direction stops repeating")
+
+
+# InputService's echo presses ui_* with action events and never releases them; outside client mode
+# (own menus, before joining) every direction the stick moved stays pressed in Input. Past bug: a
+# client's cursor on the host's character selection ran left and down by itself.
+func _test_echo_directions_released() -> void:
+	var transport: Node = together.transport
+	var saved := [transport.lobby_id, transport.host_id, VirtualDevices.is_client_mode()]
+	VirtualDevices.set_client_mode(false)
+	for action in ["ui_left", "ui_down"]:  # as InputService._emulate_action, no device assigned
+		var echo := InputEventAction.new()
+		echo.action = action
+		echo.pressed = true
+		Input.parse_input_event(echo)
+	Input.flush_buffered_events()
+	var stuck := Input.is_action_pressed("ui_left") and Input.is_action_pressed("ui_down")
+	transport.lobby_id = 99  # this machine joins as a client (no frame passes meanwhile)
+	transport.host_id = FAKE_PEER + 1  # not a ready peer: nothing is sent
+	input_sync._physics_process(0.0)
+	var held: int = input_sync.local_buttons()
+	transport.lobby_id = saved[0]
+	transport.host_id = saved[1]
+	VirtualDevices.set_client_mode(saved[2])
+	t._check(
+		stuck and held & _nav_mask() == 0,
+		"menu echo directions left pressed before joining hold nothing for the host (%d)" % held
+	)
+	_release_nav()
+
+
+# The left stick as menu directions: an axis counts once it has rested in the deadzone since its
+# pad connected, and only on pads the game reads (0..7).
+func _test_resting_sticks():
+	var tree: SceneTree = t.get_tree()
+	var echo_on: bool = InputService.is_processing()
+	var using_gamepad: bool = InputService.using_gamepad  # the test pads' motion sets it
+	var mouse_mode := Input.get_mouse_mode()
+	var wheel := 4  # x at -1 by itself
+	var pedals := 5  # y at +1 by itself
+	var pad := 6  # a normal pad
+	var far := 12  # beyond InputService.MAX_DEVICE_COUNT
+	for device in [wheel, pedals, pad, far]:
+		Input.joy_connection_changed(device, true, "Test pad %d" % device, "testguid%d" % device)
+	yield(tree, "idle_frame")  # the engine emits joy_connection_changed deferred
+	yield(tree, "idle_frame")
+	InputService.set_process(false)  # its own menu echo would press ui_* for the test pads
+	_motion(wheel, JOY_AXIS_0, -1.0)  # the first readings, right after connecting
+	_motion(pedals, JOY_AXIS_1, 1.0)
+	yield(tree.create_timer(0.15), "timeout")  # PadSticks.SETTLE_MSEC
+	_release_nav()
+	t._check(
+		input_sync.local_buttons() & _nav_mask() == 0,
+		"sticks at an end since their pad connected hold no direction"
+	)
+	_motion(pad, JOY_AXIS_1, 0.0)
+	var centred: int = input_sync.local_buttons() & _nav_mask()
+	_motion(pad, JOY_AXIS_1, 0.9)
+	var down: int = input_sync.local_buttons() & _nav_mask()
+	var still: int = input_sync.local_buttons() & _nav_mask()
+	t._check(
+		centred == 0 and down == _nav_bit("ui_down") and still == down,
+		"a centred pad navigates at once and holds while pushed (%d, %d, %d)" % [centred, down, still]
+	)
+	_motion(pad, JOY_AXIS_1, 0.0)
+	_motion(far, JOY_AXIS_0, 0.0)
+	input_sync.local_buttons()
+	_motion(far, JOY_AXIS_0, -1.0)
+	t._check(
+		input_sync.local_buttons() & _nav_mask() == 0,
+		"a pad the game does not read (device %d) navigates nothing" % far
+	)
+	_motion(far, JOY_AXIS_0, 0.0)
+	_motion(wheel, JOY_AXIS_0, 0.0)
+	input_sync.local_buttons()
+	_motion(wheel, JOY_AXIS_0, -1.0)
+	var left: int = input_sync.local_buttons() & _nav_mask()
+	t._check(left == _nav_bit("ui_left"), "a stick that rested once navigates (%d)" % left)
+	_motion(wheel, JOY_AXIS_0, 0.0)
+	_motion(pedals, JOY_AXIS_1, 0.0)  # the game's echo runs for a frame or two now
+	Input.joy_connection_changed(wheel, false, "", "")
+	Input.joy_connection_changed(wheel, true, "Test pad %d" % wheel, "testguid%d" % wheel)
+	yield(tree, "idle_frame")
+	yield(tree, "idle_frame")
+	InputService.set_process(false)
+	input_sync.local_buttons()  # read 0 before the pad's first reading: not a rest
+	_motion(wheel, JOY_AXIS_0, -1.0)
+	yield(tree.create_timer(0.15), "timeout")
+	var again: int = input_sync.local_buttons() & _nav_mask()
+	t._check(again == 0, "a reconnected pad's axis has to rest again (%d)" % again)
+	for device in [wheel, pedals, pad, far]:
+		_motion(device, JOY_AXIS_0, 0.0)
+		_motion(device, JOY_AXIS_1, 0.0)
+		Input.joy_connection_changed(device, false, "", "")
+	yield(tree, "idle_frame")
+	yield(tree, "idle_frame")
+	InputService.set_process(echo_on)
+	InputService.using_gamepad = using_gamepad
+	Input.set_mouse_mode(mouse_mode)
+	_release_nav()
+
+
+func _motion(device: int, axis: int, value: float) -> void:
+	var motion := InputEventJoypadMotion.new()
+	motion.device = device
+	motion.axis = axis
+	motion.axis_value = value
+	Input.parse_input_event(motion)
+	Input.flush_buffered_events()
+
+
+static func _nav_bit(action: String) -> int:
+	return 1 << VirtualDevices.BUTTON_ACTIONS.find(action)
+
+
+static func _nav_mask() -> int:
+	var mask := 0
+	for i in VirtualDevices.NAV_INDICES:
+		mask |= 1 << i
+	return mask
+
+
+static func _release_nav() -> void:
+	for i in VirtualDevices.NAV_INDICES:
+		Input.action_release(VirtualDevices.BUTTON_ACTIONS[i])
 
 
 func _test_aim():
