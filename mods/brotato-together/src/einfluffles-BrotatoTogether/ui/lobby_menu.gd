@@ -285,7 +285,8 @@ func _poll_pause(scene: Node) -> void:
 	if _popup.is_open():
 		_pause_armed = false
 	elif down and not _pause_down:
-		_pause_armed = not cancel_takes_pick(scene)
+		# Esc is also the client's ui_cancel (sync/input_sync.gd sends both), a pad's Start is not.
+		_pause_armed = not (Input.is_action_pressed("ui_cancel") and cancel_takes_pick(scene))
 	elif _pause_down and not down:
 		if _pause_armed and popup_on_pause(scene):
 			_popup.open()
@@ -293,7 +294,7 @@ func _poll_pause(scene: Node) -> void:
 	_pause_down = down
 
 
-# A selection screen where this client's player has a pick: the same key is that player's cancel,
+# A selection screen where this client's player has a pick: Esc is also that player's cancel,
 # which the host turns into a deselect (BaseSelection._input). That press opens nothing.
 static func cancel_takes_pick(scene: Node) -> bool:
 	var own := SharedScroll.own_player()

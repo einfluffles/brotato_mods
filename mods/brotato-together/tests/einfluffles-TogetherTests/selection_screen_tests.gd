@@ -239,19 +239,29 @@ func _pick_leaves(scene: Node):
 
 
 # Accept on a pick locks P1 in, accept again takes it back (extensions/ui/focus_emulator.gd), as
-# cancel does.
+# cancel does. Not a second press right after the pick (a double tap, a remote player who has not
+# seen its pick yet): that one is spent.
 func _accept_toggles(scene: Node, pick: Control):
 	var device: int = VirtualDevices.FIRST
 	var kind: String = scene.filename.get_file().get_basename()
 	var weapons: bool = scene.has_method("_remove_last_pick")
 	var picks: int = scene._get_required_pick_count(0) if weapons else 1
-	Utils.get_focus_emulator(0, scene).focused_control = pick
+	var emulator = Utils.get_focus_emulator(0, scene)
+	emulator.focused_control = pick
 	yield(_frames(1), "completed")
 	for _i in picks:
 		yield(_nav(device, "ui_accept"), "completed")
 	t._check(scene._has_player_selected[0], "%s: accept locks P1 in" % kind)
 	yield(_nav(device, "ui_accept"), "completed")
-	t._check(not scene._has_player_selected[0], "%s: accept again takes the pick back" % kind)
+	t._check(scene._has_player_selected[0], "%s: a quick second accept keeps the pick" % kind)
+	t._check(
+		emulator.accept_window_msec() > emulator.ACCEPT_BURST_MSEC
+		and _input_sync.menu_lag_msec(0) == 0,
+		"%s: a remote player's accept window adds its menu lag, a local one's does not" % kind
+	)
+	emulator._accept_msec -= emulator.accept_window_msec()  # the player waits
+	yield(_nav(device, "ui_accept"), "completed")
+	t._check(not scene._has_player_selected[0], "%s: a later accept takes the pick back" % kind)
 	yield(_nav(device, "ui_accept"), "completed")
 	t._check(scene._has_player_selected[0], "%s: and accept locks in again" % kind)
 	scene._clear_selected_element(0)
@@ -310,6 +320,7 @@ func _client_characters(host: Dictionary):
 
 # The client's Esc is its pause and its player's cancel: while its player has a pick, the press
 # only takes the pick back on the host (ui/lobby_menu.gd); the next one opens the lobby popup.
+# A pad's Start is only its pause (B is its cancel): it opens the popup and leaves the pick.
 func _client_cancel(scene: Node, state: Dictionary):
 	for picked in [true, false]:
 		state["selected"] = [false, picked]
@@ -319,16 +330,22 @@ func _client_cancel(scene: Node, state: Dictionary):
 			LobbyMenu.cancel_takes_pick(scene) == picked,
 			"client cancel: the copy knows whether cancel takes the own pick (%s)" % picked
 		)
-		_lobby._pause_down = false
-		Input.action_press("ui_pause")
-		_lobby._poll_pause(scene)
-		t._check(
-			_lobby._pause_armed != picked,
-			"client cancel: Esc %s the lobby popup" % ("does not arm" if picked else "arms")
-		)
-		Input.action_release("ui_pause")
-		_lobby._pause_armed = false
-		_lobby._pause_down = false
+		for actions in [["ui_cancel", "ui_pause"], ["ui_pause"]]:
+			var esc: bool = actions.has("ui_cancel")
+			var arms: bool = not (esc and picked)
+			_lobby._pause_down = false
+			for action in actions:
+				Input.action_press(action)
+			_lobby._poll_pause(scene)
+			t._check(
+				_lobby._pause_armed == arms,
+				"client cancel: %s with the own pick %s %s the lobby popup"
+				% ["Esc" if esc else "Start", picked, "arms" if arms else "does not arm"]
+			)
+			for action in actions:
+				Input.action_release(action)
+			_lobby._pause_armed = false
+			_lobby._pause_down = false
 	var other: Dictionary = state.duplicate(true)
 	other["selected"] = [true, false]
 	t._check(_menus.show(other), "client cancel: another player's pick")

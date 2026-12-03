@@ -10,10 +10,10 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
-- Online co-op: on the character and weapon selection, Esc on a client with a pick now only takes
-  the pick back; the next Esc opens the lobby page.
-- Co-op: on the selection screens, accept (Space or the pad's button) on a chosen pick takes it
-  back, like cancel.
+- Online co-op: on the character and weapon selection, a client's Esc first takes back its pick.
+  The next Esc (or Start on a gamepad) opens the lobby page.
+- Co-op: on the selection screens, pressing accept on your pick takes it back, like cancel (a
+  quick double press keeps it).
 
 ## 2026-11-29 19:32 UTC
 
