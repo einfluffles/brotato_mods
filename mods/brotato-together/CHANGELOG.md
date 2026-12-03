@@ -10,6 +10,11 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: in character selection, clients who hold accept before the host has joined now
+  see "Waiting for the host to join first" on the free slots instead of the hold-to-join hint, and
+  no hold progress that cannot finish. The host's screen says "Join first so your friends can
+  join". Once the host's player is in, everything works as before. Clients need this update to see
+  the text.
 - Online co-op: clients now see the effects other mods draw in code during a wave, such as
   Kozmik's item effects, enemy hazards and zone events, and the stampede's warning arrow and line.
   Before, only the host saw them, and a client could be hit by a hazard it never saw. Kozmik's

@@ -118,6 +118,13 @@ func _host_part():
 	CoopService.connection_progress = [0.5]
 	_capture(CHARACTERS)
 	t._check(_sent[CHARACTERS].state.get("join") == [0.5], "host: join progress in the state")
+	# Both players here are remote, which no real host has: its own player is not in, so the state
+	# says remote holds wait for it (host_first_tests.gd). The copy checks the usual hints.
+	t._check(
+		_sent[CHARACTERS].state.get("host_first") == true,
+		"host: no player of its own in, the state says remote holds wait for it"
+	)
+	_sent[CHARACTERS].state.erase("host_first")
 	CoopService.connection_progress = []
 	CoopService.listening_for_inputs = false
 

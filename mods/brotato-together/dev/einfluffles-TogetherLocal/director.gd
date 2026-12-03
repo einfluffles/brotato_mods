@@ -340,23 +340,28 @@ func _cmd_press(command: Dictionary):
 	var times := int(command.get("times", 1))
 	var hold := int(command.get("hold_ms", 0))
 	var result := {"key": OS.get_scancode_string(code), "held_msec": 0}
-	if command.has("shot"):  # a screenshot while the key is held (a join's progress)
+	# While the key is held (a join's progress): a screenshot (shot) or the screen's state (probe).
+	if command.has("shot") or command.has("probe_ms"):
 		var started := OS.get_ticks_msec()
 		driver.press(code, hold)  # runs on by itself
-		var until := OS.get_ticks_msec() + int(command.get("shot_ms", hold * 0.5))
-		while OS.get_ticks_msec() < until:
+		var into := int(command.get("probe_ms", command.get("shot_ms", hold * 0.5)))
+		while OS.get_ticks_msec() < started + into:
 			yield(get_tree(), "idle_frame")
-		var path := _shot_path(str(command.shot))
-		var error = yield(driver.screenshot(path), "completed")
-		if error == OK:
-			shots += 1
-			result["path"] = path
+		if command.has("probe_ms"):
+			result["probe"] = state()
+		if command.has("shot"):
+			var path := _shot_path(str(command.shot))
+			var error = yield(driver.screenshot(path), "completed")
+			if error == OK:
+				shots += 1
+				result["path"] = path
 		# Each yield of a coroutine makes a new state object: wait for its time instead.
 		var ends: int = started + max(hold, MenuDriver.KEY_MIN_MSEC) + MenuDriver.RELEASE_MSEC
 		while OS.get_ticks_msec() < ends:
 			yield(get_tree(), "idle_frame")
 		result.held_msec = OS.get_ticks_msec() - started
-		return ["" if result.has("path") else "the screenshot failed", result]
+		var shot_failed: bool = command.has("shot") and not result.has("path")
+		return ["the screenshot failed" if shot_failed else "", result]
 	for _i in max(1, times):
 		result.held_msec = yield(driver.press(code, hold), "completed")
 	return ["", result]

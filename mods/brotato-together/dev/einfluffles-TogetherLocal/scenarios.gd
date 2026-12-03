@@ -17,14 +17,14 @@ const Compat := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session
 const NAMES := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "language", "three_players", "dlc_borrow",
-	"version_mismatch_build", "damage_tiers", "dig_sites"
+	"version_mismatch_build", "damage_tiers", "dig_sites", "clients_hold_first"
 ]
 # What tools/check-pair.sh runs by default: every scenario with checks (language and damage_tiers
 # have none).
 const HEADLESS := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "three_players", "dlc_borrow",
-	"version_mismatch_build", "dig_sites"
+	"version_mismatch_build", "dig_sites", "clients_hold_first"
 ]
 # What a scenario needs from the launcher, one line each, read as text by tools\play-local.ps1
 # and tools/check-pair.sh (keep the form "<name>": "key=value ..."): clients (how many), host_dlcs
@@ -34,6 +34,7 @@ const HEADLESS := [
 # skip the scenario). A launcher option given by hand wins over the scenario's setting.
 const LAUNCH := {
 	"three_players": "clients=2",
+	"clients_hold_first": "clients=2",
 	"dlc_borrow": "host_dlcs=all client_dlcs=none",
 	"version_mismatch_build": "no_join=1 client_ref=last_release",
 }
@@ -441,6 +442,82 @@ func scenario_three_players(r):
 	yield(wave_to_shop(r, wave_sec), "completed")
 	yield(r.step("clients_buy"), "completed")
 	yield(clients_buy(r), "completed")
+
+
+# The host's player joins first (CoopService.bt_holds_wait). The clients hold accept before the
+# host has joined: nobody joins, no hold progress shows (on the host nor on the clients), the
+# clients' free slots say they wait for the host instead of the hold hint, and the host's screen
+# asks its player to join first. Once the host's player is in, the clients see the hint again,
+# their holds show progress and count: all three are in. LAUNCH: clients=2.
+func scenario_clients_hold_first(r):
+	var hold_ms := 3000
+	var probe_ms := 1500  # into the hold: past the 0.7 s a join takes
+	r.check(r.peers.size() >= 3, "a host and at least two clients (%s)" % [r.peers])
+	yield(lobby_step(r, 12), "completed")
+	yield(r.step("character_selection"), "completed")
+	yield(r.on(H, {"cmd": "button", "name": "StartButton"}), "completed")
+	yield(r.on("all", {"cmd": "wait_for", "scene": "character_selection"}), "completed")
+	yield(r.pause(1.0), "completed")
+	var texts = yield(r.on(r.peers, {
+		H: {"cmd": "text", "key": "BT_HOST_JOIN_FIRST"},
+		C: {"cmd": "text", "key": "BT_WAIT_HOST_JOIN"},
+	}), "completed")
+	var host_text: String = texts[0].result.text
+	var wait_text: String = texts[1].result.text
+	yield(r.step("clients_hold_first"), "completed")
+	var commands := {H: {"cmd": "query", "after_ms": probe_ms}}
+	for name in clients(r):
+		commands[name] = _with(_hold(), {"hold_ms": hold_ms, "probe_ms": probe_ms})
+	var answers = yield(r.on(r.peers, commands), "completed")
+	var host: Dictionary = answers[0].state
+	r.check(
+		host.players == 0 and host.joining == 0 and host.join_texts == [host_text],
+		"while the clients hold: nobody in, no hold progress, the host's screen says '%s' (%s, %s, %s)"
+		% [host_text, host.players, host.joining, host.join_texts]
+	)
+	for i in range(1, r.peers.size()):
+		var probe: Dictionary = answers[i].result.probe
+		r.check(
+			probe.joining == 0 and probe.join_hints == 0 and wait_text in probe.join_texts,
+			"%s while holding: no hold progress, no hold hint, '%s' (%s, %s, %s)" % [
+				r.peers[i], wait_text, probe.joining, probe.join_hints, probe.join_texts
+			]
+		)
+	yield(r.pause(1.0), "completed")
+	host = yield(r.state(H), "completed")
+	r.check(host.players == 0, "the clients' holds before the host's did not join (%s)" % host.players)
+	yield(r.step("host_joins"), "completed")
+	yield(r.on(H, _hold()), "completed")
+	yield(r.on(H, {"cmd": "wait_for", "players": 1, "timeout_sec": 10}), "completed")
+	yield(r.pause(1.0), "completed")
+	answers = yield(r.on("all", {"cmd": "query"}), "completed")
+	for i in r.peers.size():
+		var state: Dictionary = answers[i].state
+		r.check(
+			state.join_texts.empty() and state.join_hints > 0,
+			"%s with the host's player in: the hold hint, no waiting text (%s, %s)" % [
+				r.peers[i], state.join_hints, state.join_texts
+			]
+		)
+	yield(r.step("clients_join"), "completed")
+	var count := 1
+	for name in clients(r):
+		count += 1
+		commands = {H: {"cmd": "query", "after_ms": 400}}
+		commands[name] = _with(_hold(), {"probe_ms": 400})
+		answers = yield(r.on([H, name], commands), "completed")
+		r.check(
+			answers[0].state.joining == 1 and answers[1].result.probe.joining == 1,
+			"%s's hold shows its progress on the host and on its own screen (%s, %s)" % [
+				name, answers[0].state.joining, answers[1].result.probe.joining
+			]
+		)
+		yield(r.on(H, {"cmd": "wait_for", "players": count, "timeout_sec": 10}), "completed")
+	host = yield(r.state(H), "completed")
+	r.check(
+		host.players == r.peers.size(),
+		"held again after the host joined, all %d are in (%s)" % [r.peers.size(), host.players]
+	)
 
 
 # The host owns every DLC, the clients none (LAUNCH: host_dlcs=all client_dlcs=none). In the

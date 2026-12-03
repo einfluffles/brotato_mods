@@ -10,6 +10,9 @@ const RELEASE_MSEC := 100  # after a hold: the key-up is through (3 frames)
 const ACCEPT_KEY := "Enter"
 const RESUME_SCENE := "res://ui/menus/shop/coop_resume.tscn"
 const MAIN_SCENE := "res://main.tscn"
+const CoopSelection := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/coop_selection.gd"
+)
 
 var tree: SceneTree = null
 
@@ -147,6 +150,8 @@ func snapshot() -> Dictionary:
 		state["resume_shown"] = scene._player_label.player_index
 		state["resume_gold"] = scene._gold_label.text
 		state["resume_progress"] = scene._progress_bar.value
+	elif path == MenuData.character_selection_scene and scene.has_method("_get_coop_join_panels"):
+		_join_area(scene, state)
 	elif path == MAIN_SCENE:
 		var timer = scene.get("_wave_timer")
 		state["wave_left"] = timer.time_left if timer != null else -1.0
@@ -184,6 +189,30 @@ static func _focus_owner(node: Node) -> Control:
 
 static func _shown(node) -> bool:
 	return node is CanvasItem and node.is_visible_in_tree()
+
+
+# Character selection's join area (ui/coop_selection.gd): the holds whose progress shows
+# (joining), the slots that show the game's hold-to-join hint (join_hints), and the mod's texts
+# there (join_texts: waiting for the host, translated as drawn).
+static func _join_area(scene: Node, state: Dictionary) -> void:
+	var hints := 0
+	var texts := []
+	for panel in scene._get_coop_join_panels():
+		if panel == null or not panel.is_visible_in_tree():
+			continue
+		if panel.instructions_visible:
+			hints += 1
+		var wait: Node = panel.get_node_or_null(CoopSelection.WAIT_LABEL)
+		if _shown(wait):
+			texts.append(TranslationServer.translate(wait.text))
+	var hint = scene.get("_coop_join_instructions")
+	if hint is Node:
+		var center: Node = hint.get_parent().get_node_or_null(CoopSelection.CENTER_LABEL)
+		if _shown(center):
+			texts.append(TranslationServer.translate(center.text))
+	state["joining"] = CoopService.connection_progress.size()
+	state["join_hints"] = hints
+	state["join_texts"] = texts
 
 
 static func _run_state() -> Dictionary:

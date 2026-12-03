@@ -2,10 +2,18 @@ extends Node
 # Co-op character selection on the machine that runs it. Every empty slot shows "Player N" and
 # the game's hold-to-join hint (the game shows it in the next free slot only, and not before the
 # first player joined); players pick their colour with ui_info (F / Y), unused on this screen.
+# While the host's player has not joined, remote holds do not count (CoopService.bt_holds_wait):
+# a client's copy says so in place of the hint, and the host's screen asks its player to join.
 
 const ScenePaths := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/scene_paths.gd")
 const SLOT_LABEL := "BrotatoTogetherSlotLabel"
 const COLOR_HINT := "BrotatoTogetherColorHint"
+const WAIT_LABEL := "BrotatoTogetherWaitForHost"  # in a slot
+const CENTER_LABEL := "BrotatoTogetherHostFirst"  # next to the game's big hold-to-join hint
+const WAIT_TEXT := "BT_WAIT_HOST_JOIN"  # translation keys: the labels translate them
+const HOST_TEXT := "BT_HOST_JOIN_FIRST"
+const LABEL_THEME_PATH := "res://resources/themes/small_label_theme.tres"  # the slot hint's
+const HIDDEN_META := "bt_hidden_for_host"  # the big hint, hidden here while a client waits
 const COLOR_ACTION := "ui_info"
 const ICON_SIZE := 40
 const HINT_MARGIN := 32  # from the screen's right edge, like the Back button's from the left
@@ -44,15 +52,25 @@ func _process(_delta: float) -> void:
 	# On a client's copy the host listens: its join progress says so (sync/menu_puppet.gd).
 	var listening: bool = CoopService.listening_for_inputs or CoopService.bt_remote_progress != null
 	var open: bool = RunData.is_coop_run and listening
+	var client_wait: bool = open and CoopService.bt_remote_host_first
+	var host_wait: bool = (
+		open
+		and CoopService.bt_remote_progress == null
+		and CoopService.bt_has_remote()
+		and CoopService.bt_holds_wait(scene)
+	)
 	var panels: Array = scene._get_coop_join_panels()
 	for i in panels.size():
 		var panel = panels[i]
 		if panel == null:
 			continue
-		var hint: bool = open and i >= count + connecting
+		var free: bool = open and i >= count + connecting
+		var hint: bool = free and not client_wait
 		if panel.instructions_visible != hint:
 			panel.instructions_visible = hint
 		_slot_label(panel, i)
+		_wait_label(panel, free and client_wait)
+	_update_center(scene, client_wait, host_wait)
 	_update_color_hint(scene, count)
 
 
@@ -71,6 +89,59 @@ func _slot_label(panel: Control, i: int) -> void:
 	if label.text != text:
 		label.text = text
 	label.add_color_override("font_color", CoopService.get_player_color(i))
+
+
+# In the middle of the slot, where the game's hint is.
+static func _wait_label(panel: Control, shown: bool) -> void:
+	var label: Label = panel.get_node_or_null(WAIT_LABEL)
+	if label == null:
+		if not shown:
+			return
+		label = Label.new()
+		label.name = WAIT_LABEL
+		label.theme = load(LABEL_THEME_PATH)
+		label.text = WAIT_TEXT
+		label.align = Label.ALIGN_CENTER
+		label.valign = Label.VALIGN_CENTER
+		label.autowrap = true
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(label)
+	if label.visible != shown:
+		label.visible = shown
+
+
+# The game's big hint (no player in yet, RunData.get_player_count): on a client that waits for the
+# host, the wait text in its place; on the host, its own text under it.
+static func _update_center(scene: Node, client_wait: bool, host_wait: bool) -> void:
+	var hint = scene.get("_coop_join_instructions")
+	if not hint is Control:
+		return
+	var label: Label = hint.get_parent().get_node_or_null(CENTER_LABEL)
+	if label == null:
+		if not client_wait and not host_wait:
+			return
+		label = Label.new()
+		label.name = CENTER_LABEL
+		label.align = Label.ALIGN_CENTER
+		label.valign = Label.VALIGN_CENTER
+		label.autowrap = true
+		label.size_flags_vertical = Control.SIZE_EXPAND_FILL  # as the hint: no other row moves
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hint.get_parent().add_child_below_node(hint, label)
+	var center: bool = RunData.is_coop_run and RunData.get_player_count() == 0
+	if client_wait:
+		if hint.visible:
+			hint.visible = false
+			hint.set_meta(HIDDEN_META, true)
+	elif hint.has_meta(HIDDEN_META):
+		hint.remove_meta(HIDDEN_META)
+		hint.visible = center
+	var text: String = WAIT_TEXT if client_wait else HOST_TEXT
+	if label.text != text:
+		label.text = text
+	var shown: bool = center and (client_wait or host_wait)
+	if label.visible != shown:
+		label.visible = shown
 
 
 func _update_color_hint(scene: Node, count: int) -> void:

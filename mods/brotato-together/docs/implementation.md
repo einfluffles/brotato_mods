@@ -484,7 +484,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 
 | Command | Fields | What |
 |---|---|---|
-| `press` | `key` (Godot key name: `Enter`, `Escape`, `Right`, `A`) or `action` (its first key in the InputMap), `hold_ms`, `times`, `shot`, `shot_ms` | Key down, held at least 150 ms or `hold_ms`, up. The client's input reaches the host's game in samples, so a 3-frame tap can fall between them. Joining a co-op slot needs a hold (the scenarios hold 1500 ms; the join comes after about 0.7 s). With `shot`, a screenshot of that name `shot_ms` (default half the hold) into the hold: a join's progress. |
+| `press` | `key` (Godot key name: `Enter`, `Escape`, `Right`, `A`) or `action` (its first key in the InputMap), `hold_ms`, `times`, `shot`, `shot_ms`, `probe_ms` | Key down, held at least 150 ms or `hold_ms`, up. The client's input reaches the host's game in samples, so a 3-frame tap can fall between them. Joining a co-op slot needs a hold (the scenarios hold 1500 ms; the join comes after about 0.7 s). With `shot`, a screenshot of that name `shot_ms` (default half the hold) into the hold: a join's progress. With `probe_ms`, the screen's state that far into the hold, as `probe` in the result. |
 | `button` | `name` (node name) or `text` (its text, any case) | The last shown, enabled button of that name (popups come after the scene) gets the focus and accept; one that takes no focus gets `pressed`. |
 | `wait_for` | any key of the state, `timeout_sec` (30) | Until the state has every value: `scene` (the file's name, e.g. `coop_resume`, or its path), `players`, `resume_shown`, `lobby.members`; dotted keys look into nested values, numbers compare as numbers. Fails after the timeout with the state it saw. |
 | `query` | | Only the state. |
@@ -518,7 +518,9 @@ resync, `error`: the lobby error shown last, `LobbyMenu.last_error`, also after 
 `ProgressData.available_dlc_ids`; `borrowed`: available but not owned), `ref` (`BT_LOCAL_REF`:
 the other build this game runs, empty for this worktree's), `role`; on the title screen
 `frame_texts` (what the lobby frame's visible labels and buttons show, translated as drawn; empty
-without the frame); on the co-op resume screen
+without the frame); in co-op character selection `joining` (the holds whose progress shows),
+`join_hints` (the slots that show the game's hold-to-join hint) and `join_texts` (the mod's texts
+there while the host's player has not joined, translated as drawn); on the co-op resume screen
 `resume_shown` (the saved player shown), `resume_gold` and `resume_progress`; in a wave
 `wave_left`, `upgrades` (the level-up or crate panels are shown) and `dig_sites`
 (`[x, y, dug_up, container]` of every dig site in one of main's containers). A client's copy of a

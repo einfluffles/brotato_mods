@@ -187,7 +187,34 @@ func _host_characters():
 	yield(_pick_leaves(scene), "completed")
 	var state := _capture(scene, 1)
 	state["join"] = []  # the host lets players join: the empty slots show the hint
+	state.erase("host_first")  # as if its own player were in (_client_first_player: not yet)
 	return {"state": state, "screen": scene.get_instance_id()}
+
+
+# The host's state says remote holds wait for its player (host_first): the copy's free slots and
+# its big hint (no player yet) say so instead of the hold hint; else the hints as usual.
+func _check_waits(scene: Node, waits: bool, what: String) -> void:
+	var count: int = CoopService.connected_players.size()
+	var ok: bool = CoopService.bt_remote_host_first == waits
+	var panels: Array = scene._get_coop_join_panels()
+	for i in range(count, panels.size()):
+		var label: Label = panels[i].get_node_or_null(CoopSelection.WAIT_LABEL)
+		var shown: bool = label != null and label.is_visible_in_tree()
+		ok = ok and shown == waits and panels[i].instructions_visible != waits
+		ok = ok and (not shown or label.text == CoopSelection.WAIT_TEXT)
+	var hint: Control = scene._coop_join_instructions
+	var center: Label = hint.get_parent().get_node_or_null(CoopSelection.CENTER_LABEL)
+	var center_shown: bool = center != null and center.is_visible_in_tree()
+	if RunData.get_player_count() == 0:
+		ok = ok and center_shown == waits and hint.visible != waits
+	else:
+		ok = ok and not center_shown and not hint.visible
+	t._check(
+		ok,
+		"%s (%d players): %s" % [
+			what, count, "it waits for the host, no hold hint" if waits else "the hold hints"
+		]
+	)
 
 
 # A locked-in player's cursor stays on the pick until cancel (extensions/ui/focus_emulator.gd).
@@ -289,20 +316,24 @@ func _client_first_player(host: Dictionary):
 	empty["count"] = 0
 	empty["selected"] = []
 	empty.grids["inventories"] = []
+	empty["host_first"] = true  # nobody of the host's machine is in: remote holds wait
 	var scene: Node = yield(_show(empty), "completed")
 	if scene == null:
 		return
+	_check_waits(scene, true, "first player: before the host's player is in")
 	var grid: Node = scene._get_inventories()[0]
 	CoopService.connect("connected_players_updated", self, "_on_players_updated")
 	var one: Dictionary = empty.duplicate(true)
 	one["count"] = 1
 	one["selected"] = [false]
+	one.erase("host_first")
 	t._check(_menus.show(one), "first player: the host's state names player 1")
 	yield(_frames(2), "completed")
 	var grids: Dictionary = one.duplicate(true)
 	grids.grids["inventories"] = host.state.grids.inventories
 	t._check(_menus.show(grids), "first player: then the grid arrives")
 	yield(_frames(3), "completed")
+	_check_waits(scene, false, "first player: once the host's player is in")
 	CoopService.disconnect("connected_players_updated", self, "_on_players_updated")
 	var on_empty := []
 	for update in _updates:
