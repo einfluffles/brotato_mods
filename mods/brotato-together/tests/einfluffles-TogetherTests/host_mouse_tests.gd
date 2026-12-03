@@ -261,11 +261,15 @@ func check_page_back(label: String, scene: Node, own: int, remote_player: int):
 
 # A remote player holds slot 1 (the host's own pad dropped; player 0 is remote, the host's
 # keyboard player 1): slot 1's emulator has the screen's controls as bases too (character
-# selection: the run options, Back, the DLC bar), and the host's mouse still reaches them.
+# selection: the run options, Back, the DLC bar), and the host's mouse still reaches them. Up to
+# game 1.2.0.4 every emulator with a cursor kept the mouse from the GUI: nothing to check there.
 func check_slot_one(label: String, menu: Node, targets: Array):
+	var emulator: Node = Utils.get_focus_emulator(0, menu)
+	if not emulator.has_method("_is_mouse_over_focus_base"):
+		yield(_t.get_tree(), "idle_frame")
+		return
 	_as_remote(1, 0, CoopService.PlayerType.KEYBOARD_AND_MOUSE)
 	var own_emulator: Node = Utils.get_focus_emulator(1, menu)
-	var emulator: Node = Utils.get_focus_emulator(0, menu)
 	var cursor = emulator.focused_control
 	var own_cursor = own_emulator.focused_control
 	for target in targets:
