@@ -3627,11 +3627,26 @@ panel. On the host a remote player's type there is the one its client reports
   of this machine's players at that point wins: the shared character grid, the end of run's
   buttons, the host's own popup reaching over a remote panel. Releases pass, so a press that began
   on the host's own panel ends; the wheel is `WheelScroll`'s.
+- On a selection screen only the players' grids count as a player's panel
+  (`BaseSelection._get_inventory_containers`). Slot 1's emulator also has the run options (the Co-op
+  row), Back and the DLC bar as focus bases; they are screen controls, and when a remote player
+  holds slot 1 (the host's own pad dropped) the host's mouse still reaches them.
+- The GUI drops its hover when the pointer goes over a remote panel. It gets no motion there, so it
+  would keep hovering the host's control the pointer came from (no `mouse_exited`: its hover look,
+  the item popup it shows) until the pointer left the remote panel. After a motion it marks handled
+  the emulator feeds the tree one motion at a point over no control (`SceneTree.input_event`,
+  deferred: `Viewport.input` would skip the GUI, the tree still holds the event as handled; not
+  `Input.parse_input_event`, which would move the pointer's position the game reads). Once per
+  visit: `InputService` notes where the last mouse event that reached the GUI was. A drag (a
+  button held) keeps its control.
 - Where a base is shared that cannot hold the click back (the character grid), the cursor is kept
-  instead: `InputService`'s extension notes the frame of every mouse event that goes on to the GUI
-  (its `_input` is the last before the GUI), and a remote player's emulator ignores Godot's focus
-  changes in that frame and the next (a click or hover may grab the focus deferred). Its own moves
-  come through `_handle_input`, not Godot's focus.
+  instead: `InputService`'s extension notes the frame and position of every mouse event that goes
+  on to the GUI (its `_input` is the last before the GUI), and a remote player's emulator ignores
+  Godot's focus changes in that frame and the next (a click or hover may grab the focus deferred)
+  when the control that took the focus is under that position. Its own moves come through
+  `_handle_input`, or through Godot's focus where the game hands a cursor on itself (a carousel
+  arrow's page change, `ItemPopup.focus`, `Inventory.focus_element`): those are anywhere but under
+  the pointer, so they go through while the host's mouse moves.
 - The mouse permission follows the device, not the type the hints show: `get_player_input_type`
   stays the reported type (carousel arrows or trigger glyphs, key glyphs), and a remote player never
   owns the host's mouse whatever it reports. A local player's type is its own device, so the game's
@@ -3651,8 +3666,13 @@ panel. On the host a remote player's type there is the one its client reports
 `host_mouse_tests.gd` points at and clicks remote panels with real mouse events on the host's shop
 (an item's buy and lock buttons, reroll), level-up panels, character and weapon selection and end
 of run, with the client reporting a keyboard and a pad, and checks that the host's own panel still
-gets the mouse where the game lets it (not on the shop and level-up panels). A remote player's
-shown item popup is not pointed at by a test.
+gets the mouse where the game lets it, and leaves it when the pointer goes on to a remote panel.
+On the shop and level-up panels the game's full-panel `Control` keeps the mouse away by itself, so
+those checks guard the game's behaviour (labelled so). The shop's remote item popup, open with its
+buttons, is pointed at and clicked in place and moved over the host's own panel (the popup wins).
+With a remote player in slot 1 the host's mouse reaches Back and the run options (character
+selection) and Back (weapon selection). At the end of run a remote keyboard player pages back with
+the left arrow while the host's mouse moves, and its cursor goes on to the right arrow.
 
 ### Cursors
 

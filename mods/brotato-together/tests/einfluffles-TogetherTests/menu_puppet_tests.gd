@@ -133,6 +133,11 @@ func _host_part():
 	_host_mouse = HostMouseTests.new(t)
 	var grid_targets := [elements[0], free[1], free[-1]]
 	yield(_host_mouse.check("character selection, host", scene, 0, 1, grid_targets), "completed")
+	var options := HostMouseTests.find_button(
+		scene._run_options_panel, Utils.get_focus_emulator(1, scene)
+	)
+	var screen_controls := [scene._back_button, options]
+	yield(_host_mouse.check_slot_one("character selection", scene, screen_controls), "completed")
 	Utils.get_focus_emulator(0, scene).focused_control = free[0]
 
 	var character = free[0].item
@@ -155,6 +160,7 @@ func _host_part():
 	_capture(WEAPONS)
 	var remote_weapons := [MenuSync._elements_of(grids[1])[0]]
 	yield(_host_mouse.check("weapon selection, host", scene, 0, 1, remote_weapons), "completed")
+	yield(_host_mouse.check_slot_one("weapon selection", scene, [scene._back_button]), "completed")
 	var weapons_sent: Dictionary = _sent[WEAPONS].state
 	t._check(
 		weapons_sent.grids.inventories.size() == 2 and weapons_sent.selected == [true, false],
@@ -190,6 +196,7 @@ func _host_part():
 	_capture(END_RUN)
 	t._check(_sent[END_RUN].state.get("pages") == [0, 1], "host: end-of-run pages in the state")
 	yield(_host_mouse.check("end of run, host", scene, 0, 1), "completed")
+	yield(_host_mouse.check_page_back("end of run, host", scene, 0, 1), "completed")
 	RunData.run_won = false
 
 

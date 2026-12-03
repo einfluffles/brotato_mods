@@ -31,11 +31,14 @@ func _ensure_control_visible(control: Control) -> void:
 # Godot 3 calls _input and _process of every script level, this extension's first: the game's
 # own (input on the cursor, the redraw) then finds a live control or none. A wheel event this
 # handles (a co-op screen) goes no further than the game's _input of this emulator, nor does the
-# host's mouse over this emulator's remote player's panel.
+# host's mouse over this emulator's remote player's panel (the GUI then drops its hover).
 func _input(event: InputEvent) -> void:
 	_drop_freed_control()
-	if WheelScroll.handle(get_parent(), event) or MouseOwner.is_remote_area(self, event):
+	if WheelScroll.handle(get_parent(), event):
 		get_tree().set_input_as_handled()
+	elif MouseOwner.is_remote_area(self, event):
+		get_tree().set_input_as_handled()
+		MouseOwner.drop_hover(get_tree(), event)
 
 
 func _process(_delta: float) -> void:
@@ -58,7 +61,7 @@ func _handle_input(event: InputEvent) -> bool:
 # Host: Godot's focus moved by the host's mouse (a click on the shared character grid, a hover
 # that grabs focus) is not a remote player's move (MouseOwner).
 func _on_focus_changed(control: Control) -> void:
-	if not _locked_in() and not MouseOwner.keeps_cursor(player_index):
+	if not _locked_in() and not MouseOwner.keeps_cursor(player_index, control):
 		._on_focus_changed(control)
 
 

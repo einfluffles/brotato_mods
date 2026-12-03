@@ -10,6 +10,7 @@ const VirtualDevices := preload(
 
 var virtual_echo_enabled := true
 var bt_mouse_frame := -10  # Engine.get_idle_frames() of the last mouse event on its way to the GUI
+var bt_mouse_position := Vector2(-1, -1)  # where that event was (viewport coordinates)
 
 
 func _copy_device_actions():
@@ -29,11 +30,12 @@ func is_virtual_echo_enabled() -> bool:
 # Godot 3 runs the game's _input right after this one (multilevel call). Up to game 1.2.0.4 it
 # hid the mouse on every event in co-op, so showing it again is deferred.
 # Every _input runs before the GUI gets the event, and this autoload's after the scene's: a mouse
-# event seen here goes on to the GUI. ui/mouse_owner.gd reads the frame (bt_mouse_frame).
+# event seen here goes on to the GUI. ui/mouse_owner.gd reads its frame and position.
 func _input(event: InputEvent) -> void:
 	var is_mouse_input := event is InputEventMouseMotion or event is InputEventMouseButton
 	if is_mouse_input:
 		bt_mouse_frame = Engine.get_idle_frames()
+		bt_mouse_position = event.position
 	if not VirtualDevices.is_client_mode():
 		return
 	var is_gamepad_input: bool = (
