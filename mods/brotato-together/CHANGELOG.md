@@ -10,7 +10,6 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
-- Online co-op: the host and all clients need this update.
 - Online co-op: updated for game version 1.2.0.6. On clients, the Archaeologist's dig sites are
   where the host has them again, and the Hungry Hungry Dinosaur grows as it eats fruit.
 - Online co-op (game 1.2.0.6): the host's mouse no longer moves other players' cursors, opens
@@ -31,6 +30,7 @@ upload; three of them are marked where the upload may have differed.
   can join".
 - Online co-op: at the end of a run, scrolling an item's description shows on every player's
   screen, as in the shop.
+- Online co-op: the host and all clients need this update.
 
 ## 2026-11-29 19:32 UTC
 
