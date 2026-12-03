@@ -48,6 +48,12 @@ upload; three of them are marked where the upload may have differed.
   as in the shop: each player's popup follows that player's scrolling.
 - Online co-op (game 1.2.0.6): clients now see the Hungry Hungry Dinosaur grow as it eats fruit,
   like the host. Before, it kept its starting size on clients.
+- Online co-op with game version 1.2.0.6: the host's mouse only acts for the host's own players
+  again. A click on a character in character selection no longer moves the other players'
+  cursors onto it, and pointing at or clicking another player's panel (weapon selection, the end of
+  the run) no longer moves that player's cursor, opens its item popups or presses its buttons.
+  The game now shows and uses the mouse in co-op, and took a remote player who plays on keyboard
+  for a mouse user on the host.
 
 ## 2026-11-29 19:32 UTC
 

@@ -47,6 +47,7 @@ const ShopPopupViewTests := preload(
 const WheelScrollTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/wheel_scroll_tests.gd"
 )
+const HostMouseTests := preload("res://mods-unpacked/einfluffles-TogetherTests/host_mouse_tests.gd")
 
 var _t: Node = null
 var _sync: Node = null
@@ -57,6 +58,7 @@ var _meca = ShopMecaTests.new()  # kept alive across its yields
 var _locks = ShopLockTests.new()
 var _texts = ShopTextTests.new()
 var _wheel = null
+var _host_mouse = null
 var _mods = ShopModIntentTests.new()
 var _gear = ShopGearTests.new()
 var _popups = ShopPopupMouseTests.new()
@@ -121,6 +123,11 @@ func _host_part(together: Node):
 		"completed"
 	)
 	yield(_menu.host(self, _shop, "host shop"), "completed")
+	var item = panels[1].shop_items_container._shop_items[0]
+	var remote_controls := [item._button, item._lock_button, panels[1].reroll_button]
+	_host_mouse = HostMouseTests.new(_t)
+	var shop_check = _host_mouse.check("shop, host", _shop, 0, REMOTE, remote_controls, false)
+	yield(shop_check, "completed")  # the shop panels' full-panel Control: no control check
 	CoopService.connected_players = players
 	yield(_menu.host(self, _shop, "host shop, controllers only"), "completed")
 	_host_rejections()

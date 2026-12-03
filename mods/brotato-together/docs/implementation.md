@@ -56,7 +56,9 @@ These facts explain many design choices below. They are stated here once.
 - **Signal order.** Godot 3 calls a signal's targets in order of object id, not in connection order.
 - **Input order.** `_input` runs in reverse tree order, so the last child of a scene sees an event
   first. A `FocusEmulator` that has a cursor marks every event that is not a co-op action as handled,
-  so on a co-op screen neither the GUI nor `InputService` sees mouse or unbound key events.
+  so on a co-op screen neither the GUI nor `InputService` sees unbound key events. Up to game
+  1.2.0.4 that held for mouse events too; since 1.2.0.6 an emulator lets mouse motion through and
+  holds back only a click over a gamepad player's panel ([The host's mouse](#the-hosts-mouse)).
 - **Multilevel calls.** Godot 3 calls `_input` and `_process` at every script level, the extension's
   level first.
 - **Freed objects.** The game's release build does not check for calls on null or freed objects: such
@@ -3596,6 +3598,62 @@ scripts fail to parse when the shop loads.
 - The wheel scrolls the innermost `ScrollContainer` under the pointer in the own panel only (see
   [Scroll positions](#scroll-positions-wheel-and-right-stick)).
 
+### The host's mouse
+
+`ui/mouse_owner.gd`, called from the `FocusEmulator` extension's `_input`. Up to game 1.2.0.4 every
+`FocusEmulator` with a cursor marked mouse events handled and `InputService` hid the pointer in a
+co-op run, so the mouse did nothing on a co-op screen. Since 1.2.0.6 the pointer shows when the
+mouse moves, the emulators let mouse motion through to the GUI, and they hold back a click only
+over the panel of a player whose type is a gamepad (`FocusEmulator._input` with
+`CoopService.is_player_using_gamepad`): in local co-op the keyboard player's mouse works its own
+panel. On the host a remote player's type there is the one its client reports
+(`get_player_input_type`, for the key hints). Measured on 1.2.0.6 without this (suites `selection`,
+`local_shop`, `battle_loopback`):
+
+- Character selection: a click on a character gives it Godot's focus, and every `FocusEmulator`
+  whose base holds it moves its cursor there (`_on_focus_changed`): the grid is every player's
+  base, so a remote keyboard player's cursor jumped to the host's click (a pad player's emulator
+  holds the click back).
+- Weapon selection: a click on a remote keyboard player's grid moved that player's cursor.
+- End of run: pointing at a remote player's panel reached its controls (pad or keyboard), and a
+  click on a remote keyboard player's panel pressed its buttons.
+- Shop and level-up: each panel has a plain `Control` over all of its content that stops the mouse,
+  so the game keeps the mouse from every panel there, the host's own too. Only an item popup lies
+  above it (a child of that `Control`).
+
+- On the host (not puppeting, co-op run) the emulator of a remote player (virtual device) marks
+  mouse motion and button presses handled while the pointer is over one of its focus bases or its
+  shown item popup (the panel's `item_popup`, `PopupManager._item_popups`). A popup or base of one
+  of this machine's players at that point wins: the shared character grid, the end of run's
+  buttons, the host's own popup reaching over a remote panel. Releases pass, so a press that began
+  on the host's own panel ends; the wheel is `WheelScroll`'s.
+- Where a base is shared that cannot hold the click back (the character grid), the cursor is kept
+  instead: `InputService`'s extension notes the frame of every mouse event that goes on to the GUI
+  (its `_input` is the last before the GUI), and a remote player's emulator ignores Godot's focus
+  changes in that frame and the next (a click or hover may grab the focus deferred). Its own moves
+  come through `_handle_input`, not Godot's focus.
+- The mouse permission follows the device, not the type the hints show: `get_player_input_type`
+  stays the reported type (carousel arrows or trigger glyphs, key glyphs), and a remote player never
+  owns the host's mouse whatever it reports. A local player's type is its own device, so the game's
+  rule applies to the host's players unchanged. `ItemDescription._owns_mouse_wheel` (the wheel from
+  anywhere for a mouse player's description) reads the reported type too, but on a co-op screen
+  the emulators come after the panels and `WheelScroll` takes the wheel first, and the pause menu's
+  details belong to the host's own player.
+- The mod's own UI is not under a remote panel's emulator: the host's pause menu hides the shop's
+  content (`BaseShop.on_paused`) and pauses the level-up screen with its emulators, the lobby frame
+  is on the title screen, and on a client the lobby popup's input guard is the root's last child
+  and takes the mouse before any emulator.
+- Clients are unchanged: `LocalPanel`, the selection screens' glass and `EndRunMouse` run before
+  the emulators, and the client's `InputService` already showed the pointer on mouse input. On the
+  selection screens the pointer now also shows when it moves (the emulators no longer swallow the
+  motion), and the glass still takes it.
+
+`host_mouse_tests.gd` points at and clicks remote panels with real mouse events on the host's shop
+(an item's buy and lock buttons, reroll), level-up panels, character and weapon selection and end
+of run, with the client reporting a keyboard and a pad, and checks that the host's own panel still
+gets the mouse where the game lets it (not on the shop and level-up panels). A remote player's
+shown item popup is not pointed at by a test.
+
 ### Cursors
 
 `sync/focus_sync.gd`, `ui/focus_targets.gd`. Section `cursors` mirrors every `FocusEmulator` of the
@@ -3692,8 +3750,9 @@ the pointer in the mouse player's own panel and marks the event handled. The mou
 keyboard player (`KEYBOARD_REMAPPED_DEVICE_ID`) on the host and in local co-op, and `you` on a
 client's copy. The panels are the shop's, the level-up panels', the selection screens' and the end
 of run's (`CoopEndRun.player_containers`). A client's own shop or level-up panel scrolls in
-`LocalPanel`. On the host the game
-hides the pointer in co-op, so the wheel scrolls where the hidden pointer is.
+`LocalPanel`. Up to game 1.2.0.4 the host's pointer was hidden in co-op, so the wheel scrolled
+where the hidden pointer was; since 1.2.0.6 it shows when the mouse moves (see
+[The host's mouse](#the-hosts-mouse)).
 
 - The pause menu has no player panels: its emulator lets nothing through in co-op (online and
   local), so the wheel does there what it does in a solo run. An open `Popup` in the menu (the
@@ -3762,7 +3821,8 @@ gets the keyboard focus loses it in the same frame. On the co-op resume screen t
 the shop by itself) and its `_input` is off (cancel loads the title screen).
 
 **Mouse at the end of run** (`sync/end_run_mouse.gd`). A node added as the copy's last child (after
-`FocusEmulator1..4`, so its `_input` runs first) is the mouse for looking, as on the host:
+`FocusEmulator1..4`, so its `_input` runs first) is the mouse for looking. (The host's mouse
+reaches only the host's own panels: [The host's mouse](#the-hosts-mouse).)
 
 - Every mouse event but the wheel is marked handled, so the copy's own controls never get one:
   restart, new run, exit, the inventories' sort buttons. Nothing is sent and no cursor moves.

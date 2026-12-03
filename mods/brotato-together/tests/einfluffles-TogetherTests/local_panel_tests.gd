@@ -30,6 +30,7 @@ const GearRebuildTests := preload(
 const WheelScrollTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/wheel_scroll_tests.gd"
 )
+const HostMouseTests := preload("res://mods-unpacked/einfluffles-TogetherTests/host_mouse_tests.gd")
 const MECA_DLC := "primal_dread"
 const PISTOL := "weapon_pistol_1"
 const BIT_ACCEPT := 1
@@ -37,6 +38,7 @@ const BIT_ACCEPT := 1
 var _t: Node = null
 var _gear = GearRebuildTests.new()  # kept alive across its yields
 var _wheel = null
+var _host_mouse = null
 
 
 # Before the host's battle scene loads (UpgradesUI reads the effect in _ready): player p's
@@ -83,6 +85,9 @@ func host_part(t: Node, together: Node, ui: Node, host_panels: Array, msg: Dicti
 	yield(
 		_wheel.check_sync("level-up, host", scroller, scene, container, other, [0, 1]), "completed"
 	)
+	_host_mouse = HostMouseTests.new(t)
+	# The game keeps the mouse from every level-up panel (a full-panel Control): no control check.
+	yield(_host_mouse.check("level-up, host", ui, 0, 1, [], false), "completed")
 	for emulator in emulators:
 		emulator.set_process_input(false)
 	CoopService.connected_players = players
@@ -470,11 +475,14 @@ func client_part(t: Node, together: Node, main: Node, msg: Dictionary):
 	)
 	t._check(focus_sync.local_emulators.empty(), "own emulator mirrored again")
 
-	# No emulator swallows the mouse now (the own one is parked, the other has no cursor). The
-	# counter sits in the other panel, so it comes after LocalPanel in _input order.
+	# The counter sits right before LocalPanel, so in _input order it comes after LocalPanel and
+	# before the FocusEmulators: since game 1.2.0.6 the emulator of a player on a pad holds back a
+	# click over its panel, cursor or not (FocusEmulator._input), as the game does in local co-op.
 	other.focus_emulator.focused_control = null
 	var counter := MouseCounter.new()
-	other.add_child(counter)
+	var local_panel: Node = panels._local_panel
+	local_panel.get_parent().add_child(counter)
+	local_panel.get_parent().move_child(counter, local_panel.get_index())
 	yield(_click(other._discard_button), "completed")
 	t._check(counter.events == 0, "a click on another player's panel ends at LocalPanel")
 	# Control: while the lobby popup is open the mouse is not LocalPanel's, so the click arrives.
