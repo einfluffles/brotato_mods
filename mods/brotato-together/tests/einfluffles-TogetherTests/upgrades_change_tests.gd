@@ -487,6 +487,8 @@ func _sequence(label: String, players: int, encode: float):
 				3:
 					_decide(p, "reroll", "")
 				_:
+					if step == 4 and p == players - 1:
+						Bodies.complete_challenge()  # part c moves with this choice
 					_decide(p, "choose", container._old_upgrades[0].my_id)
 			var started := OS.get_ticks_usec()
 			_stream.step(1.0)
@@ -600,8 +602,8 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 	var times := {}  # kind -> [usec, states]
 	var crate := []  # the first crate item's [player, body]
 	var crate_cpu := []  # each crate item state's CPU usec
-	var last_ids := {}  # the run part ids of the body before
-	for recorded in _bodies:
+	for r in _bodies.size():
+		var recorded: Array = _bodies[r]
 		var kind: String = recorded[0]
 		var p: int = recorded[1]
 		var done: Dictionary = yield(_client_apply(recorded[at], players), "completed")
@@ -613,10 +615,9 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 			times[kind][2][i] += done.marks[i]
 		# A player deserialized brings new weapon objects (its gear page points at them); RunApply
 		# keeps the player's objects: the page changes only with its gear part, and not for a copy
-		# of an item it shows already (shows_run checks the counts).
-		var ids: Dictionary = recorded[Bodies.WHOLE].run.ids
-		var moved: bool = not RunParts.same_id(ids.get("g%d" % p), last_ids.get("g%d" % p))
-		last_ids = ids
+		# of an item it shows already (shows_run checks the counts). Part c moved (a challenge
+		# completed): RunApply leaves the state to the full way, which deserializes the player.
+		var moved: bool = Bodies.moved(_bodies, r, "g%d" % p) or Bodies.moved(_bodies, r, "c")
 		var gear: Array = all if kind == NEW_PANELS else [p]
 		if at == Bodies.PATCHED and kind != NEW_PANELS and (not moved or done.gear.empty()):
 			gear = []
@@ -670,7 +671,8 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 		# fastest sample, as what is left of that work makes a sample slower, never faster.
 		var befores := []
 		for _i in BEFORE_SAMPLES:
-			befores.append(yield(_old_crate_apply(crate[0], crate[1], players), "completed"))
+			befores.append(Bodies.old_crate_apply(_t, _ui, crate[0], crate[1], players))
+			yield(_t.get_tree(), "idle_frame")  # the elements it freed go
 		var before: int = befores.min()
 		var fastest: int = crate_cpu.min()
 		print(
@@ -696,22 +698,6 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 	_sync._on_battle_left()  # the client's state of these panels goes
 	_sync.run_store = saved_store
 	client._you = saved_you
-
-
-# What applying a crate item's state cost before issue #110, in CPU usec: that player deserialized
-# with all of its items, its gear page rebuilt (the game's update_inventory).
-func _old_crate_apply(p: int, body: Dictionary, players: int):
-	var store = RunStore.new()
-	var run: Dictionary = body.run.duplicate(true)
-	store.ingest(run)
-	var started: int = _t._cpu_usec()
-	store.state_for(run.ids)
-	var whole: int = _t._cpu_usec() - started  # every player: a client had the others already
-	started = _t._cpu_usec()
-	_ui._get_player_container(p).update_inventory()
-	var rebuild: int = _t._cpu_usec() - started
-	yield(_t.get_tree(), "idle_frame")
-	return whole / players + rebuild
 
 
 # Applies body as a client, one frame later (the freed elements are gone): {gear, stats: the
