@@ -46,6 +46,8 @@ upload; three of them are marked where the upload may have differed.
   the ones players could dig up.
 - Online co-op: at the end of a run, scrolling an item's description now shows on every screen,
   as in the shop: each player's popup follows that player's scrolling.
+- Online co-op (game 1.2.0.6): clients now see the Hungry Hungry Dinosaur grow as it eats fruit,
+  like the host. Before, it kept its starting size on clients.
 
 ## 2026-11-29 19:32 UTC
 

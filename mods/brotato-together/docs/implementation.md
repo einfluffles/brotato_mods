@@ -1588,6 +1588,21 @@ effect values; else the player is deserialized) and sets the runtime fields from
 alike. Nothing in the game (1.2.0.4) writes on a run's items during a wave. The `run_apply` suite
 writes all three on a kept weapon and checks the next state, partial, hot and the full way.
 
+**Hungry Hungry Dinosaur copies** (game 1.2.0.6). Each copy of the item is its own object
+(`RunData.add_item` duplicates it) with its own `HungryHungryDinosaurEffect` in the player's
+`pets` effect (`apply` pushes a copy), which counts that copy's fruits eaten and damage dealt for
+the rest of the run; the item's tooltip finds it by the copy's rank among the player's dinosaurs
+(`RunData.get_hungry_dinosaur_effect`), and the inventory lists each copy on its own. The item's
+own effect stays the resource's (both counters 0), so the items still travel by id as plain
+entries, and the counters travel with the player part's `pets` (fully serialized effects). A
+change of them is not WARM (effects that are objects): that player is deserialized, its items
+kept, so copies are never merged and their order (the rank the tooltip reads) is the host's. The
+gear rows' `sync_inventory` takes its entries from the game's own `get_elements_with_count`, so
+it lists the copies apart too, each row pointing at its own copy. The `run_apply` suite checks two
+and then three copies in different states after a full send and after a buy, a third copy, a
+reroll, a meal under the level-up panels, a wave's end and a sale (exact, all but the full send
+and the wave's end partial).
+
 **Game caches** (the gate's list). Every section still runs `RunStateCodec.apply` on the state
 `build` returns, so all of `RunData`'s caches are refreshed as before:
 
@@ -2380,6 +2395,7 @@ from a live node, because a puppet's `die()` frees its `Pivot`.
 | `DigSite` (archaeologist) digs while a player stands in it | `DIG_PROGRESS`, the progress fraction (1: dug up), and `DIG_STATE`: its particles emitting, and being dug |
 | `BuilderTurret.set_data` and `on_bonus_gold_converted` size the builder's turret from its owner's structure range (`set_size`: scale 0.5 to 1, raised up to 50 px) and pick its level texture | `SIZE` (`scale.y` of `Animation/Sprite`), its `position.y`, and `TEXTURE`, the index of the sprite's texture in `turret_sprites` |
 | `Weapon._physics_process` aims the Ammosaurus' weapon, its attack tweens move the weapon's sprite | `WEAPON`: the weapon's `rotation`, its sprite's `position.x`, `position.y` and `rotation`, as `Snapshot.pack_weapons` packs a player's |
+| `HungryHungryDinosaur._update_size` (game 1.2.0.6) grows the pet's sprite, shadow and hitbox with the fruits it ate (scale 1 to `max_size_scale` over `fruits_for_max_size` fruits) | `GROWTH`: the fruits eaten, capped at `fruits_for_max_size`; sparse (below) |
 
 The client sets a dig site's progress and `dug_up` and redraws it (`DigSite._draw` picks the
 sprite), turns its particles on with the scene's `body_enter` squash as `_on_body_entered` does,
@@ -2392,6 +2408,22 @@ The builder's turret is the only structure whose looks come from data: puppets n
 posed entity it sends its position in every snapshot, plus the 3 values (12 bytes). Other structures (the engineer's turrets, garden, wandering bot,
 landmine, dart trap) look the same for any data; a cursed one's particles come with its type and
 its outline with the [looks](#flags-poses-and-animations).
+
+**The Hungry Hungry Dinosaur's growth** (game 1.2.0.6). The pet grows with every fruit it eats, for
+the rest of the run (the count is on its copy's effect, see [Partial apply on a
+client](#partial-apply-on-a-client)). Puppets never eat, so before this value a client drew every
+dinosaur at the scene's size. The value is the only part of its scene and, unlike the others,
+sparse: the host (`Pose._growth_due`) sends it for `GROWTH_REPEAT` (4) snapshots after it changes
+or the dinosaur gets a new net id or node, then every `GROWTH_REFRESH` (30) snapshots, staggered
+by net id, so a lost one is made good within a second. A dinosaur that has stopped growing costs
+one value (and its position) per second instead of every snapshot. A snapshot without the value
+leaves the puppet as it is (the client's "parts are gone" case, which for this scene changes
+nothing). The client hands the count to the puppet's own `_update_size` through a stand-in
+`HungryHungryDinosaurEffect` (`_get_fruits_eaten` reads the pet's `_effect`, which only the host's
+`update_data` sets), so size and placement are the game's own; it keeps the facing flag's sign of
+`scale.x`. A pooled puppet keeps its last size until the new dinosaur's first value, which goes out
+in its first snapshot. Game 1.2.0.4 has no `_update_size`: the scene has no parts there. An older
+build has no part for the scene either and ignores the value, so it needs no protocol bump.
 
 **The Ammosaurus' weapon** (`sync/pet_weapons.gd`). The pet copies its owner's best weapon (highest
 tier, then damage per second; the SMG without one; a cursed copy for a cursed pet) in

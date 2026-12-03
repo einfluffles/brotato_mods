@@ -26,6 +26,7 @@ const APPLY_TIMED := 5
 const PEER := 4646
 const OFFERS := 4  # offered items per player
 const WAVE_VALUE := 3
+const DINO := "item_hungry_hungry_dinosaur"
 
 var t: Node
 var _fixture = RunFixture.new()
@@ -81,6 +82,7 @@ func run(_together: Node):
 	_fixture.setup(t)
 	_test_player_fields()
 	_test_paths("both DLCs")
+	_test_dinosaurs()
 	_test_fallbacks()
 	_test_trail_bound()
 	_test_game_writes()
@@ -205,6 +207,109 @@ static func _kept(name: String, before: Dictionary, after: Dictionary) -> String
 				if not item in old[p].items:
 					return "items made again"
 	return ""
+
+
+# Each copy of the Hungry Hungry Dinosaur keeps its own fruits eaten and damage dealt (game
+# 1.2.0.6: a HungryHungryDinosaurEffect of its own in the player's pets, which the item's tooltip
+# finds by the copy's rank among the player's dinosaurs). A client's run state has every copy's,
+# in order, after a full send and after each patch: a buy, a third dinosaur, a reroll, a meal
+# under the level-up panels, a wave's end, a sale. Game 1.2.0.4 keeps no state per copy: the
+# same steps, exact.
+func _test_dinosaurs() -> void:
+	var dino = _find(ItemService.items, DINO)
+	if dino.my_id != DINO:
+		t._check(false, "dinosaurs: %s is in the game" % DINO)
+		return
+	_offers = [_roll(0), _roll(1)]
+	var count: int = RunData.players_data[0].items.size()
+	RunData.add_item(dino, 0)
+	RunData.add_item(dino, 0)
+	_feed_dinos([[7, 120], [2, 15]])
+	var link := Link.new()
+	var wrong := []
+	_check_dinos("full", link, link.step(_serialized()), wrong)
+	var steps := ["buy", "dinosaur bought", "reroll", "meal", "wave end", "sale"]
+	for name in steps:
+		match name:
+			"buy":
+				RunData.add_item(_offers[0][0][0], 0)
+			"dinosaur bought":
+				RunData.add_item(dino, 0)
+			"reroll":
+				_offers[0] = _roll(0)
+			"meal":  # the first copy eats and bites (HungryHungryDinosaur.eat, _on_Hitbox_hit)
+				_feed_dinos([[8, 135]])
+				RunData.add_tracked_value(0, Keys.item_hungry_hungry_dinosaur_hash, 1, 1)
+			"wave end":
+				RunData.current_wave += 1
+			"sale":
+				RunData.remove_item(_dinos(RunData.players_data[0])[1], 0)
+		_check_dinos(name, link, link.step(_serialized()), wrong)
+	RunData.current_wave -= 1
+	var copies: Array = _states(RunData.players_data[0])
+	var own: bool = copies.size() >= 2 and copies[0][0] != null
+	if own and copies[0] == copies[1]:
+		wrong.append("the host's copies are alike")
+	for item in RunData.players_data[0].items.slice(count, RunData.players_data[0].items.size()):
+		RunData.remove_item(item, 0)
+	t._check(
+		wrong.empty(),
+		(
+			"dinosaurs: every copy's own state (%s) on the client, %d steps exact (%d partial) %s"
+			% [
+				"fruits, damage" if own else "none in this game",
+				steps.size() + 1,
+				link.store.partial,
+				wrong,
+			]
+		)
+	)
+
+
+# What eat and a bite leave on player 0's dinosaur copies: [fruits eaten, damage dealt] each, in
+# the order of its pets (game 1.2.0.6; nothing in 1.2.0.4).
+static func _feed_dinos(values: Array) -> void:
+	var pets := []
+	for pet in RunData.get_player_effect(Keys.stat_pets_hash, 0):
+		if pet is HungryHungryDinosaurEffect and "fruits_eaten" in pet:
+			pets.append(pet)
+	for i in min(values.size(), pets.size()):
+		pets[i].fruits_eaten = values[i][0]
+		pets[i].damage_dealt = values[i][1]
+
+
+func _check_dinos(name: String, link: Link, state: Dictionary, wrong: Array) -> void:
+	if state.empty():
+		wrong.append("%s: no run state" % name)
+		return
+	var exact: Array = RunOracle.mismatch(link.data, state)
+	var host := _states(RunData.players_data[0])
+	var client := _states(state.players_data[0])
+	var items := [_dinos(RunData.players_data[0]).size(), _dinos(state.players_data[0]).size()]
+	if not exact.empty():
+		wrong.append("%s: not exact %s" % [name, exact])
+	elif link.store.mismatches != 0:
+		wrong.append("%s: differs from the whole deserialize" % name)
+	elif host != client or items[0] != items[1] or items[0] != host.size():
+		wrong.append("%s: copies %s %s, host %s %s" % [name, items[1], client, items[0], host])
+
+
+# [fruits eaten, damage dealt, added by a mutation] of player's dinosaur pets, in order.
+static func _states(player) -> Array:
+	var states := []
+	for pet in player.effects.get(Keys.stat_pets_hash, []):
+		if pet is HungryHungryDinosaurEffect:
+			var mutation = pet.get("added_by_mutation")
+			states.append([pet.get("fruits_eaten"), pet.get("damage_dealt"), mutation])
+	return states
+
+
+static func _dinos(player) -> Array:
+	var found := []
+	for item in player.items:
+		if item.my_id == DINO:
+			found.append(item)
+	return found
 
 
 # A patch over RunStore.TRAIL_PATCH is applied but not remembered (the trail is not in the store's

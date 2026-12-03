@@ -595,7 +595,7 @@ func _list_entities(view: Dictionary, order: Array, groups: Dictionary, recs: Ar
 			flags.append(node_flags)
 			var state := 0
 			if kind & KIND_POSE:  # a pose goes with its position; no pose means its parts are gone
-				var pose: PoolRealArray = _pose.capture(node)
+				var pose: PoolRealArray = _pose.capture(node, net_id, count)
 				if not pose.empty():
 					view.poses[index] = pose
 					state = SENDS
