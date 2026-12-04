@@ -492,7 +492,11 @@ func _on_peer_removed(steam_id: int) -> void:
 func _apply_popup(ui: Node, p: int, view, rolls) -> bool:
 	var container = ui._get_player_container(p)
 	var popup: Node = container.item_popup
-	return PopupView.apply(ui, ui._popup_manager, popup, container, p, view, rolls, _popup_memo)
+	var started := OS.get_ticks_usec()
+	var manager: Node = ui._popup_manager
+	var changed: bool = PopupView.apply(ui, manager, popup, container, p, view, rolls, _popup_memo)
+	ClientReport.stage(ClientReport.Stage.POPUPS, OS.get_ticks_usec() - started)
+	return changed
 
 
 func _host_ui(msg):

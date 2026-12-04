@@ -61,9 +61,12 @@ const HOT_NEEDED := [
 ]
 const HOT_CHAIN := 8  # older versions a hot version remembers
 const TRAIL := 8  # patches a version remembers it was made by (RunApply follows them)
-# Decoded bytes of a patch a version remembers at most (real ones about 1 KB): at most TRAIL of them
-# per version, about 3 MB for all keys held.
-const TRAIL_PATCH := 16 * 1024
+# Decoded bytes of the patches all versions held remember (their trails), a patch counted once per
+# version that remembers it: a new version keeps the newest steps that fit, the older ones are
+# dropped (RunApply finds no trail from them then). Real patches are about 1 KB; a buy beside a
+# mutated Tumor re-sends it whole, about 22 KB late in a run. At most MAX_KEYS x (KEEP + 1)
+# versions of TRAIL steps each, never more than these bytes in all (values up to 7 times that).
+const MAX_TRAILS := 4 * 1024 * 1024
 const FALLBACK_LOG_MSEC := 60000
 const MISMATCHES := "bt_run_apply_mismatches"  # Engine meta: mismatches of every store (the tests)
 # Decoded bytes of all versions held (a late run's whole state is about 1.3 MB, two versions per
@@ -89,6 +92,7 @@ var partial := 0  # run states built by RunApply
 var fallbacks := 0  # run states RunApply could not build (the full deserialize instead)
 var mismatches := 0  # RunApply's states that verify found different from a whole deserialize
 var last_fallback := ""  # why RunApply last could not build a state
+var max_trails := MAX_TRAILS  # tests lower it
 var warm := true  # RunApply sets WARM fields too (false: HOT only, as the plan's R6 brief)
 var loader := RunApply.LOADER  # the run state deserializer RunApply checks (tests: an extension)
 # The debug oracle deserializes the run whole again: about 100 to 200 ms per partial state late in
@@ -98,9 +102,9 @@ var oracle: Object = null  # compare(partial, whole) -> differing paths; null: R
 var session: Object = null  # ask_resync on a missing part, RUN_NEED (session/session.gd)
 var gear_ids = RunGearIds.new()  # this side's: expands the entries by id
 # key -> [{id, size, data, raw (decoded, or null), value (expanded, or null), bad (unreadable),
-# hot (older ids it differs from in HOT values only), trail ([base id, patch] it was made by,
-# oldest first), tree (raw's bytes in chunks, a patched version's: RunPipeline.patched), length,
-# expanded (_version)}], newest first
+# hot (older ids it differs from in HOT values only), trail ([base id, patch, its decoded bytes]
+# it was made by, oldest first), tree (raw's bytes in chunks, a patched version's:
+# RunPipeline.patched), length, expanded (_version)}], newest first
 var _parts := {}
 var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
@@ -687,11 +691,7 @@ func _apply_patch(key: String, id: Array, part: Dictionary, latest := true) -> S
 	version.raw = applied[0]
 	version.length = length
 	version.hot = hot
-	# A large patch is not remembered (_held does not count trails): RunApply finds no trail then.
-	if part.size <= TRAIL_PATCH:
-		version.trail = base.trail + [[base.id, patch[0]]]
-	if version.trail.size() > TRAIL:
-		version.trail = version.trail.slice(version.trail.size() - TRAIL, version.trail.size() - 1)
+	version.trail = _trail_within(base.trail + [[base.id, patch[0], part.size]])
 	version.tree = tree
 	var size: int = gear_ids.expanded_size(key, applied[0], EXPANDED_ENTRY)
 	# Else _raw expands it whole when it is read (and says why not).
@@ -820,6 +820,28 @@ func _held() -> int:
 	for key in _parts:
 		for version in _parts[key]:
 			held += version.length
+	return held
+
+
+# The newest steps of trail (at most TRAIL) whose patches fit in what max_trails leaves. _held
+# does not count trails: a trail never makes a part be refused, it is dropped instead.
+func _trail_within(trail: Array) -> Array:
+	var room := max_trails - _trails_held()
+	var first := trail.size()
+	var bytes := 0
+	while first > 0 and trail.size() - first < TRAIL and bytes + trail[first - 1][2] <= room:
+		first -= 1
+		bytes += trail[first][2]
+	return [] if first == trail.size() else trail.slice(first, trail.size() - 1)
+
+
+# Decoded bytes of the patches the versions held remember (MAX_TRAILS), once per version.
+func _trails_held() -> int:
+	var held := 0
+	for key in _parts:
+		for version in _parts[key]:
+			for step in version.trail:
+				held += step[2]
 	return held
 
 

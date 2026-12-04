@@ -1540,10 +1540,18 @@ unchanged items kept).
 
 **By part.** A patched version remembers the patches it was made by (`trail`: base id and patch,
 the last `RunStore.TRAIL` = 8), so a state can follow several bodies that arrived between two
-states. A patch over `TRAIL_PATCH` (16 KB decoded; real ones are about 1 KB) is not remembered, as
-`_held` does not count trails: the gate's probe of 29 patches of 3.2 MB strings kept 83 MB in trails
-under a 16 MB `MAX_HELD`. That version then has no trail: its player is deserialized, a gear part
-falls back.
+states. Trails have their own budget, `MAX_TRAILS` (4 MB of decoded patch bytes over all versions
+held, a patch counted once per version that remembers it), as `_held` does not count them: the
+gate's probe of 29 patches of 3.2 MB strings kept 83 MB in trails under a 16 MB `MAX_HELD`. A new
+version keeps the newest steps of its trail that fit in what is left (`_trail_within`); a step
+that does not fit is dropped, never a part. A version without a trail from the last state's id
+has its player deserialized, a gear part falls back. Real patches are about 1 KB; a buy by a
+player with a grown Tumor re-sends it (a mutated item goes whole, and the buy moves it), about
+22 KB late in a session's run. Before `MAX_TRAILS` a patch over 16 KB was never remembered, so
+that buy went the full way (`run_trails.gd`: 13.4 ms full, 10.4 ms partial; a replay of that
+session's saves with the limit at 64 KB: 10.4 ms full, 3.4 ms partial). At most `MAX_KEYS` x (`KEEP` + 1) = 33 versions of 8 steps
+are held, never more than 4 MB of patches (decoded values take up to about 7 times their bytes,
+so about 28 MB of memory at worst); a late run holds a few KB.
 
 | Part | What `build` does |
 |---|---|
@@ -4706,6 +4714,19 @@ calls holds a whole frame.
   took 50 ms or more, and shows a file name that is not plain as "?". When the frame has a mark,
   mirror work or a fresh puppet, the line ends with the rest: what none of them holds (the game's
   own work, deferred layout, freed nodes).
+- **Stages of the worst frame** (`worst_stages`, optional: a client of an older build sends none
+  and the host leaves the clause out, so no protocol change). Where the frame went: `scripts`,
+  every node's `_process` (from the report's, first, to its child `Tail`'s at priority 1000,
+  last); `deferred`, from there to `VisualServer`'s `frame_pre_draw` (deferred calls such as
+  container layout and the game's `Inventory.__set_focus_neighbours`, freed nodes, viewport
+  updates); `draw`, `frame_pre_draw` to `frame_post_draw` (with the wait for vsync); `physics`,
+  from the tree's `physics_frame` to the `Tail`'s `_physics_process` (the scripts' physics, not
+  the physics servers). The host adds `other`, what none of the four holds (input, physics
+  servers, the OS), and two parts of the mod's own work wherever they run, when 0.5 ms or more:
+  `popups` (`PopupView.apply` in the shop and on the level-up panels) and `cursors`
+  (`FocusSync.apply_state`, `reapply` too). For example "; stages: scripts 41, deferred 18, draw
+  16, physics 0, other 21; cursors 2". It came after a 3-player session's late shop frames had 14
+  to 20 ms of rest that no mark held.
 - **Scene change.** The longest frame within 3 s of a change of `current_scene`, with the mod's
   share from timing marks (`ClientReport.mark(label, usec)`: run parse, deserialize, apply, puppet
   setup, level-up panels, shop panels). The host's line ends with the rest, the game's part.

@@ -233,7 +233,10 @@ func _apply_popup(shop: Node, p: int, view, rolls) -> bool:
 	var manager: Node = shop._popup_manager
 	var popup: Node = shop._get_item_popup(p)
 	var panel: Node = shop._get_coop_player_container(p)
-	return PopupView.apply(shop, manager, popup, panel, p, view, rolls, _popup_memo)
+	var started := OS.get_ticks_usec()
+	var changed: bool = PopupView.apply(shop, manager, popup, panel, p, view, rolls, _popup_memo)
+	ClientReport.stage(ClientReport.Stage.POPUPS, OS.get_ticks_usec() - started)
+	return changed
 
 
 # A reroll that gives a stat (bone dice) floats its icon and number over the player's reroll

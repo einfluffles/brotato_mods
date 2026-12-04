@@ -16,6 +16,7 @@ const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const RunSender := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_sender.gd")
 const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const RunApply := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_apply.gd")
+const RunTrails := preload("res://mods-unpacked/einfluffles-TogetherTests/run_trails.gd")
 const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_oracle.gd")
 const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const FUZZ_ROUNDS := 300
@@ -87,13 +88,14 @@ func run(_together: Node):
 	_test_paths("both DLCs")
 	_test_dinosaurs()
 	_test_fallbacks()
-	_test_trail_bound()
+	RunTrails.new(t, Link, funcref(self, "_serialized")).bound()
 	_test_game_writes()
 	_test_mismatch()
 	_test_loader_extended()
 	_late_gear()
 	_tree_numbers()
 	_apply_numbers()
+	RunTrails.new(t, Link, funcref(self, "_serialized")).tumor_buy()
 	_fixture.teardown()
 	yield(t.get_tree(), "idle_frame")
 
@@ -365,41 +367,6 @@ static func _dinos(player) -> Array:
 		if item.my_id == DINO:
 			found.append(item)
 	return found
-
-
-# A patch over RunStore.TRAIL_PATCH is applied but not remembered (the trail is not in the store's
-# held bytes): the next state deserializes that player, exact.
-func _test_trail_bound() -> void:
-	var link := Link.new()
-	var banned: Array = RunData.players_data[1].banned_items
-	banned.append(_text("x", 4 * RunStore.TRAIL_PATCH))
-	link.step(_serialized())
-	banned.append(_text("y", RunStore.TRAIL_PATCH + 100))
-	var data := _serialized()
-	var run = bytes2var(link.send(data), false)
-	var patched: bool = run.parts.has("p1") and run.parts.p1.has("base")
-	link.store.ingest(run)
-	var version: Dictionary = link.store._find("p1", run.ids.p1)
-	var state: Dictionary = link.store.state_for(run.ids)
-	t._check(
-		(
-			patched
-			and not version.empty()
-			and version.trail.empty()
-			and link.store.partial == 1
-			and RunOracle.mismatch(data, state).empty()
-		),
-		"partial apply: a patch over %d B is not remembered, the player deserialized, exact"
-		% RunStore.TRAIL_PATCH
-	)
-	banned.resize(banned.size() - 2)
-
-
-static func _text(letter: String, length: int) -> String:
-	var text := letter
-	while text.length() < length:
-		text += text
-	return text
 
 
 # The game writes on the objects of a run state it was given, which a client keeps for the next
