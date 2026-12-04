@@ -129,6 +129,7 @@ func _test_paths(label: String) -> void:
 		"p warm: an effect, upgrades, bans",
 		"g splice: an item bought",
 		"g splice: an item removed from the middle",
+		"g weapons: a wave's damage",
 		"g weapons: a weapon added",
 		"p other: active sets",
 	]
@@ -199,6 +200,12 @@ func _change(name: String) -> String:
 			if items.size() < 3:
 				return "too few items"
 			RunData.remove_item(items[items.size() / 2], 1)
+		"g weapons: a wave's damage":  # RunData.add_weapon_dmg_dealt, a tracked value
+			for p in 2:
+				for weapon in players[p].weapons:
+					weapon.dmg_dealt_last_wave += 40 + p
+			if not players[1].weapons.empty():
+				players[1].weapons[0].on_tracked_value_updated(2)
 		"g weapons: a weapon added":
 			RunData.add_weapon(_find(ItemService.weapons, "weapon_knife_1"), 1)
 		"p other: active sets":
@@ -243,6 +250,10 @@ static func _kept(name: String, before: Dictionary, after: Dictionary) -> String
 				shared += 1 if item in old[p].items else 0
 			if shared != int(min(old[p].items.size(), new[p].items.size())):
 				return "items made again (%d kept)" % shared
+		"g weapons: a wave's damage":
+			for p in 2:
+				if new[p] != old[p]:
+					return "player %d made again" % p
 		"g weapons: a weapon added", "p other: active sets":
 			var p := 1 if name.begins_with("g") else 0
 			if new[p] == old[p]:

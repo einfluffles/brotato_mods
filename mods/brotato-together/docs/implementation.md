@@ -1549,7 +1549,8 @@ falls back.
 | `s` | scalar fields copied; offered and locked items deserialized again (as `deserialize_run_state` does, ids looked up in an index of `ItemService`'s lists that gives `get_element_safe`'s first match) only for a player whose list moved, compared by its bytes as it came (entries by id); the others keep their objects in new lists |
 | `t` | copied; `resume_from_state` makes `RunData.tracked_item_effects` from it as before |
 | `g<N>` items | the splices of the patches (`x`, `m`) and patched elements (`a`) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item the game left out) |
-| `g<N>` weapons | the player is deserialized (a weapon's effects are shared with the player's effects by identity, `PlayerRunData._get_or_deserialize_effect`), its items kept |
+| `g<N>` weapons, runtime fields only | a wave's damage and tracked values (`RunApply.WEAPON_RUNTIME`): when the weapons of the new part and of the one the last state was made from are the same but for those fields (`runtime_only`, by their bytes) and the kept weapons match the part (`weapons_match`), the player is kept and `refresh_weapons` sets them from the part |
+| `g<N>` weapons, any other move | the player is deserialized (a weapon's effects are shared with the player's effects by identity, `PlayerRunData._get_or_deserialize_effect`), its items kept |
 | `p<N>` HOT fields | set on the kept `PlayerRunData` (`RunStore._set_hot`, as R4) |
 | `p<N>` WARM fields | set on the kept player as `PlayerRunData.deserialize` sets them: an effect's value (only of an effect the player has, that `_deserialize_effects` copies, converted by the game's own `Utils.convert_dictionary_to_hash`), `appearances`, `upgrades_taken`, `banned_items` |
 | `p<N>` other fields, or whole | the player is deserialized (`PlayerRunData.deserialize`), its items kept |
@@ -1687,15 +1688,15 @@ and a counter; gold and xp; every weapon's damage of the wave), medians of 5:
 
 | client | reroll | buy | upgrade | wave end |
 |---|---|---|---|---|
-| R6, in a session (ids seen, parts patched before) | 1.22 ms | 2.52 ms | 1.38 ms | 15.04 ms |
-| R6 with HOT only (the brief) | 1.23 ms | 7.24 ms | 6.43 ms | 16.03 ms |
-| R6, a new client (base checks, first split of the parts) | 2.98 ms | 5.20 ms | 1.50 ms | 22.10 ms |
-| the full way (R5's deserialize, with the new check) | 2.15 ms | 9.74 ms | 8.10 ms | 19.73 ms |
+| R6, in a session (ids seen, parts patched before) | 1.22 ms | 2.52 ms | 1.38 ms | 4.83 ms |
+| R6 with HOT only (the brief) | 1.23 ms | 7.24 ms | 6.43 ms | 5.14 ms |
+| R6, a new client (base checks, first split of the parts) | 2.98 ms | 5.20 ms | 1.50 ms | 7.18 ms |
+| the full way (R5's deserialize, with the new check) | 2.15 ms | 9.74 ms | 8.10 ms | 19.38 ms |
 
-The wave end column was measured later (2026-12-04, with `c` followed), the others as they
-were. The full way is what a wave's end cost before `c` was followed (`c` moved fell back). Of
-the wave end, the weapons' damage costs most: without it 1.18 ms (the full way 2.88 ms), as
-every player whose weapons moved is deserialized.
+The wave end column was measured later (2026-12-04, with `c` and the weapons' runtime fields
+followed), the others as they were. The full way is what a wave's end cost before (`c` moved fell
+back). With `c` followed but every player whose weapons moved deserialized, it was 15.0 ms (a new
+client 22.1 ms); without the weapons' damage 1.18 ms (the full way 2.88 ms).
 
 What the reroll keeps above the plan's 1 ms: the game's own deserialize of the four new offers,
 about 0.2 ms each (`ItemParentData._deserialize_effect_array` looks each effect up by walking

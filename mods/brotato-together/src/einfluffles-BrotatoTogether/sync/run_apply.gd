@@ -7,8 +7,9 @@ extends Reference
 #     against the part c of the last state) are looked up again as the game does;
 #   "s": the shop's own fields; offered and locked items deserialized per player whose list moved;
 #   "t": RunData.tracked_item_effects as resume_from_state reads it;
-#   "g<N>": the patches' splices add and remove those items on the kept list (weapons moved: the
-#     player is deserialized, its items kept);
+#   "g<N>": the patches' splices add and remove those items on the kept list; weapons whose
+#     runtime fields alone moved (a wave's damage) are set from the part (any other move of the
+#     weapons: the player is deserialized, its items kept);
 #   "p<N>": HOT and WARM fields set on the kept PlayerRunData as PlayerRunData.deserialize sets
 #     them; any other field: the player is deserialized as before (its items kept).
 # build() decides everything before it changes a kept object, and says why when it cannot.
@@ -249,6 +250,9 @@ static func _player_plan(
 				return _no(plan, "part %s: %s" % [g_key, step.why])
 			slots = step.slots
 			weapons = weapons or step.weapons
+		# A wave's damage: only what refresh_weapons sets from the part moved (weapons_match below).
+		if weapons and runtime_only(store._raw(g_key, old.get(g_key)), plan.gear_raw):
+			weapons = false
 		if slots.size() != items.size():
 			return _no(plan, "player %d's items do not line up with its part" % p)
 		for i in slots.size():
@@ -279,6 +283,31 @@ static func _player_plan(
 	if weapons or stale or not _plain(PLAYER):
 		plan.mode = "deserialize"
 	return plan
+
+
+# Whether the weapons of two versions of a gear part (as split made them, entries expanded) differ
+# in WEAPON_RUNTIME only: as many, each the same dictionary without those fields (by its bytes).
+# before: null when that version is no longer held.
+static func runtime_only(before, after) -> bool:
+	var old_list = before.get("weapons") if typeof(before) == TYPE_DICTIONARY else null
+	var new_list = after.get("weapons") if typeof(after) == TYPE_DICTIONARY else null
+	if typeof(old_list) != TYPE_ARRAY or typeof(new_list) != TYPE_ARRAY:
+		return false
+	if old_list.size() != new_list.size():
+		return false
+	for i in new_list.size():
+		var old_weapon = old_list[i]
+		var new_weapon = new_list[i]
+		if typeof(old_weapon) != TYPE_DICTIONARY or typeof(new_weapon) != TYPE_DICTIONARY:
+			return false
+		old_weapon = old_weapon.duplicate()
+		new_weapon = new_weapon.duplicate()
+		for field in WEAPON_RUNTIME:
+			old_weapon.erase(field)
+			new_weapon.erase(field)
+		if var2bytes(old_weapon) != var2bytes(new_weapon):
+			return false
+	return true
 
 
 # Whether player's weapons are those of gear (its g part) but for what the game writes on them
