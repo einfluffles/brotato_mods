@@ -151,7 +151,28 @@ func snapshot() -> Dictionary:
 		var timer = scene.get("_wave_timer")
 		state["wave_left"] = timer.time_left if timer != null else -1.0
 		state["upgrades"] = _shown(scene.get("_upgrades_ui")) or _shown(scene.get("_coop_upgrades_ui"))
+	elif scene != null and scene.get("_has_player_selected") is Array:
+		state["selection"] = _selection_state(scene)
 	return state
+
+
+# A selection screen (character, weapon): who has picked, by player index. On the weapon
+# selection also each player's character, its weapons picked so far and how many it needs.
+static func _selection_state(scene: Node) -> Dictionary:
+	var count: int = int(min(CoopService.connected_players.size(), scene._has_player_selected.size()))
+	var selection := {"selected": []}
+	var weapons = scene.get("_player_weapons")
+	if weapons is Array:
+		selection["characters"] = []
+		selection["picks"] = []
+		selection["required"] = []
+	for p in count:
+		selection.selected.append(scene._has_player_selected[p] == true)
+		if weapons is Array:
+			selection.characters.append(RunData.get_player_character(p).my_id)
+			selection.picks.append(weapons[p].size() if p < weapons.size() else 0)
+			selection.required.append(scene._get_required_pick_count(p))
+	return selection
 
 
 # The control with the keyboard focus: Godot 3 asks any control of the viewport for it, so the
