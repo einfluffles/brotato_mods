@@ -30,6 +30,15 @@ static func settle(state: Dictionary, add: bool) -> int:
 	return walk.count
 
 
+# settle for these effect objects only and the effects they hold (RunWarm: a kept player's new
+# effect objects; settle on the whole player would walk all of its items again).
+static func settle_effects(effects: Array, add: bool) -> int:
+	var walk := {"seen": {}, "add": add, "count": 0}
+	for effect in effects:
+		_effect(effect, walk)
+	return walk.count
+
+
 static func _player(data: Object, walk: Dictionary) -> void:
 	for item in data.items:
 		_item(item, walk)

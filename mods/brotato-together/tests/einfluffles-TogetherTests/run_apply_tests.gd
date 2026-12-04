@@ -17,6 +17,7 @@ const RunSender := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync
 const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const RunApply := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_apply.gd")
 const RunTrails := preload("res://mods-unpacked/einfluffles-TogetherTests/run_trails.gd")
+const RunApplyWarm := preload("res://mods-unpacked/einfluffles-TogetherTests/run_apply_warm.gd")
 const RunOracle := preload("res://mods-unpacked/einfluffles-RunStateReplay/run_oracle.gd")
 const Replay := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay.gd")
 const FUZZ_ROUNDS := 300
@@ -93,6 +94,7 @@ func run(_together: Node):
 	_test_mismatch()
 	_test_loader_extended()
 	_late_gear()
+	RunApplyWarm.new(t, Link, funcref(self, "_serialized")).run()
 	_tree_numbers()
 	_apply_numbers()
 	RunTrails.new(t, Link, funcref(self, "_serialized")).tumor_buy()
@@ -133,7 +135,8 @@ func _test_paths(label: String) -> void:
 		"g splice: an item removed from the middle",
 		"g weapons: a wave's damage",
 		"g weapons: a weapon added",
-		"p other: active sets",
+		"p warm: active sets",
+		"p other: the selected item",
 	]
 	for name in steps:
 		var before := state
@@ -210,8 +213,12 @@ func _change(name: String) -> String:
 				players[1].weapons[0].on_tracked_value_updated(2)
 		"g weapons: a weapon added":
 			RunData.add_weapon(_find(ItemService.weapons, "weapon_knife_1"), 1)
-		"p other: active sets":
+		"p warm: active sets":
 			players[0].active_sets[Keys.generate_hash("set_bt_test")] = 1
+		"p other: the selected item":
+			var selected = players[0].selected_item
+			var other: bool = selected != null and selected.my_id == ItemService.items[5].my_id
+			players[0].selected_item = ItemService.items[6 if other else 5]
 	return ""
 
 
@@ -252,12 +259,12 @@ static func _kept(name: String, before: Dictionary, after: Dictionary) -> String
 				shared += 1 if item in old[p].items else 0
 			if shared != int(min(old[p].items.size(), new[p].items.size())):
 				return "items made again (%d kept)" % shared
-		"g weapons: a wave's damage":
+		"g weapons: a wave's damage", "g weapons: a weapon added", "p warm: active sets":
 			for p in 2:
 				if new[p] != old[p]:
 					return "player %d made again" % p
-		"g weapons: a weapon added", "p other: active sets":
-			var p := 1 if name.begins_with("g") else 0
+		"p other: the selected item":
+			var p := 0
 			if new[p] == old[p]:
 				return "the player not deserialized"
 			for item in new[p].items:

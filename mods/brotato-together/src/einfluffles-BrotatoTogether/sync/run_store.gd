@@ -17,9 +17,10 @@ extends Reference
 #
 # Partial apply (sync/run_apply.gd): a run whose parts moved by patches since the last state_for
 # is built from that state's objects; anything it does not follow falls back to the full
-# deserialize (counted, logged at most every FALLBACK_LOG_MSEC). With verify (debug builds), every
-# such state is compared with a whole deserialize (oracle, or RunApply.mismatch): on a difference
-# the whole one is used.
+# deserialize (counted, logged at most every FALLBACK_LOG_MSEC, with the players such a state
+# still deserialized, by reason). With verify (debug builds), every such state is compared with a
+# whole deserialize (oracle, or RunApply.mismatch, and RunWarm.sharing): on a difference the whole
+# one is used.
 
 signal parts_needed(keys, full_ids)  # asked for again (also sent to the host when a client)
 
@@ -38,6 +39,7 @@ const RunPartCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_part_codec.gd"
 )
 const RunApply := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_apply.gd")
+const RunWarm := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_warm.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:RunParts"
 const KEEP := 2  # versions per key: a body still pending in one section while another moved on
 # A player's fields PlayerRunData.deserialize reads plainly (_set_hot does as it does).
@@ -91,6 +93,8 @@ var hot_set := 0  # players whose hot values were set without a deserialize
 var partial := 0  # run states built by RunApply
 var fallbacks := 0  # run states RunApply could not build (the full deserialize instead)
 var mismatches := 0  # RunApply's states that verify found different from a whole deserialize
+var players_rebuilt := 0  # players deserialized inside RunApply's states (reasons: the log line)
+var last_rebuilt := ""  # why RunApply last deserialized a player inside a partial state
 var last_fallback := ""  # why RunApply last could not build a state
 var max_trails := MAX_TRAILS  # tests lower it
 var warm := true  # RunApply sets WARM fields too (false: HOT only, as the plan's R6 brief)
@@ -112,6 +116,7 @@ var _kept := {}  # RunApply.kept_of the last state_for's run state, "common": it
 var _aligned := {}  # player -> its items line up with its g part's, one for one
 var _lookups := {}  # RunApply's indices of ItemService's lists
 var _fallback_reasons := {}  # why -> count since the last log line
+var _rebuilt_reasons := {}  # why a player of a partial state was deserialized -> count, as above
 var _fallback_logged := -FALLBACK_LOG_MSEC
 var _players := []  # its PlayerRunData objects
 var _changed := []  # the players it rebuilt or set hot values on
@@ -322,6 +327,7 @@ func state_for(ids) -> Dictionary:
 			made = _verified(ids, made)
 		if made.why == "":
 			partial += 0 if made.get("whole", false) else 1
+			_count_rebuilt([] if made.get("whole", false) else made.get("rebuilt", []))
 			hot_set += made.hot
 			items_made += made.get("items", 0)
 			_commit(ids, made)
@@ -367,7 +373,7 @@ func _full_state(ids: Dictionary) -> Dictionary:
 		var player_gear = _raw(g_key, ids.get(g_key))
 		# The game writes on the weapons of a state it was given: kept, they are checked and set.
 		var kept_weapons: bool = (
-			same_gear and RunApply.weapons_match(_players[p], player_gear)
+			same_gear and RunWarm.weapons_match(_players[p], player_gear)
 		)
 		if kept_weapons and RunParts.same_id(ids.get(p_key), _ids.get(p_key)):
 			continue
@@ -403,7 +409,7 @@ func _full_state(ids: Dictionary) -> Dictionary:
 		var index := changed.find(p)
 		players.append(fresh[index] if index >= 0 else _players[p])
 		if index < 0:
-			RunApply.refresh_weapons(_players[p], _raw("g%d" % p, ids.get("g%d" % p)))
+			RunWarm.refresh_weapons(_players[p], _raw("g%d" % p, ids.get("g%d" % p)))
 		if hot.has(p):
 			_set_hot(_players[p], hot[p])
 			hot_set += 1
@@ -457,6 +463,9 @@ func _verified(ids: Dictionary, made: Dictionary) -> Dictionary:
 		oracle.compare(made.state, whole) if oracle != null
 		else RunApply.mismatch(made.state, whole)
 	)
+	# Which list element is a weapon's own effect object: serialize cannot see it.
+	if paths.empty() and var2bytes(RunWarm.sharing(made.state)) != var2bytes(RunWarm.sharing(whole)):
+		paths = ["(effects shared with weapons)"]
 	if paths.empty():
 		return made
 	mismatches += 1
@@ -498,22 +507,60 @@ static func _expected(why: String) -> bool:
 func _fell_back(why: String) -> void:
 	fallbacks += 1
 	last_fallback = why
-	if _fallback_reasons.has(why) or _fallback_reasons.size() < 16:
-		_fallback_reasons[why] = _fallback_reasons.get(why, 0) + 1
+	_count(_fallback_reasons, why)
+	if not _expected(why):  # else counted, and in the next line logged
+		_log_counts()
+
+
+# Players RunApply deserialized inside a partial state, counted by why (its plan's reason).
+func _count_rebuilt(reasons: Array) -> void:
+	for why in reasons:
+		players_rebuilt += 1
+		last_rebuilt = why
+		_count(_rebuilt_reasons, why)
+	if not reasons.empty():
+		_log_counts()
+
+
+static func _count(counts: Dictionary, why: String) -> void:
+	if counts.has(why) or counts.size() < 16:
+		counts[why] = counts.get(why, 0) + 1
+
+
+# One info line at most every FALLBACK_LOG_MSEC (no names): the states built the full way and the
+# players deserialized inside partial ones since the last line, by reason, the most first.
+func _log_counts() -> void:
 	var now := OS.get_ticks_msec()
-	if _expected(why) or now - _fallback_logged < FALLBACK_LOG_MSEC:
-		return  # counted, and in the next line logged
-	var reasons := []
-	for reason in _fallback_reasons:
-		reasons.append("%s: %d" % [reason, _fallback_reasons[reason]])
+	if now - _fallback_logged < FALLBACK_LOG_MSEC:
+		return
 	ModLoaderLog.info(
-		"Run state built the full way (%d in all, %d partial): %s" % [
-			fallbacks, partial, "; ".join(PoolStringArray(reasons))
-		],
+		(
+			"Run state built the full way (%d in all, %d partial): %s;"
+			% [fallbacks, partial, _top(_fallback_reasons)]
+			+ " players deserialized in partial states (%d in all): %s"
+			% [players_rebuilt, _top(_rebuilt_reasons)]
+		),
 		LOG_NAME
 	)
 	_fallback_reasons.clear()
+	_rebuilt_reasons.clear()
 	_fallback_logged = now
+
+
+# "why: count; ..." the largest counts first ("none" when empty).
+func _top(counts: Dictionary) -> String:
+	var pairs := []
+	for why in counts:
+		pairs.append([counts[why], why])
+	pairs.sort_custom(self, "_more")
+	var reasons := []
+	for pair in pairs:
+		reasons.append("%s: %d" % [pair[1], pair[0]])
+	return "; ".join(PoolStringArray(reasons)) if not reasons.empty() else "none"
+
+
+static func _more(a: Array, b: Array) -> bool:
+	return a[0] > b[0]
 
 
 # The patches a version of key is made by since the version from_id ([] when they are the same):

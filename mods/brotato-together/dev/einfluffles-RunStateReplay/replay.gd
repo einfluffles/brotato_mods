@@ -140,6 +140,11 @@ static func replay(seq: Dictionary, check: bool) -> Array:
 			var joined: Dictionary = RunPipeline.join(store.raws(ids)) if complete else {}
 			row["parts"] = RunOracle.same(RunOracle.parsed(joined), RunOracle.parsed(step.data))
 		rows.append(row)
+	var rebuilt = store.get("players_rebuilt")  # players deserialized inside partial states
+	if check and rebuilt != null:
+		print("REPLAY: %s: players deserialized in partial states %d (last: %s)" % [
+			seq.get("name", "?"), rebuilt, store.get("last_rebuilt")
+		])
 	return rows
 
 

@@ -1558,16 +1558,68 @@ so about 28 MB of memory at worst); a late run holds a few KB.
 | `c` | its raw fields are a fresh deep copy every time (the game writes into what it reads; `deserialize_run_state` copies every field of `c` as it is but two). Those two (`RunApply.COMMON_OBJECTS`), the background and the challenges completed, are taken from the last state, or when `c` moved and they did (a diff by field, by their bytes, against the `c` the last state was made from, which the store keeps), looked up as the game does: the background by its name (else `ItemService.backgrounds[0]`), the challenges by `my_id_hash` after `Utils.convert_to_hash_array`. So a wave's end (wave number, counters, spawns, a challenge) is partial too |
 | `s` | scalar fields copied; offered and locked items deserialized again (as `deserialize_run_state` does, ids looked up in an index of `ItemService`'s lists that gives `get_element_safe`'s first match) only for a player whose list moved, compared by its bytes as it came (entries by id); the others keep their objects in new lists |
 | `t` | copied; `resume_from_state` makes `RunData.tracked_item_effects` from it as before |
-| `g<N>` items | the splices of the patches (`x`, `m`) and patched elements (`a`) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item the game left out) |
-| `g<N>` weapons, runtime fields only | a wave's damage and tracked values (`RunApply.WEAPON_RUNTIME`): when the weapons of the new part and of the one the last state was made from are the same but for those fields (`runtime_only`, by their bytes) and the kept weapons match the part (`weapons_match`), the player is kept and `refresh_weapons` sets them from the part |
-| `g<N>` weapons, any other move | the player is deserialized (a weapon's effects are shared with the player's effects by identity, `PlayerRunData._get_or_deserialize_effect`), its items kept |
+| `g<N>` items and weapons | one list step for both lists of a gear patch (`RunApply._list_step`): the splices of the patches (`x`, `m`) and patched elements (`a`) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item or weapon the game left out) |
+| `g<N>` weapons, runtime fields only | a wave's damage and tracked values (`RunWarm.WEAPON_RUNTIME`): when the weapons of the new part and of the one the last state was made from are the same but for those fields (`runtime_only`, by their bytes), every weapon is kept and `refresh_weapons` sets them from the part |
+| `g<N>` weapons moved (added, removed, combined, recycled, meca upgrade; SF2) | a new weapon is made as `deserialize` makes one (its resource looked up through the same index, `duplicate`, `deserialize_and_merge` of a deep copy); a kept one must still be its entry (`RunWarm.weapon_matches`: id, runtime fields there, effect values; else the game wrote on it and the player is deserialized). The effect lists that can hold a weapon's own effect object are made again (`p<N>` effect lists); runtime fields of every kept weapon are set from the part |
 | `p<N>` HOT fields | set on the kept `PlayerRunData` (`RunStore._set_hot`, as R4) |
-| `p<N>` WARM fields | set on the kept player as `PlayerRunData.deserialize` sets them: an effect's value (only of an effect the player has, that `_deserialize_effects` copies, converted by the game's own `Utils.convert_dictionary_to_hash`), `appearances`, `upgrades_taken`, `banned_items` |
-| `p<N>` other fields, or whole | the player is deserialized (`PlayerRunData.deserialize`), its items kept |
+| `p<N>` WARM fields | set on the kept player as `PlayerRunData.deserialize` sets them (`sync/run_warm.gd`), each a deep copy in a new container: an effect's value (only of an effect the player has, that `_deserialize_effects` copies, converted by the game's own `Utils.convert_dictionary_to_hash`), `appearances`, `upgrades_taken`, `banned_items`, and since SF2 `active_sets` (int keys next to String keys, as the game leaves them), `active_set_effects` (the class scan, `new`, `deserialize_and_merge`), `unique_effects`, `additional_weapon_effects`, `tier_iv_weapon_effects`, `tier_i_weapon_effects` (`RunWarm.SET_FIELDS`, all six needed in the part) |
+| `p<N>` effect lists (SF2) | a key of `effect_keys_full_serialization` or `effect_keys_with_weapon_stats` the player has. Made again: the keys the patches touched, and when the weapons moved or a touched key is weapon-related, every weapon-related key (one with an element whose effect id is an effect's of a weapon before or after). Made by the game's own functions on the kept player, in the part's key order with one `hashes` (`_cache_effect_hashes` of the new weapons, then `_deserialize_effects` per key, or per element `_get_or_deserialize_effect`), so a weapon's effect objects go where a whole deserialize puts them. Within a list of objects, an element the patches left alone keeps its object when that object is no weapon's and the element cannot become one (its effect id is no weapon effect's, or no weapon effect has its hash): `RunWarm.rebuild` |
+| `p<N>` other fields, or whole | the player is deserialized (`PlayerRunData.deserialize`), its items kept; counted (`RunStore.players_rebuilt`, by reason in the log line) |
 
 `build` decides everything before it changes a kept object. A state built in place shares its
 player objects with the last one, as R4's hot values did; what `ShopSync` and `BaseShop` keep of
 a state (its offered lists) is never reused: the store keeps its own copies (`kept_of`).
+
+**Weapons and effect lists (SF2).** Before SF2 any weapon move and any touched list of the
+game's objects deserialized the player; late in a session's run that is about 15 to 19 ms for a
+player of 347 items, 71% of it `_deserialize_effects` making 111 effect objects again. Now the
+player is kept (`sync/run_warm.gd`, the table above). Why the rule for the rebuilt keys is exact:
+`_get_or_deserialize_effect` gives an element a weapon's object only when the element's effect id
+and sorted-JSON hash are a weapon effect's, so a key without an element of a weapon effect's id
+(before or after) holds no weapon object in either state and keeps its objects. The keys that do
+are made again in the part's order with one `hashes` of the new weapons, which pops weapon effects
+as a whole deserialize does: two equal weapons (equal hashes) give the list's first element the
+last weapon's object; an item effect equal to a weapon's takes that weapon's object if it comes
+first; a weapon removed while its twin stays leaves the element the twin's object. The run_apply
+suite's `run_apply_warm.gd` has each of these, a combine, a recycle, a meca upgrade, a set from 1
+to 2 and back, unique, additional, tier I and tier IV weapon effects, a bought structure, the
+runtime fields of kept weapons after a moved list, and a state the game wrote on between two such
+applies; the game's own weapons put no effect into such a list in 1.2.0.6 apart from a wrench's
+turret, so the test puts one weapon kind's effects into a list itself. Each step is compared with a
+whole deserialize by the oracle, by `RunApply.mismatch` (type-exact) and by `RunWarm.sharing`.
+`RunData.players_data` of the last state (the game's shallow `duplicate` of a kept player) is
+untouched by such an apply: every field is set as a new container.
+
+Deviation from the brief: it left keeping single objects inside a rebuilt list for later, "only if
+the replay shows a rebuilt key over 3 ms in real runs". The session's save does: its second
+player's six wrenches put their turrets into `structures` (89 objects), which made a weapon added
+or combined cost 13 ms with the whole key made again. `RunWarm.rebuild` therefore follows a list's
+patches with the same list step as the gear (`RunApply._list_slots`) and keeps the object of an
+element that did not move unless the element could become a weapon's (its effect id is a weapon
+effect's and its hash is in `hashes`, decided by the game's own hash) or the object is a kept
+weapon's; every other element goes through `_get_or_deserialize_effect`. A list that no longer lines
+up with the kept one (an element the game left out) is made whole again. Equal sorted JSON needs
+equal strings, so an element whose effect id, key and text key are no weapon effect's skips the
+hash too (the save: 19 of 64 turrets are hashed).
+
+Measured (`tools/run-state-replay.sh -s shop`, the session's wave-29 save, Docker, medians of 7;
+client deserialize ms, base `perf/shop-trail-and-timing` then SF2): weapon p1 18.6 to 3.3, combine
+p1 17.7 to 2.9, buy p0 6.1 to 2.2 and 2.1 to 2.0, rerolls 1.0 to 1.7 either way; the shop's later
+states 55.7 to 21.3 ms in all; exact 16 of 16 with the identity compare, no player deserialized.
+The suite's late player (333 items, 101 effect objects under full-serialization keys, a weapon's
+effect among them) takes that weapon's twin kept in 1.8 ms, deserialized in 16.0 ms.
+
+Still deserialized (counted in `RunStore.players_rebuilt`, the last reason in `last_rebuilt`, the
+reasons in the same 60 s log line as the fallbacks): an effects key added or removed, a key the
+kept player lacks, a full key whose value is not a list or an effect this game has, a field outside
+HOT and WARM (`selected_weapon`, `current_character`, ...), a part that came whole, a mod's
+`PlayerRunData`, a kept weapon the game wrote on (an effect value), a weapon id this game does not
+have, a weapons patch it does not follow, and `RunStore.warm` false.
+
+Seen on the way, not changed: a part version that comes back (A, B, then A again while the store
+still holds A) is stored as the held version, whose trail starts at its own older base, so the
+next state finds no trail from B and deserializes that player (a `p` part) or falls back (a `g`
+part). Real shops rarely return to the exact bytes of the version before; the tests avoid it.
 
 **Deviations from the brief.** (1) WARM: the brief has every field outside HOT deserialize the
 player. A buy and most rerolls of a late run change `effects` (an item that counts rerolls, the
@@ -1628,21 +1680,23 @@ partial).
 | `RunData.players_data` | `resume_from_state` (duplicates of the state's players) | unchanged |
 | unlocked pool, update data, `ZoneService.current_zone`, elites, bosses, events | `resume_from_state` | unchanged; `c` is a fresh copy, so its in-place conversions (`elites_spawn`) never touch a kept value |
 | `tracked_item_effects` (hashed keys, merged with the defaults) | `resume_from_state` | `t` copied as `deserialize_run_state` leaves it |
-| a player's effects (hashed keys, defaults merged) | `PlayerRunData.deserialize` | WARM sets only values of keys the player has, converted as the game does; keys added or removed, or effects that are objects: deserialized |
-| weapon effects shared with the player's effects | `_get_or_deserialize_effect` | a weapon change deserializes the player |
-| `active_sets` (int keys next to String keys), `active_set_effects`, `unique_effects`, tier effects | `PlayerRunData.deserialize` | not WARM: deserialized |
+| a player's effects (hashed keys, defaults merged) | `PlayerRunData.deserialize` | WARM sets only values of keys the player has, converted as the game does; lists of the game's objects made again where they can share with a weapon (SF2); keys added or removed: deserialized |
+| weapon effects shared with the player's effects | `_get_or_deserialize_effect` | the weapon-related lists made again by the game's functions with one `hashes` of the new weapons; compared by `RunWarm.sharing` in the oracle |
+| `active_sets` (int keys next to String keys), `active_set_effects`, `unique_effects`, tier effects | `PlayerRunData.deserialize` | WARM since SF2: set as the game sets them, each in a new container |
 | appearances, upgrades, bans | `PlayerRunData.deserialize` | WARM: made as deserialize makes them |
 | background, challenges (`my_id_hash` lookups) | `deserialize_run_state` | only when `c` is unchanged: taken from the last state |
 | offered and locked items | `deserialize_run_state` | per player whose list moved |
-| effects' custom args (`_custom_args_added`) | `EffectArgs.settle(state, false)` | settled for the new objects only |
+| effects' custom args (`_custom_args_added`) | `EffectArgs.settle(state, false)` | settled for the new objects only (items, weapons: `_settle_items`; effects: `EffectArgs.settle_effects`) |
 
 **Oracle.** With `RunStore.verify` (default: debug builds, which the tests' container runs), every
 state `build` makes is compared with the run deserialized whole from the same parts
 (`RunApply.whole_state`, nothing kept): by `RunStore.oracle` when set (`compare(partial, whole)`:
 the tests and the run state replay set `Replay.Compare`, `RunOracle` on both), else
 `RunApply.mismatch` (both serialized by the game; equal bytes, else compared key by key in any
-order, NaN equal to NaN). On a difference the whole state is used, `mismatches` counted and a
-warning logged. `run_oracle.gd` is in the dev mod, so `src/` never preloads it. A checked replay
+order, NaN equal to NaN), and since SF2 by `RunWarm.sharing` whatever the oracle: per player, list
+key and element, the weapon and effect index of the weapon effect object it is, or -1 (serialize
+cannot see which object a list holds). On a difference the whole state is used, `mismatches`
+counted and a warning logged. `run_oracle.gd` is in the dev mod, so `src/` never preloads it. A checked replay
 counts such a state as not exact; its timed replays run without the check. The check costs about
 100 to 200 ms per partial state late in a run, which timing tests on patched bodies measure too.
 Every mismatch also counts in the Engine meta `RunStore.MISMATCHES`: the test mod fails at its end

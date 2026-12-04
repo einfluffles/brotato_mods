@@ -7,22 +7,22 @@ extends Reference
 #     against the part c of the last state) are looked up again as the game does;
 #   "s": the shop's own fields; offered and locked items deserialized per player whose list moved;
 #   "t": RunData.tracked_item_effects as resume_from_state reads it;
-#   "g<N>": the patches' splices add and remove those items on the kept list; weapons whose
-#     runtime fields alone moved (a wave's damage) are set from the part (any other move of the
-#     weapons: the player is deserialized, its items kept);
+#   "g<N>": the patches' splices and patched elements (one list step for items and weapons) keep
+#     the other objects of the kept lists; only the new ones are deserialized. Weapons whose
+#     runtime fields alone moved (a wave's damage) are set from the part;
 #   "p<N>": HOT and WARM fields set on the kept PlayerRunData as PlayerRunData.deserialize sets
-#     them; any other field: the player is deserialized as before (its items kept).
+#     them, effect lists made again where they can share with a weapon (sync/run_warm.gd); any
+#     other field: the player is deserialized as before (its items kept).
 # build() decides everything before it changes a kept object, and says why when it cannot.
 
 const EffectArgs := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd")
 const RunDiff := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_diff.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunWarm := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_warm.gd")
 const LOADER := "res://singletons/progress_data_loader_v3.gd"
 const PLAYER := "res://singletons/player_run_data.gd"
 const SHOP_LISTS := ["shop_items", "locked_shop_items"]
-# What the game writes on a run's weapons during a wave (RunData.add_weapon_dmg_dealt,
-# WeaponData.on_tracked_value_updated, the resets at a wave's start). Items: nothing (game 1.2.0.4).
-const WEAPON_RUNTIME := ["dmg_dealt_last_wave", "tracked_value", "tracked_value_added_this_wave"]
+const GEAR_LISTS := ["items", "weapons"]  # what a g part holds
 const SHOP_PLAYERS := 4  # deserialize_run_state's [[], [], [], []]
 # The fields of part "c" that deserialize_run_state turns into objects (game 1.2.0.4 to 1.2.0.6).
 # It copies every other one as it is: counters, wave, spawns, settings and a mod's fields.
@@ -30,10 +30,6 @@ const COMMON_OBJECTS := ["current_background", "challenges_completed_this_run"]
 # Fields of part "c" whose move always goes the full way (a player count that moved adds or
 # removes parts first).
 const COMMON_WHOLE := ["has_run_state", "players_data"]
-# Player fields besides RunStore.HOT set on the kept player (_warm): effects whose values changed
-# (not added or removed, none deserialized into objects), appearances, upgrades and bans.
-const WARM := ["effects", "appearances", "upgrades_taken", "banned_items"]
-const WARM_NEEDED := ["appearances", "upgrades_taken", "banned_items"]
 # What PlayerRunData.serialize writes (game 1.2.0.4 and 1.2.0.6): a player part with another field
 # (a mod's) goes the full way.
 const PLAYER_FIELDS := [
@@ -71,12 +67,12 @@ const PLAYER_FIELDS := [
 # {state, changed (players rebuilt or set), gear (player -> its g part moved), players,
 # aligned (player -> its items line up with its g part's), hot (players set HOT values only),
 # why ("" or why it cannot), dirty (kept objects changed before it found it cannot), items (gear
-# items deserialized)}. store: the
+# items deserialized), rebuilt (per player deserialized, why: RunStore counts them)}. store: the
 # RunStore whose last state_for this follows; hot, hot_needed: RunStore.HOT, HOT_NEEDED.
 static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dictionary:
 	var made := {
 		"state": {}, "changed": [], "gear": {}, "players": [], "aligned": {}, "hot": 0, "why": "",
-		"dirty": false, "items": 0,
+		"dirty": false, "items": 0, "rebuilt": [],
 	}
 	var old: Dictionary = store._ids
 	if old.size() != ids.size():
@@ -120,10 +116,10 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 	var done = objects.challenges
 	state["challenges_completed_this_run"] = done.duplicate() if done is Array else []
 	for p in plans.size():
-		var player = _player(store, plans[p], p)
+		var player = _player(store, plans[p], p, hot)
 		if player == null:
 			made.dirty = true
-			return _no(made, "an item of player %d did not deserialize" % p)
+			return _no(made, "an item or effect of player %d did not deserialize" % p)
 		made.players.append(player)
 		made.aligned[p] = plans[p].aligned
 		made.items += plans[p].raws.size()
@@ -132,6 +128,8 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 			made.gear[p] = plans[p].gear
 			if plans[p].mode == "warm" and not plans[p].gear and _all_in(plans[p].fields, hot):
 				made.hot += 1
+			if plans[p].mode == "deserialize":
+				made.rebuilt.append(plans[p].reason)
 	state["players_data"] = made.players
 	made.state = state
 	return made
@@ -205,25 +203,30 @@ static func moved_fields(before: Dictionary, after: Dictionary) -> Array:
 
 # What to do with player p: {mode ("keep", "warm": set fields on the kept player, "deserialize"),
 # rest, gear_raw (its parts as split made them), slots (per item of its new list the kept object
-# or null), raws (the new items to deserialize, in order), effects (keys whose values moved),
-# fields (what its patches touched), gear (whether its g part moved), aligned, why}.
+# or null), raws (the new items to deserialize, in order), weapons (the same for its weapons when
+# they moved, else null), weapon_raws (the new weapons, in order), effects (plain keys whose values
+# moved), lists (effect list keys to rebuild, RunWarm.list_keys; list_nodes: their patches, oldest
+# first; list_slots: per key the kept objects or null, _list_slots), fields (what its patches
+# touched), gear (whether its g part moved), aligned, why (it cannot), reason (why the player is
+# deserialized: RunStore counts it)}.
 static func _player_plan(
 	store, ids: Dictionary, old: Dictionary, p: int, hot: Array, hot_needed: Array
 ) -> Dictionary:
 	var p_key := "p%d" % p
 	var g_key := "g%d" % p
 	var plan := {
-		"mode": "keep", "rest": null, "gear_raw": null, "slots": [], "raws": [], "effects": [],
-		"fields": [], "gear": false, "aligned": store._aligned.get(p, false), "why": "",
+		"mode": "keep", "rest": null, "gear_raw": null, "slots": [], "raws": [], "weapons": null,
+		"weapon_raws": [], "effects": [], "lists": [], "list_nodes": {}, "list_slots": {},
+		"fields": [], "gear": false,
+		"aligned": store._aligned.get(p, false), "why": "", "reason": "",
 	}
+	var player = store._players[p]
 	var same_p := RunParts.same_id(ids.get(p_key), old.get(p_key))
 	var same_g := RunParts.same_id(ids.get(g_key), old.get(g_key))
-	var stale := false  # a kept weapon the game changed beyond its runtime fields
 	if same_p and same_g:
 		plan.gear_raw = store._raw(g_key, ids.get(g_key))
-		if weapons_match(store._players[p], plan.gear_raw):
+		if RunWarm.weapons_match(player, plan.gear_raw):
 			return plan
-		stale = true
 	plan.rest = store._raw(p_key, ids.get(p_key))
 	plan.gear_raw = store._raw(g_key, ids.get(g_key))
 	if typeof(plan.rest) != TYPE_DICTIONARY or typeof(plan.gear_raw) != TYPE_DICTIONARY:
@@ -235,120 +238,134 @@ static func _player_plan(
 	if typeof(items) != TYPE_ARRAY:
 		return _no(plan, "player %d has no items list" % p)
 	plan.gear = not same_g
-	var weapons := false
-	var kept: Array = store._players[p].items
-	var slots := kept.duplicate()
+	var slots := {"items": player.items.duplicate(), "weapons": player.weapons.duplicate()}
 	if not same_g:
 		var nodes = store.trail(g_key, old.get(g_key), ids.get(g_key))
 		if nodes == null:
 			return _no(plan, "part %s came whole" % g_key)
 		if not plan.aligned:
 			return _no(plan, "player %d's items do not line up with its part" % p)
+		var weapons := false
 		for node in nodes:
 			var step := _gear_step(node, slots)
 			if step.why != "":
 				return _no(plan, "part %s: %s" % [g_key, step.why])
 			slots = step.slots
 			weapons = weapons or step.weapons
-		# A wave's damage: only what refresh_weapons sets from the part moved (weapons_match below).
-		if weapons and runtime_only(store._raw(g_key, old.get(g_key)), plan.gear_raw):
-			weapons = false
-		if slots.size() != items.size():
+		# A wave's damage: only what refresh_weapons sets from the part moved (checked per weapon).
+		if weapons and RunWarm.runtime_only(store._raw(g_key, old.get(g_key)), plan.gear_raw):
+			slots.weapons = player.weapons.duplicate()
+		if slots.items.size() != items.size():
 			return _no(plan, "player %d's items do not line up with its part" % p)
-		for i in slots.size():
-			if slots[i] == null:
+		for i in slots.items.size():
+			if slots.items[i] == null:
 				if typeof(items[i]) != TYPE_DICTIONARY:
 					return _no(plan, "player %d has an item that is not one" % p)
 				plan.raws.append(items[i])
 		plan.aligned = true
-	plan.slots = slots  # g unchanged: the kept items as they are (also one the game left out)
+	plan.slots = slots.items  # g unchanged: the kept items as they are (also one the game left out)
 	plan.mode = "warm"
+	var moved := _weapon_plan(store, plan, player, slots.weapons)
 	if not same_p:
 		var nodes = store.trail(p_key, old.get(p_key), ids.get(p_key))
-		var fields = null  # whole: deserialized
-		if nodes != null:
-			fields = _fields(nodes, plan, hot, store._players[p].effects)
-		if fields == null or not (store.warm or _all_in(fields, hot)):
-			plan.mode = "deserialize"
-		else:
+		var fields = _fields(nodes, plan, hot, player.effects) if nodes != null else null
+		if nodes == null:
+			_rebuilt(plan, "part %s came whole" % p_key)
+		elif fields != null and not (store.warm or _all_in(fields, hot)):
+			_rebuilt(plan, "WARM is off")
+		elif fields != null:
 			plan.fields = fields
-			for field in hot_needed + WARM_NEEDED:
+			for field in hot_needed + RunWarm.WARM_NEEDED:
 				if not plan.rest.has(field):
-					plan.mode = "deserialize"
+					_rebuilt(plan, "%s is missing" % field)
 			if plan.rest.has("uses_ban") and not plan.rest.has("remaining_ban_token"):
-				plan.mode = "deserialize"
-	# Weapons share their effects with the player's (PlayerRunData._get_or_deserialize_effect). A
-	# mod's PlayerRunData may keep more than the game's fields, which only its deserialize sets.
-	stale = stale or not weapons_match(store._players[p], plan.gear_raw)
-	if weapons or stale or not _plain(PLAYER):
-		plan.mode = "deserialize"
+				_rebuilt(plan, "remaining_ban_token is missing")
+			for field in RunWarm.SET_FIELDS:
+				if field in fields and plan.mode == "warm" and not RunWarm.fields_readable(plan.rest):
+					_rebuilt(plan, "%s is not readable" % field)
+	if plan.mode == "warm" and (moved or not plan.lists.empty()):
+		if not store.warm:
+			_rebuilt(plan, "WARM is off")
+		else:
+			var lists := RunWarm.list_keys(
+				player, plan.rest.get("effects"), plan.gear_raw.weapons, plan.lists, moved
+			)
+			plan.lists = lists.keys
+			_list_slots(plan, player)
+			if lists.why != "":
+				_rebuilt(plan, lists.why)
+	# A mod's PlayerRunData may keep more than the game's fields, which only its deserialize sets.
+	if not _plain(PLAYER):
+		_rebuilt(plan, "a mod extends PlayerRunData")
 	return plan
 
 
-# Whether the weapons of two versions of a gear part (as split made them, entries expanded) differ
-# in WEAPON_RUNTIME only: as many, each the same dictionary without those fields (by its bytes).
-# before: null when that version is no longer held.
-static func runtime_only(before, after) -> bool:
-	var old_list = before.get("weapons") if typeof(before) == TYPE_DICTIONARY else null
-	var new_list = after.get("weapons") if typeof(after) == TYPE_DICTIONARY else null
-	if typeof(old_list) != TYPE_ARRAY or typeof(new_list) != TYPE_ARRAY:
-		return false
-	if old_list.size() != new_list.size():
-		return false
-	for i in new_list.size():
-		var old_weapon = old_list[i]
-		var new_weapon = new_list[i]
-		if typeof(old_weapon) != TYPE_DICTIONARY or typeof(new_weapon) != TYPE_DICTIONARY:
-			return false
-		old_weapon = old_weapon.duplicate()
-		new_weapon = new_weapon.duplicate()
-		for field in WEAPON_RUNTIME:
-			old_weapon.erase(field)
-			new_weapon.erase(field)
-		if var2bytes(old_weapon) != var2bytes(new_weapon):
-			return false
-	return true
+# plan.list_slots: per key of plan.lists that holds a list of the game's objects on the kept player
+# and in the part, the kept list after its patches (_list_step: the kept object per element, null
+# where one moved), or null (made whole again: patches it does not follow, a list that no longer
+# lines up with the kept one, an effect the game left out).
+static func _list_slots(plan: Dictionary, player: Object) -> void:
+	for key in plan.lists:
+		var kept = player.effects.get(int(key))
+		var value = plan.rest.effects[key]
+		var slots = null
+		if (
+			RunData.effect_keys_full_serialization.has(int(key))
+			and typeof(kept) == TYPE_ARRAY
+			and typeof(value) == TYPE_ARRAY
+		):
+			slots = kept.duplicate()
+			for node in plan.list_nodes.get(key, []):
+				var follows: bool = slots != null and typeof(node) == TYPE_ARRAY and not node.empty()
+				slots = _list_step(node, slots) if follows else null
+			if slots != null and slots.size() != value.size():
+				slots = null
+		plan.list_slots[key] = slots
 
 
-# Whether player's weapons are those of gear (its g part) but for what the game writes on them
-# during a wave (WEAPON_RUNTIME, refresh_weapons sets it from the part): the same ids and effect
-# values (WeaponService.set_projectile_effects adds to a weapon's own effects' values). The game
-# writes into the objects of a run state it was given, and a kept player's are those.
-static func weapons_match(player: Object, gear) -> bool:
-	var raws = gear.get("weapons") if typeof(gear) == TYPE_DICTIONARY else null
-	if typeof(raws) != TYPE_ARRAY or raws.size() != player.weapons.size():
+# The player is deserialized (its items kept), for reason: the first one counts.
+static func _rebuilt(plan: Dictionary, reason: String) -> void:
+	if plan.mode != "deserialize":
+		plan.mode = "deserialize"
+		plan.reason = reason
+
+
+# plan.weapons and weapon_raws from slots (per weapon of the new part the kept object or null, null
+# when a patch of them was not followed): whether the weapons moved. A kept weapon must still be
+# its entry (the game wrote on it: RunWarm.weapon_matches), a new one must be one this game makes
+# (deserialize would skip it, and the list would no longer line up): else the player is
+# deserialized.
+static func _weapon_plan(store, plan: Dictionary, player: Object, slots) -> bool:
+	var raws = plan.gear_raw.get("weapons")
+	if typeof(raws) != TYPE_ARRAY:
+		_rebuilt(plan, "no weapons list")
 		return false
-	for i in raws.size():
+	if slots == null:
+		_rebuilt(plan, "a weapons patch it does not follow")
+		return false
+	if slots.size() != raws.size():
+		_rebuilt(plan, "its weapons do not line up with its part")
+		return false
+	var kept: Array = player.weapons
+	var moved: bool = slots.size() != kept.size()
+	for i in slots.size():
 		var raw = raws[i]
-		var weapon = player.weapons[i]
-		if typeof(raw) != TYPE_DICTIONARY or raw.get("my_id") != weapon.my_id:
-			return false
-		if not raw.has("dmg_dealt_last_wave") or not raw.has("tracked_value"):
-			return false
-		var effects = raw.get("effects")
-		if typeof(effects) != TYPE_ARRAY or effects.size() != weapon.effects.size():
-			return false
-		for j in effects.size():
-			if typeof(effects[j]) != TYPE_DICTIONARY:
+		if slots[i] == null:
+			var named: bool = (
+				typeof(raw) == TYPE_DICTIONARY and typeof(raw.get("my_id")) == TYPE_STRING
+			)
+			if not named or _resource(store, "weapons", raw.my_id) == null:
+				_rebuilt(plan, "a weapon this game does not have")
 				return false
-			if str(effects[j].get("value")) != str(weapon.effects[j].value):
-				return false
-	return true
-
-
-# WEAPON_RUNTIME of player's weapons from gear as WeaponData.deserialize_and_merge reads them
-# (weapons_match was true).
-static func refresh_weapons(player: Object, gear: Dictionary) -> void:
-	for i in player.weapons.size():
-		var raw: Dictionary = gear.weapons[i]
-		var weapon = player.weapons[i]
-		weapon.dmg_dealt_last_wave = raw.dmg_dealt_last_wave as int
-		weapon.tracked_value = raw.tracked_value as int
-		weapon.tracked_value_added_this_wave = (
-			raw.tracked_value_added_this_wave as int
-			if "tracked_value_added_this_wave" in raw
-			else 0
-		)
+			plan.weapon_raws.append(raw)
+			moved = true
+		elif not RunWarm.weapon_matches(slots[i], raw):
+			_rebuilt(plan, "a kept weapon the game wrote on")
+			return false
+		else:
+			moved = moved or slots[i] != kept[i]
+	plan.weapons = slots if moved else null
+	return moved
 
 
 static func _all_in(fields: Array, allowed: Array) -> bool:
@@ -358,16 +375,19 @@ static func _all_in(fields: Array, allowed: Array) -> bool:
 	return true
 
 
-# The fields p's patches touched, effects' keys into plan.effects; null when one is neither HOT
-# nor WARM or effects moved in a way _warm does not follow. effects: the kept player's.
+# The fields p's patches touched, effects' keys into plan.effects (plain values) and plan.lists
+# (lists of the game's objects); null when one is neither HOT nor WARM or effects moved in a way
+# RunWarm does not follow (the player is deserialized then). effects: the kept player's.
 static func _fields(nodes: Array, plan: Dictionary, hot: Array, effects: Dictionary):
 	var fields := []
 	for node in nodes:
 		var keys = RunDiff.top_keys(node)
 		if typeof(keys) != TYPE_ARRAY:
+			_rebuilt(plan, "a patch of its whole player part")
 			return null
 		for field in keys:
-			if not (field in hot or field in WARM):
+			if not (field in hot or field in RunWarm.WARM):
+				_rebuilt(plan, "field %s" % field)
 				return null
 			if not field in fields:
 				fields.append(field)
@@ -375,14 +395,21 @@ static func _fields(nodes: Array, plan: Dictionary, hot: Array, effects: Diction
 				continue
 			var inner = node[1].get(field)
 			if typeof(inner) != TYPE_ARRAY or inner.size() != 3 or inner[0] != RunDiff.DICT:
-				return null  # removed or replaced whole
+				_rebuilt(plan, "effects removed or replaced whole")
+				return null
 			if typeof(inner[1]) != TYPE_DICTIONARY or not inner[2].empty():
-				return null  # keys removed
+				_rebuilt(plan, "an effects key removed")
+				return null
 			for key in inner[1]:
-				if not _plain_effect(key, effects):
+				var list := _list_effect(key, effects)
+				if not (list or _plain_effect(key, effects)):
+					_rebuilt(plan, "effects key %s added" % [key])
 					return null
-				if not key in plan.effects:
-					plan.effects.append(key)
+				if list:
+					plan.list_nodes[key] = plan.list_nodes.get(key, []) + [inner[1][key]]
+				var into: Array = plan.lists if list else plan.effects
+				if not key in into:
+					into.append(key)
 	return fields
 
 
@@ -400,38 +427,61 @@ static func _plain_effect(key, effects: Dictionary) -> bool:
 	)
 
 
-# slots after one patch of a g part: {slots, weapons (they moved), why}. Each slot is the kept
-# object at that place, or null for an item to deserialize.
-static func _gear_step(node, slots: Array) -> Dictionary:
+# An effect _deserialize_effects makes objects of (RunWarm.rebuild), that the player has already.
+static func _list_effect(key, effects: Dictionary) -> bool:
+	if typeof(key) != TYPE_STRING or not key.is_valid_integer():
+		return false
+	var key_hash := int(key)
+	return (
+		effects.has(key_hash)
+		and (
+			RunData.effect_keys_full_serialization.has(key_hash)
+			or RunData.effect_keys_with_weapon_stats.has(key_hash)
+		)
+	)
+
+
+# slots ({items, weapons}: per element the kept object, or null for one to make anew) after one
+# patch of a g part: {slots, weapons (a patch of them), why}. The weapons' slots are null when
+# _list_step does not follow their patch (the player is deserialized then).
+static func _gear_step(node, slots: Dictionary) -> Dictionary:
 	var step := {"slots": slots, "weapons": false, "why": ""}
 	var keys = RunDiff.top_keys(node)
 	if typeof(keys) != TYPE_ARRAY:
 		return _no(step, "a patch of its whole value")
 	for field in keys:
-		if field == "weapons":
-			step.weapons = true
-		elif field != "items":
+		if not field in GEAR_LISTS:
 			return _no(step, "a patch of %s" % field)
-	if not "items" in keys:
-		return step
-	var items = node[1].get("items")
-	if typeof(items) != TYPE_ARRAY or items.empty():
-		return _no(step, "a malformed items patch")
-	var made = null
-	match items[0]:
-		RunDiff.SPLICE:
-			if items.size() == 4:
-				made = _spliced(slots, [[items[1], items[2], items[3]]])
-		RunDiff.SPLICES:
-			if items.size() == 2:
-				made = _spliced(slots, items[1])
-		RunDiff.ELEMENTS:
-			if items.size() == 2:
-				made = _changed(slots, items[1])
-	if made == null:
-		return _no(step, "an items patch it does not follow (%s)" % [items[0]])
+	var made := slots.duplicate()
+	for field in keys:
+		step.weapons = step.weapons or field == "weapons"
+		var list = node[1].get(field)
+		var listed = null
+		if typeof(list) == TYPE_ARRAY and not list.empty() and slots[field] != null:
+			listed = _list_step(list, slots[field])
+		if field == "items" and (typeof(list) != TYPE_ARRAY or list.empty()):
+			return _no(step, "a malformed items patch")
+		if field == "items" and listed == null:
+			return _no(step, "an items patch it does not follow (%s)" % [list[0]])
+		made[field] = listed
 	step.slots = made
 	return step
+
+
+# One list of a g patch (items or weapons, compact entries alike): slots after a splice (x), several
+# (m) or patched elements (a), nulls where an element is made anew; null for any other node.
+static func _list_step(node: Array, slots: Array):
+	match node[0]:
+		RunDiff.SPLICE:
+			if node.size() == 4:
+				return _spliced(slots, [[node[1], node[2], node[3]]])
+		RunDiff.SPLICES:
+			if node.size() == 2:
+				return _spliced(slots, node[1])
+		RunDiff.ELEMENTS:
+			if node.size() == 2:
+				return _changed(slots, node[1])
+	return null
 
 
 # slots with splices ([start, deleted, values], starts in slots' indices, ascending): nulls for
@@ -566,12 +616,12 @@ static func _resource(store, list: String, my_id: String):
 	return cached[1].get(my_id)
 
 
-# Player p of the new state per its plan, or null when an item did not deserialize (nothing
-# kept was changed then).
-static func _player(store, plan: Dictionary, p: int):
+# Player p of the new state per its plan, or null when an item or a rebuilt effect did not
+# deserialize (nothing kept was changed then).
+static func _player(store, plan: Dictionary, p: int, hot: Array):
 	var player = store._players[p]
 	if plan.mode == "keep":
-		refresh_weapons(player, plan.gear_raw)
+		RunWarm.refresh_weapons(player, plan.gear_raw)
 		return player
 	if plan.mode == "deserialize":
 		return _deserialized(plan)
@@ -581,7 +631,25 @@ static func _player(store, plan: Dictionary, p: int):
 		if item == null:
 			return null
 		made.append(item)
-	_settle_items(made)
+	var weapons: Array = player.weapons
+	var new_weapons := []
+	if plan.weapons != null:  # as deserialize makes a weapon (its resource checked in the plan)
+		weapons = []
+		for slot in plan.weapons:
+			if slot == null:
+				var raw: Dictionary = plan.weapon_raws[new_weapons.size()]
+				slot = _resource(store, "weapons", raw.my_id).duplicate()
+				slot.deserialize_and_merge(raw.duplicate(true))
+				new_weapons.append(slot)
+			weapons.append(slot)
+	var effects = plan.rest.get("effects") if typeof(plan.rest) == TYPE_DICTIONARY else null
+	var lists = RunWarm.rebuild(
+		player, plan.lists, effects if effects is Dictionary else {}, weapons, plan.list_slots
+	)
+	# Decided for this player (an earlier one may have changed already: the caller marks dirty).
+	if lists == null:
+		return null
+	_settle_items(made + new_weapons)
 	var items := []
 	var next := 0
 	for slot in plan.slots:
@@ -590,37 +658,12 @@ static func _player(store, plan: Dictionary, p: int):
 		else:
 			items.append(made[next])
 			next += 1
-	_warm(store, player, plan)
-	refresh_weapons(player, plan.gear_raw)
+	RunWarm.warm(store, player, plan, lists, hot)
+	if plan.weapons != null:
+		player.weapons = weapons
+	RunWarm.refresh_weapons(player, plan.gear_raw)
 	player.items = items
 	return player
-
-
-# HOT's and WARM's fields of plan.rest on player, as PlayerRunData.deserialize sets them on a new
-# one (reference/singletons/player_run_data.gd).
-static func _warm(store, player: Object, plan: Dictionary) -> void:
-	var data: Dictionary = plan.rest
-	if not _all_in(plan.fields, WARM):  # a HOT one (only items moved: none)
-		store._set_hot(player, data)
-	if "effects" in plan.fields:
-		for key in plan.effects:
-			var key_hash := int(key)
-			# _deserialize_effects copies the value, deserialize then converts the whole dictionary.
-			var value = _copy(data.effects[key])
-			player.effects[key_hash] = Utils.convert_dictionary_to_hash({key_hash: value}, true)[
-				key_hash
-			]
-	if "appearances" in plan.fields:
-		var appearances := []
-		for appearance in data.appearances:
-			var made = ItemAppearanceData.new()
-			made.deserialize_and_merge(_copy(appearance))
-			appearances.push_back(made)
-		player.appearances = appearances
-	if "upgrades_taken" in plan.fields:
-		player.upgrades_taken = Utils.convert_to_hash_array(data.upgrades_taken.duplicate())
-	if "banned_items" in plan.fields:
-		player.banned_items = data.banned_items.duplicate()
 
 
 # A new PlayerRunData from plan's parts, only its new items deserialized, the kept ones put back
