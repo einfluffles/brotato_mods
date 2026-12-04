@@ -20,10 +20,9 @@ upload; three of them are marked where the upload may have differed.
   effects, enemy hazards, area warnings, countdowns and zone events, and the stampede's warning
   arrow and line. Kozmik's sounds play on clients too. Before, a client could be hit by a hazard
   it never saw.
-- Online co-op: waves start faster for the host and for clients, and on clients the level-up
-  panels open without the stutter that grew with the run.
-- Online co-op: late in a run, clients stutter much less in the shop and on the level-up screens
-  when somebody buys, rerolls or picks an upgrade.
+- Online co-op: waves start faster for the host and for clients.
+- Online co-op: late in a run, clients stutter much less in the shop and on the level-up screens,
+  both when they open and when somebody buys, rerolls or picks an upgrade.
 - Online co-op: very large late waves (several hundred enemies and projectiles) need a third to
   half less data, which helps on slower connections.
 - Online co-op: in character selection, a player who holds to join before the host's own player
@@ -31,8 +30,9 @@ upload; three of them are marked where the upload may have differed.
   can join".
 - Online co-op: at the end of a run, scrolling an item's description shows on every player's
   screen, as in the shop.
-- Online co-op: a client's gamepad cursor no longer moves on its own after joining (such as left
-  and down in character selection), also with a wheel, pedals or a second pad plugged in.
+- Online co-op: a client's menu cursor no longer moves on its own after joining (such as left
+  and down in character selection), also with an untouched wheel, pedals or second controller
+  plugged in.
 - Online co-op: the game no longer crashes when it closes after an online session.
 - Online co-op: the host and all clients need this update.
 
