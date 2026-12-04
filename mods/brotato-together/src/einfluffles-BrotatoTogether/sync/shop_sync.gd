@@ -114,6 +114,7 @@ func is_in_shop() -> bool:
 
 func _process(_delta: float) -> void:
 	local.process()
+	panels.process()  # client: one waiting panel per frame
 	var scene := get_tree().current_scene
 	if not session.is_host() or scene == null or scene.filename != SHOP_SCENE:
 		_host_shop = null
@@ -636,6 +637,7 @@ func _on_puppet_shop_exited(shop: Node) -> void:
 	local.leave(shop)
 	if shop == _client_shop:
 		_client_shop = null
+		panels.clear()  # nothing waits for a shop that is gone
 
 
 # Also on the way out of a closing game, after the tree let go of this node: nothing to stop.

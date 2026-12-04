@@ -860,9 +860,11 @@ func _capture(name: String) -> void:
 	_states[name] = body
 
 
-# Through the client's stream, like a state from the host.
+# Through the client's stream, like a state from the host, every panel in its frame (the spread
+# over frames: shop_panel_spread.gd).
 func _receive(body: Dictionary) -> void:
 	ShopStreamTests.deliver(_sync.state_stream, ShopStreamTests.StateStream.RUN_SHOP, body)
+	_sync.panels.flush()
 
 
 func _intent(kind: String, slot := -1, id := "", arg := -1, seq_offset := 0) -> Dictionary:

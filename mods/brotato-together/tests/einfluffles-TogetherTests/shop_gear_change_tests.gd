@@ -168,6 +168,7 @@ func _client_apply(shop: Node, body: Dictionary, players: int):
 	var started := OS.get_ticks_usec()
 	_sync.accept_state(StateStream.RUN_SHOP, body, 0)
 	_sync.apply_state(StateStream.RUN_SHOP, body, 0)
+	_sync.panels.flush()  # the other players' panels too: what the state costs in all
 	var usec := OS.get_ticks_usec() - started
 	var marks: Array = report._marks.duplicate()
 	report._marks = report._no_marks()
@@ -276,7 +277,7 @@ func _cursor_race():
 	var at_start := _under(emulator)
 	_cursors(stream, scene, after)  # first: the client's row is the old one
 	var early := _under(emulator)
-	ShopStreamTests.deliver(stream, StateStream.RUN_SHOP, states.purchase)
+	_shop_state(stream, states.purchase)
 	yield(_frames(1), "completed")
 	_t._check(
 		at_start == rest_key and early == rest_key and _under(emulator) == rest_key,
@@ -288,7 +289,7 @@ func _cursor_race():
 	)
 
 	yield(_restart(stream, scene, states.start, before), "completed")
-	ShopStreamTests.deliver(stream, StateStream.RUN_SHOP, states.purchase)
+	_shop_state(stream, states.purchase)
 	yield(_frames(1), "completed")
 	var between := _under(emulator)
 	_cursors(stream, scene, after)
@@ -302,7 +303,7 @@ func _cursor_race():
 	_cursors(stream, scene, on_new)
 	var waiting: bool = stream.is_pending(StateStream.CURSORS)
 	var meanwhile := _under(emulator)
-	ShopStreamTests.deliver(stream, StateStream.RUN_SHOP, states.purchase)
+	_shop_state(stream, states.purchase)
 	yield(_frames(1), "completed")
 	_t._check(
 		(
@@ -323,7 +324,7 @@ func _cursor_race():
 
 # Back to the start (the row before the item came in) with the cursor where the host had it.
 func _restart(stream: Node, scene: String, start: Dictionary, cursor: Array):
-	ShopStreamTests.deliver(stream, StateStream.RUN_SHOP, start)
+	_shop_state(stream, start)
 	yield(_frames(1), "completed")
 	_cursors(stream, scene, cursor)
 
@@ -358,3 +359,10 @@ static func _new_item(p: int):
 		if item.tier == 0 and not owned.has(item.my_id) and not item.is_cursed:
 			return item
 	return null
+
+
+# A shop state through the client's stream, with the panels it leaves waiting (the spread over
+# frames: shop_panel_spread.gd).
+func _shop_state(stream: Node, body: Dictionary) -> void:
+	ShopStreamTests.deliver(stream, StateStream.RUN_SHOP, body)
+	_sync.panels.flush()

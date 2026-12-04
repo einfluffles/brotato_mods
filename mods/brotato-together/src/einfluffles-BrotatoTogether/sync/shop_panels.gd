@@ -2,7 +2,12 @@ extends Reference
 # Client: the panels of the puppet shop, set from the host's RUN_SHOP body (ShopSync.apply_state
 # checks it and brings RunData's run state). Every player's panel shows what the host's copy of it
 # shows; the own panel's presses and cursor are ShopLocal's.
+# Spread: RunData and the own panel follow a body in its frame. Another player's panel whose
+# content changed (its run parts, offered items or slots) waits for a later frame, one panel per
+# frame (PanelQueue), and then shows the newest body with what belongs to it: its locks, its popup,
+# the Go button's text, the cursors put back. A shop just entered sets every panel at once.
 
+const PanelQueue := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/panel_queue.gd")
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
@@ -14,17 +19,48 @@ const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
 
+var spread := true  # false: every panel in the frame of the body, as before the queue
 var _sync: Node  # ShopSync: its run state (_state, _state_keys), local panel and popups
 var _applied := {}  # player index -> what its panel shows (player_keys entry + "slots")
+var _queue = PanelQueue.new()  # players whose panel waits for its turn
+var _shop: Node = null  # the shop of _body
+var _body := {}  # the newest body: what a waiting panel shows at its turn
+# player -> true: its run objects were replaced while its panel waited (its gear points at the
+# old ones), so its turn refreshes its data whatever the keys say
+var _data_due := {}
 
 
 func _init(shop_sync: Node) -> void:
 	_sync = shop_sync
 
 
-# A shop that shows nothing yet: the next body sets every panel.
+# A shop that shows nothing yet, or none: the next body sets every panel, nothing waits.
 func clear() -> void:
 	_applied = {}
+	_queue.clear()
+	_data_due = {}
+	_shop = null
+	_body = {}
+
+
+# Every frame (ShopSync._process): the turn of the panel that waited longest, unless it came in
+# this frame.
+func process() -> void:
+	var p: int = _queue.next(Engine.get_idle_frames())
+	if p >= 0:
+		_turn(p)
+
+
+# Every waiting panel now.
+func flush() -> void:
+	var p: int = _queue.pop()
+	while p >= 0:
+		_turn(p)
+		p = _queue.pop()
+
+
+func waiting() -> int:
+	return _queue.size()
 
 
 # body: a validated RUN_SHOP body for this shop, whose run state is _state. run_changed: RunData
@@ -33,33 +69,34 @@ func _apply_body(shop: Node, body: Dictionary, run_changed: bool) -> void:
 	var state: Dictionary = _sync._state
 	var keys: Array = _sync._state_keys
 	var shown: Array = RunData.players_data
+	var waits: bool = spread and not _applied.empty()
 	# A shop that shows nothing yet (just ready) gets the whole run again: its _ready ran on it.
 	run_changed = run_changed or _applied.empty()
 	if run_changed:
 		RunStateCodec.apply(state)
 	var started := OS.get_ticks_usec()  # "shop panels" (apply has its own mark)
 	_sync.local.guard(shop, _sync._client_shop_id)
+	_shop = shop
+	_body = body
 	var you: int = body.you if typeof(body.get("you")) == TYPE_INT else -1
 	var gear_refreshed := false  # another player's
 	for p in RunData.get_player_count():
-		# No keys for this player (not in the sent run state): everything counts as new.
-		var keyed: bool = p < keys.size()
-		var fresh: Dictionary = keys[p].duplicate() if keyed else {}
-		var old: Dictionary = _applied.get(p, {})
-		fresh["slots"] = var2str(_list_at(body.slots, p))
-		var data_changed: bool = not keyed or fresh.data != old.get("data")
-		var items_changed: bool = data_changed or fresh.items != old.get("items")
-		var changed := {
-			"data": data_changed,
-			"gear": data_changed and (not keyed or fresh.gear != old.get("gear")),
-			"items": items_changed or fresh.slots != old.get("slots"),
-		}
-		if run_changed and not data_changed and p < shown.size():
+		var turn := _changes(p, body, keys)
+		var changed: Dictionary = turn.changed
+		if run_changed and not changed.data and p < shown.size():
 			# Same content: the objects this panel already shows stay (gear, popup, cursor).
 			RunData.players_data[p] = shown[p]
+		var costly: bool = changed.data or changed.items or _queue.has(p)
+		if waits and p != you and turn.keyed and costly:
+			if run_changed and changed.data:
+				_data_due[p] = true
+			_queue.push(p, Engine.get_idle_frames())
+			continue
+		_queue.erase(p)
+		_data_due.erase(p)
 		_refresh_player(shop, state, p, changed, body)
 		gear_refreshed = gear_refreshed or (changed.data and p != you)
-		_applied[p] = fresh if keyed else {}
+		_applied[p] = turn.fresh
 	_apply_locks(shop, body.get("locks"))
 	_sync._host_kinds = []
 	var kinds = body.get("kinds")
@@ -81,6 +118,50 @@ func _apply_body(shop: Node, body: Dictionary, run_changed: bool) -> void:
 	else:
 		_sync.local.stop("no own panel in the host's state")
 	ClientReport.mark(ClientReport.Mark.SHOP_PANELS, OS.get_ticks_usec() - started)
+
+
+# Player p's waiting panel shows the newest body, in this order: the panel, its locks and popup
+# (both resolve against its nodes), the Go button's text, the cursors back where the host has them.
+func _turn(p: int) -> void:
+	var shop := _shop
+	if not is_instance_valid(shop) or shop != _sync._client_shop:
+		clear()  # the shop is gone (ShopSync clears on the way out too)
+		return
+	if p >= RunData.get_player_count():
+		return
+	var started := OS.get_ticks_usec()
+	var body := _body
+	var turn := _changes(p, body, _sync._state_keys)
+	_data_due.erase(p)
+	_refresh_player(shop, _sync._state, p, turn.changed, body)
+	_apply_player_locks(shop, p, _list_at(body.get("locks"), p))
+	var popup_changed := false
+	if p != (body.you if typeof(body.get("you")) == TYPE_INT else -1):
+		var view = _at(body.get("popups"), p)
+		popup_changed = _sync._apply_popup(shop, p, view, _list_at(body.get("mecas"), p))
+	shop.update_go_next_button_text()
+	if (popup_changed or turn.changed.data) and _sync.focus_sync != null:
+		_sync.focus_sync.reapply()
+	_applied[p] = turn.fresh
+	ClientReport.mark(ClientReport.Mark.SHOP_PANELS, OS.get_ticks_usec() - started)
+
+
+# What of player p's panel differs from what it shows: {keyed, fresh (what it shows once set),
+# changed: {data, gear, items}}.
+func _changes(p: int, body: Dictionary, keys: Array) -> Dictionary:
+	# No keys for this player (not in the sent run state): everything counts as new.
+	var keyed: bool = p < keys.size()
+	var fresh: Dictionary = keys[p].duplicate() if keyed else {}
+	var old: Dictionary = _applied.get(p, {})
+	fresh["slots"] = var2str(_list_at(body.slots, p))
+	var data_changed: bool = not keyed or fresh.data != old.get("data") or _data_due.has(p)
+	var items_changed: bool = data_changed or fresh.items != old.get("items")
+	var changed := {
+		"data": data_changed,
+		"gear": data_changed and (not keyed or fresh.gear != old.get("gear")),
+		"items": items_changed or fresh.slots != old.get("slots"),
+	}
+	return {"keyed": keyed, "fresh": fresh if keyed else {}, "changed": changed}
 
 
 # The per-player part of BaseShop._ready, re-run with the host's values (no RNG anywhere).
@@ -149,23 +230,28 @@ static func _deactivate(shop: Node, p: int, node: Node) -> void:
 
 
 # By slot: BaseShop._update_visual_locks matches by index in the offered list, which is wrong
-# once an item is bought. The own panel shows a press the host has not answered yet.
+# once an item is bought. The own panel shows a press the host has not answered yet. A waiting
+# panel's flags name its slots after its turn.
 func _apply_locks(shop: Node, locks) -> void:
 	for p in RunData.get_player_count():
-		var flags := _list_at(locks, p)
-		var nodes: Array = shop._get_shop_items_container(p)._shop_items
-		var popup = shop._get_item_popup(p)
-		for i in nodes.size():
-			var node = nodes[i]
-			if not node.active or node.item_data == null:
-				continue
-			var host_locked: bool = i < flags.size() and typeof(flags[i]) == TYPE_BOOL and flags[i]
-			var locked: bool = _sync.local.lock_shown(node, host_locked)
-			if locked == node.locked:
-				continue
-			ShopLocal.show_lock(node, locked)
-			if popup.shop_item == node:
-				popup.show_shop_hints(node)  # "lock" <-> "unlock"
+		if not _queue.has(p):
+			_apply_player_locks(shop, p, _list_at(locks, p))
+
+
+func _apply_player_locks(shop: Node, p: int, flags: Array) -> void:
+	var nodes: Array = shop._get_shop_items_container(p)._shop_items
+	var popup = shop._get_item_popup(p)
+	for i in nodes.size():
+		var node = nodes[i]
+		if not node.active or node.item_data == null:
+			continue
+		var host_locked: bool = i < flags.size() and typeof(flags[i]) == TYPE_BOOL and flags[i]
+		var locked: bool = _sync.local.lock_shown(node, host_locked)
+		if locked == node.locked:
+			continue
+		ShopLocal.show_lock(node, locked)
+		if popup.shop_item == node:
+			popup.show_shop_hints(node)  # "lock" <-> "unlock"
 
 
 # The rows keep every element that shows the same (UpgradesGear.sync_inventory), so a cursor on
@@ -259,11 +345,12 @@ func _mirror_view(shop: Node, you: int, pages) -> void:
 
 
 # The other players' open menus. Returns whether one changed (opening a popup moves the game's
-# cursor to Cancel: the caller puts it back where the host has it).
+# cursor to Cancel: the caller puts it back where the host has it). A waiting panel's popup opens
+# after its turn's refresh, which would close one on an element it frees.
 func _mirror_popups(shop: Node, you: int, body: Dictionary) -> bool:
 	var changed := false
 	for p in RunData.get_player_count():
-		if p != you:
+		if p != you and not _queue.has(p):
 			var view = _at(body.get("popups"), p)
 			changed = _sync._apply_popup(shop, p, view, _list_at(body.get("mecas"), p)) or changed
 	return changed

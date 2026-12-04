@@ -1,6 +1,7 @@
 extends Reference
 # Suite shop_change: the host serializes the shop's run state only when it can have changed
-# (sync/run_cache.gd). What a change sends and costs in parts: run_parts_tests.gd.
+# (sync/run_cache.gd). What a change sends and costs in parts: run_parts_tests.gd. A client's
+# panels spread over frames: shop_panel_spread.gd.
 
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
@@ -22,6 +23,9 @@ const EffectArgs := preload(
 )
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
 const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
+const ShopPanelSpread := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/shop_panel_spread.gd"
+)
 const PEER := 4343
 const REMOTE := 1  # the player whose intents the host applies
 const PISTOL := "weapon_pistol_1"
@@ -38,6 +42,7 @@ var _run := ""  # the run part ids last sent (var2str)
 var _client = RunStore.new()  # what a client has of the run, from what was sent
 var _client_ok := true  # no body named a part the client lacked
 var _client_ids := {}  # the run part ids last sent
+var _spread = ShopPanelSpread.new()  # a client's panels over frames (shop_panel_spread.gd)
 
 
 func run(t: Node, together: Node):
@@ -51,6 +56,7 @@ func run(t: Node, together: Node):
 	_end_stream(together)
 	yield(_late_run(2), "completed")
 	yield(_late_run(4), "completed")
+	yield(_spread.run(self, together), "completed")
 	_sync._host_shop = null
 	_cache.clear()
 	CoopService.connected_players = saved_players

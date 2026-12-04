@@ -3294,7 +3294,8 @@ end of run, retry prompt) are plain copies whose cursors make the round trip thr
 
 ### Shop
 
-`sync/shop_sync.gd` (state), `sync/shop_local.gd` (client's own panel), `sync/shop_intents.gd`
+`sync/shop_sync.gd` (state), `sync/shop_panels.gd` (client: the panels from a state,
+`sync/panel_queue.gd`), `sync/shop_local.gd` (client's own panel), `sync/shop_intents.gd`
 (host), `extensions/ui/shop_item.gd`.
 
 **State.** The run state comes from `ProgressData.get_run_state(shop_items, reroll_count,
@@ -3327,8 +3328,8 @@ id) and its offered items (a hash of them in the `s` part).
   (its buttons, the meca choice, brotato:trade's player list),
   for example when another player trades this one something. The popup then holds the new object
   (Cancel finds its element by it, and a meca roll it waits for follows it), and its buttons are
-  shown again for the run now (`ShopSync._refresh_popup_buttons`: Combine once a second copy came,
-  the recycle value) unless it lists meca effects or another mod's menu (`together_menu`). A
+  shown again for the run now (`ShopPanels._refresh_popup_buttons`: Combine once a second copy
+  came, the recycle value) unless it lists meca effects or another mod's menu (`together_menu`). A
   cursor on a button hidden that way goes to Cancel. Only when its element
   is gone does the popup close, and the cursor goes to the element at the same place; with no
   element left there (and no default for another player's panel) it is taken off. A node kept at
@@ -3343,6 +3344,32 @@ id) and its offered items (a hash of them in the `s` part).
   game also moves a cursor that rests on no shop item, which for a buy confirmed late would pull
   it out of an open popup.
 - The same part ids again (only a Go flag, a page or a revision differs) skip `resume_from_state`.
+
+**Spread over frames** (`ShopPanels`, `PanelQueue`). Late in a run one gear row change costs 5 to
+13 ms in `sync_gear` and as much again of deferred layout at the end of that frame. So in the frame
+of a state the client brings `RunData` (`RunStateCodec.apply`) and refreshes its own panel, and
+every other player's panel whose data or offered items (or slots) changed waits: one such panel
+per later frame (`ShopSync._process` calls `ShopPanels.process`), never in the idle frame it was
+queued in (`Engine.get_idle_frames`, so the order of `_process` between nodes does not matter),
+the one queued first first, players of one frame in ascending order. A player already waiting keeps
+its place, so with states every frame a panel is at most players minus one frames late.
+
+- `RunData` is never late: intents, the own panel and other mods (`is_puppet_shop`, brotato:trade)
+  read it. A Go flag, a page or a revision alone stays in the state's frame, and so does the
+  "endless" toggle.
+- The queue holds player indices, not work. At its turn a panel compares the newest state and body
+  with what it shows (`_applied`), so a newer state before its turn needs no merge: it is set once,
+  to the newest. Its turn runs in this order: the panel, its lock flags and its popup (both resolve
+  against its nodes, which the refresh replaces), the Go button's text, then `FocusSync.reapply`
+  when its gear or popup changed. A cursor body that names an element the waiting panel does not
+  show yet stays pending in the stream and lands after the turn.
+- A player whose part goes back to what its panel shows before its turn (gold up, then down)
+  still gets the run's newest objects: its turn refreshes its data (`_data_due`), and the old
+  objects are not put back into `RunData`.
+- All at once, as before: a shop just entered (nothing applied yet), a player without keys in the
+  state, `flush()` (tests), and with `spread` false. The queue is dropped when the shop exits, the
+  shop id changes or the lobby is left. "shop panels" in the client report is marked in the frame
+  a panel's work runs in.
 
 **Locks.** The state carries the lock of every slot node (`locks`), and the client sets each node
 to it (`ShopPanels._apply_locks`). The game's `BaseShop._update_visual_locks` is not used: it finds
@@ -4786,7 +4813,8 @@ calls holds a whole frame.
   setup, level-up panels, shop panels). The host's line ends with the rest, the game's part.
   "level-up panels" is `UpgradesSync.apply` after the run (gear, stats, the panel shown), "shop
   panels" `ShopPanels._apply_body` after `RunStateCodec.apply` (gear rows, stats, shop items, locks,
-  popups; also the first state of a shop just entered); run parse and deserialize
+  popups; also the first state of a shop just entered) and each waiting panel's turn in the frame it
+  runs in ([Spread over frames](#shop)); run parse and deserialize
   cover every section's run (`Store.timed_state`). The node registers itself with
   `Engine.set_meta`, because Godot 3 has no static variables.
 - **Corrections.** In `_predict_own`, a new error longer than one step at the player's speed is
