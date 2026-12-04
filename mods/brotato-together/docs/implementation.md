@@ -1030,6 +1030,7 @@ touches (for R4's hot values). Ported from PoC 1's `poc_diff.gd`
 | `["a", [[index, node], ...]]` | an array of unchanged size: these elements patched, indices strictly ascending |
 | `["x", start, deleted, [values]]` | an array splice (an append is `["x", size, 0, [...]]`) |
 | `["m", [[start, deleted, [values]], ...]]` | several splices, starts in base's indices, each at or after the end of the one before (since protocol 38) |
+| `["e", [[index, node], ...], [[start, deleted, [values]], ...]]` | an array's edits: elements patched as in `"a"` and splices as in `"m"`, both in base's indices; no patched index inside a deleted range; a splice that starts at a patched index inserts before that element; neither list empty (since protocol 40) |
 
 **Modes.** The caller picks one, the same for `diff` and `apply`:
 
@@ -1062,6 +1063,28 @@ appends another at the end when an item is consumed on a reroll (`replaced_by`,
 buy: until protocol 37 the list kept its size, every later element differed by one place, and the
 whole gear part went again (about 11 KB and 11 ms on a client late in a run, and about 35 ms on the
 host for the diff it threw away). Now that is `["m", [[i, 1, []], [size - 1, 0, [new item]]]]`.
+
+**Edits (protocol 40).** In a hunk of that script that removes and inserts, `diff` pairs as many
+removed elements with inserted ones as the smaller count, in order: aligned at the hunk's start
+(first with first), or at its end when that pairs more. A pair goes as a patch of the element when
+both are containers of one type, the patch does not replace the value, and its bytes are under
+half of the new element's (the rule parts follow); a patch it does not take does not count toward
+`MAX_NODES`. The rest of the hunk stays splices around the patched places, and the node is `"e"`
+(`"a"` when no splice is left). The case that matters is a buy by a player with a Tumor: a
+mutation removes the Tumor and appends the grown one after the bought item
+(`RunData._add_mutation_to_tumor`), so the hunk is `[Tumor] -> [item, new Tumor]`, which only the
+end alignment pairs (the splice that inserts the item then starts at the Tumor's index). Until
+protocol 39 the new Tumor went whole in that splice (about 22 KB decoded late in a run, and once
+the Tumor outweighed the rest of the compact gear part, the whole part); now it is a patch of its
+changed fields. A Tumor that was not last before the buy moves across the list, which the node
+cannot express: it still goes whole. The pairing knows nothing of items: a wrong pair only costs
+bytes, since every client reader takes a patched element's new value whole.
+`RunDiff.edit_steps(node, size)` checks an `"e"` node against a list's size and gives its steps
+(keep a range of base, patch one element, insert a splice's values); `apply`,
+`RunPipeline.patched` (the check's byte chunks), `RunPipeline._list` (expanding only the touched
+entries) and `RunApply._list_step` (kept items, weapons and effect objects) all follow those
+steps, so all read one node alike. An older client refuses the unknown tag and asks for the part
+whole, which is why the protocol moved.
 
 **What `hash()` does not see.** `diff` skips an unchanged subtree by `hash()` and then confirms
 with `var2bytes` of both, all in native code. The PoC trusted the hash, which is weak (each case
@@ -1546,8 +1569,8 @@ gate's probe of 29 patches of 3.2 MB strings kept 83 MB in trails under a 16 MB 
 version keeps the newest steps of its trail that fit in what is left (`_trail_within`); a step
 that does not fit is dropped, never a part. A version without a trail from the last state's id
 has its player deserialized, a gear part falls back. Real patches are about 1 KB; a buy by a
-player with a grown Tumor re-sends it (a mutated item goes whole, and the buy moves it), about
-22 KB late in a session's run. Before `MAX_TRAILS` a patch over 16 KB was never remembered, so
+player with a grown Tumor that was not last re-sends it (the buy moves it across the list, which
+an `"e"` node cannot express, see Patches), about 22 KB late in a session's run. Before `MAX_TRAILS` a patch over 16 KB was never remembered, so
 that buy went the full way (`run_trails.gd`: 13.4 ms full, 10.4 ms partial; a replay of that
 session's saves with the limit at 64 KB: 10.4 ms full, 3.4 ms partial). At most `MAX_KEYS` x (`KEEP` + 1) = 33 versions of 8 steps
 are held, never more than 4 MB of patches (decoded values take up to about 7 times their bytes,
@@ -1558,7 +1581,7 @@ so about 28 MB of memory at worst); a late run holds a few KB.
 | `c` | its raw fields are a fresh deep copy every time (the game writes into what it reads; `deserialize_run_state` copies every field of `c` as it is but two). Those two (`RunApply.COMMON_OBJECTS`), the background and the challenges completed, are taken from the last state, or when `c` moved and they did (a diff by field, by their bytes, against the `c` the last state was made from, which the store keeps), looked up as the game does: the background by its name (else `ItemService.backgrounds[0]`), the challenges by `my_id_hash` after `Utils.convert_to_hash_array`. So a wave's end (wave number, counters, spawns, a challenge) is partial too |
 | `s` | scalar fields copied; offered and locked items deserialized again (as `deserialize_run_state` does, ids looked up in an index of `ItemService`'s lists that gives `get_element_safe`'s first match) only for a player whose list moved, compared by its bytes as it came (entries by id); the others keep their objects in new lists |
 | `t` | copied; `resume_from_state` makes `RunData.tracked_item_effects` from it as before |
-| `g<N>` items and weapons | one list step for both lists of a gear patch (`RunApply._list_step`): the splices of the patches (`x`, `m`) and patched elements (`a`) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item or weapon the game left out) |
+| `g<N>` items and weapons | one list step for both lists of a gear patch (`RunApply._list_step`): the splices of the patches (`x`, `m`), patched elements (`a`) and both (`e`, since protocol 40) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item or weapon the game left out) |
 | `g<N>` weapons, runtime fields only | a wave's damage and tracked values (`RunWarm.WEAPON_RUNTIME`): when the weapons of the new part and of the one the last state was made from are the same but for those fields (`runtime_only`, by their bytes), every weapon is kept and `refresh_weapons` sets them from the part |
 | `g<N>` weapons moved (added, removed, combined, recycled, meca upgrade; SF2) | a new weapon is made as `deserialize` makes one (its resource looked up through the same index, `duplicate`, `deserialize_and_merge` of a deep copy); a kept one must still be its entry (`RunWarm.weapon_matches`: id, runtime fields there, effect values; else the game wrote on it and the player is deserialized). The effect lists that can hold a weapon's own effect object are made again (`p<N>` effect lists); runtime fields of every kept weapon are set from the part |
 | `p<N>` HOT fields | set on the kept `PlayerRunData` (`RunStore._set_hot`, as R4) |

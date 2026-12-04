@@ -25,6 +25,7 @@ const RunStateCodec := preload(
 )
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
 const Sequences := preload("res://mods-unpacked/einfluffles-RunStateReplay/replay_sequences.gd")
+const RunDiffEdits := preload("res://mods-unpacked/einfluffles-TogetherTests/run_diff_edits.gd")
 const PAIRS := 2000
 const FUZZ := 2000
 const SEED := 20261130
@@ -68,6 +69,7 @@ func run(_together: Node):
 	_test_lists()
 	_test_list_fuzz()
 	_test_list_cost()
+	RunDiffEdits.new(_t).run()
 	_fixture.setup(_t)
 	yield(_test_fixture(), "completed")
 	_fixture.teardown()

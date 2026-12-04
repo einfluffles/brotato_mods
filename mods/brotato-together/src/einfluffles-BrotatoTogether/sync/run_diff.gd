@@ -13,6 +13,14 @@ extends Reference
 #   ["m", [[start, deleted, [values]], ...]]  several splices, starts in base's indices, each at
 #                                    or after the end of the one before (a removal from the middle
 #                                    and an append: the elements between keep their values)
+#   ["e", [[index, node], ...], [[start, deleted, [values]], ...]]  an array's edits: elements
+#                                    patched as in "a" and splices as in "m", both in base's
+#                                    indices; no patched index inside a deleted range; a splice
+#                                    that starts at a patched index inserts before that element;
+#                                    neither list empty (edit_steps reads it). diff makes it when
+#                                    a list grows or shrinks while an element changes inside: the
+#                                    removed and inserted elements of one place are paired
+#                                    (_element_patch)
 # diff gives null when old and new are equal, and apply(base, null) is base.
 #
 # Two comparison modes, chosen by the caller (the same one for diff and apply):
@@ -50,6 +58,10 @@ const DICT := "d"
 const ELEMENTS := "a"
 const SPLICE := "x"
 const SPLICES := "m"
+const EDITS := "e"
+const KEEP := 0  # edit_steps' steps
+const PATCH := 1
+const INSERT := 2
 # Edits (removals plus insertions) an array diff looks for between the common start and end of
 # two lists; more go as one splice or element by element. Its work grows with list size times this.
 const MAX_EDITS := 16
@@ -276,10 +288,13 @@ static func _diff_array(old: Array, new: Array, ctx: Dictionary, depth: int):
 		for hunk in hunks:
 			inserted += hunk[3]
 			edits += hunk[1] + hunk[3]
-		if (old_size == new_size and edits <= differing) or (
+		var useful: bool = (old_size == new_size and edits <= differing) or (
 			old_size != new_size and inserted < new_hashes.size()
-		):
-			return _splices(new, start, hunks, ctx)
+		)
+		if useful or old_size != new_size:
+			var node = _edits(old, new, start, hunks, ctx, depth, useful)
+			if node != null:
+				return node
 	if old_size == new_size:
 		var subs := []
 		for i in range(start, old_size - tail):
@@ -385,14 +400,99 @@ static func _matched(
 	return true
 
 
-# The node for hunks (in the lists' indices from start): one splice as "x", more as "m".
-static func _splices(new: Array, start: int, hunks: Array, ctx: Dictionary) -> Array:
-	var splices := []
+# The node for hunks (in the lists' indices from start). In a hunk that removes r elements and
+# inserts i, min(r, i) removed elements are paired with as many inserted ones, in order: aligned at
+# the hunk's start (the first removed with the first inserted), or at its end when that pairs more
+# (the game appends a bought item and then the Tumor it removed: [Tumor] -> [item, new Tumor]). A
+# pair whose patch _element_patch takes goes as that patch, the rest of the hunk as splices around
+# it. With patches: "e" ("a" when no splice is left); without: one splice as "x", more as "m", or
+# null when not splices (the caller sends the list otherwise).
+static func _edits(
+	old: Array, new: Array, start: int, hunks: Array, ctx: Dictionary, depth: int, splices: bool
+):
+	var pairs := []
+	var made := []
 	for hunk in hunks:
-		var values := []
-		for i in hunk[3]:
-			values.append(new[start + hunk[2] + i])
-		splices.append([start + hunk[0], hunk[1], values])
+		var at: int = start + hunk[0]  # in old
+		var from: int = start + hunk[2]  # in new
+		var paired := int(min(hunk[1], hunk[3]))
+		var best := _aligned(old, new, [at, from], [0, 0], paired, ctx, depth)
+		if hunk[1] != hunk[3] and best.count < paired:
+			var skip := [hunk[1] - paired, hunk[3] - paired]
+			var end := _aligned(old, new, [at, from], skip, paired, ctx, depth)
+			best = end if end.count > best.count else best
+		ctx.nodes += best.nodes
+		var lead: Array = best.skip
+		var open = null  # the splice being made: [start, deleted, values]
+		if lead[0] > 0 or lead[1] > 0:
+			open = [at, lead[0], new.slice(from, from + lead[1] - 1) if lead[1] > 0 else []]
+		for j in paired:
+			var sub = best.subs[j]
+			if sub != null:
+				if open != null:
+					made.append(open)
+					open = null
+				pairs.append([at + lead[0] + j, sub])
+				continue
+			if open == null:
+				open = [at + lead[0] + j, 0, []]
+			open[1] += 1
+			open[2].append(new[from + lead[1] + j])
+		var removed: int = hunk[1] - lead[0] - paired  # after the pairs
+		if removed > 0 or hunk[3] > lead[1] + paired:
+			if open == null:
+				open = [at + lead[0] + paired, 0, []]
+			open[1] += removed
+			for i in range(lead[1] + paired, hunk[3]):
+				open[2].append(new[from + i])
+		if open != null:
+			made.append(open)
+	if pairs.empty():
+		return _splices(made, ctx) if splices else null
+	if made.empty():
+		return _node(ctx, [ELEMENTS, pairs])
+	ctx.nodes += made.size()  # a splice counts as a node, as apply counts it
+	return _node(ctx, [EDITS, pairs, made])
+
+
+# The patches of count pairs of a hunk (places: its start in old and in new) whose first pair skips
+# skip[0] removed and skip[1] inserted elements: {subs (a patch or null per pair), count (the
+# patches), nodes (theirs), skip}. Nothing is counted in ctx.
+static func _aligned(
+	old: Array, new: Array, places: Array, skip: Array, count: int, ctx: Dictionary, depth: int
+) -> Dictionary:
+	var aligned := {"subs": [], "count": 0, "nodes": 0, "skip": skip}
+	for j in count:
+		var inner := {"mode": ctx.mode, "nodes": ctx.nodes + aligned.nodes}
+		var a = old[places[0] + skip[0] + j]
+		var b = new[places[1] + skip[1] + j]
+		var sub = _element_patch(a, b, inner, depth)
+		aligned.subs.append(sub)
+		if sub != null:
+			aligned.count += 1
+			aligned.nodes = inner.nodes - ctx.nodes
+	return aligned
+
+
+# The patch of a removed element a by the inserted b that takes its place, or null when b goes
+# whole: they are not containers of one type, the patch replaces the value, or its bytes are not
+# under half of b's (the rule parts follow, RunPipeline.patch). ctx (a copy) counts its nodes; a
+# patch not taken must not count toward MAX_NODES.
+static func _element_patch(a, b, ctx: Dictionary, depth: int):
+	var type := typeof(a)
+	if type != typeof(b) or (type != TYPE_ARRAY and type != TYPE_DICTIONARY):
+		return null
+	var before: int = ctx.nodes
+	var sub = _diff(a, b, ctx, depth + 1)
+	var taken: bool = typeof(sub) == TYPE_ARRAY and not _tag_is(sub, SET) and ctx.nodes <= MAX_NODES
+	if not taken or var2bytes(sub).size() * 2 >= var2bytes(b).size():
+		ctx.nodes = before
+		return null
+	return sub
+
+
+# The node for splices ([start, deleted, values], in old's indices): one as "x", more as "m".
+static func _splices(splices: Array, ctx: Dictionary) -> Array:
 	if splices.size() == 1:
 		return _node(ctx, [SPLICE, splices[0][0], splices[0][1], splices[0][2]])
 	ctx.nodes += splices.size() - 1
@@ -431,6 +531,8 @@ static func _apply(base, node, ctx: Dictionary, depth: int):
 			return _apply_splice(base, node, ctx, depth)
 		SPLICES:
 			return _apply_splices(base, node, ctx, depth)
+		EDITS:
+			return _apply_edits(base, node, ctx, depth)
 	return _fail(ctx, "an unknown tag", depth)
 
 
@@ -520,6 +622,91 @@ static func _apply_splices(base, node: Array, ctx: Dictionary, depth: int):
 	for i in range(at, size):
 		copy.append(base[i])
 	return copy
+
+
+static func _apply_edits(base, node: Array, ctx: Dictionary, depth: int):
+	if typeof(base) != TYPE_ARRAY:
+		return _fail(ctx, "edits for a value of type %d" % typeof(base), depth)
+	var steps = edit_steps(node, base.size(), ctx.mode)
+	if typeof(steps) == TYPE_STRING:
+		return _fail(ctx, steps, depth)
+	ctx.nodes += node[2].size()
+	if ctx.nodes > MAX_NODES:
+		return _fail(ctx, "more than %d nodes" % MAX_NODES, depth)
+	var copy := []
+	for step in steps:
+		match step[0]:
+			KEEP:
+				for i in range(step[1], step[2]):
+					copy.append(base[i])
+			PATCH:
+				copy.append(_apply(base[step[1]], node[1][step[2]][1], ctx, depth + 1))
+				if ctx.why != "":
+					return null
+			INSERT:
+				copy.append_array(node[2][step[1]][2])
+	return copy
+
+
+# The new list of an "e" node over a base list of size elements, in order: [KEEP, from, to],
+# [PATCH, index, pair], [INSERT, splice, 0] (see KEEP); or why node does not fit such a list, as a
+# String. Every reader of "e" follows these steps, so that all read one node alike. Checks the
+# shape and the indices only (in mode, STRICT for parts), not the patched elements' nodes.
+static func edit_steps(node, size: int, mode := STRICT):
+	if typeof(node) != TYPE_ARRAY or node.size() != 3 or not _tag_is(node, EDITS):
+		return "edits of another shape"
+	var pairs = node[1]
+	var splices = node[2]
+	if typeof(pairs) != TYPE_ARRAY or typeof(splices) != TYPE_ARRAY:
+		return "edits of another shape"
+	if pairs.empty() or splices.empty():
+		return "edits without patched elements or without splices"
+	var patched := []
+	for pair in pairs:
+		if typeof(pair) != TYPE_ARRAY or pair.size() != 2:
+			return "an element that is not [index, node]"
+		var i := _index(pair[0], size - 1, mode)
+		if i < 0:
+			return "an element index out of range or not an int"
+		if not patched.empty() and i <= patched.back():
+			return "element indices not ascending"
+		patched.append(i)
+	var steps := []
+	var at := 0
+	var next := 0
+	for s in splices.size():
+		var splice = splices[s]
+		if typeof(splice) != TYPE_ARRAY or splice.size() != 3 or typeof(splice[2]) != TYPE_ARRAY:
+			return "a splice of another shape"
+		var start := _index(splice[0], size, mode)
+		var deleted := _index(splice[1], size, mode)
+		if start < 0 or deleted < 0 or start + deleted > size:
+			return "a splice out of range"
+		if start < at:
+			return "splices that overlap or do not ascend"
+		next = _kept_steps(steps, at, start, patched, next)
+		if next < patched.size() and patched[next] < start + deleted:
+			return "a patched element inside a deleted range"
+		steps.append([INSERT, s, 0])
+		at = start + deleted
+	_kept_steps(steps, at, size, patched, next)
+	return steps
+
+
+# Steps for base's elements from to to: kept, or patched (patched: the indices, next: the first
+# not yet stepped); the next one not stepped after them.
+static func _kept_steps(steps: Array, from: int, to: int, patched: Array, next: int) -> int:
+	while from < to:
+		if next < patched.size() and patched[next] < to:
+			if patched[next] > from:
+				steps.append([KEEP, from, patched[next]])
+			steps.append([PATCH, patched[next], next])
+			from = patched[next] + 1
+			next += 1
+		else:
+			steps.append([KEEP, from, to])
+			from = to
+	return next
 
 
 # An index from a patch from 0 to last: an int, or in AS_JSON also a float with an int's value (as

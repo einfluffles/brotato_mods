@@ -229,6 +229,8 @@ static func patched(base, value, node, level := 0):
 				kids = _splices_tree(base.kids, value, [[node[1], node[2], node[3]]])
 		RunDiff.SPLICES:
 			kids = _splices_tree(base.kids, value, node[1])
+		RunDiff.EDITS:
+			kids = _edits_tree(base.kids, value, node)
 	if kids == null:
 		return tree(value)
 	return {"head": _head(TYPE_ARRAY, value.size()), "kids": kids}
@@ -294,6 +296,31 @@ static func _splices_tree(old: Array, value: Array, splices):
 		at = start + deleted
 	for i in range(at, old.size()):
 		kids.append(old[i])
+	return kids if kids.size() == value.size() else null
+
+
+# The kids of a list patched by an "e" node (RunDiff.edit_steps): kept ones from old, patched and
+# inserted ones encoded from value; or null.
+static func _edits_tree(old: Array, value: Array, node: Array):
+	var steps = RunDiff.edit_steps(node, old.size())
+	if typeof(steps) == TYPE_STRING:
+		return null
+	var kids := []
+	for step in steps:
+		match step[0]:
+			RunDiff.KEEP:
+				for i in range(step[1], step[2]):
+					kids.append(old[i])
+			RunDiff.PATCH:
+				if kids.size() >= value.size():
+					return null
+				kids.append(var2bytes(value[kids.size()]))
+			RunDiff.INSERT:
+				var count: int = node[2][step[1]][2].size()
+				if kids.size() + count > value.size():
+					return null
+				for _i in count:
+					kids.append(var2bytes(value[kids.size()]))
 	return kids if kids.size() == value.size() else null
 
 
@@ -505,6 +532,8 @@ static func _list(
 			return _splices(key, field, old, new, node, level, gear_ids, result)
 		RunDiff.ELEMENTS:
 			return _elements_patched(key, field, old, new, node, level, gear_ids, result)
+		RunDiff.EDITS:
+			return _edits(key, field, old, new, node, level, gear_ids, result)
 	return [false, null]
 
 
@@ -577,6 +606,54 @@ static func _elements_patched(
 		else:
 			indices.append(i)
 			elements.append(new[i])
+	var made := _elements(key, field, elements, level, gear_ids, result)
+	if not made[0]:
+		return made
+	for j in indices.size():
+		list[indices[j]] = made[1][j]
+	return [true, list]
+
+
+# _list for an "e" node (RunDiff.edit_steps): kept elements from old, patched and inserted ones
+# expanded (a shop player's list patched inside follows its own node, as in _elements_patched).
+static func _edits(
+	key: String, field: String, old: Array, new: Array, node: Array, level: int, gear_ids,
+	result: Dictionary
+) -> Array:
+	var steps = RunDiff.edit_steps(node, old.size())
+	if typeof(steps) == TYPE_STRING:
+		return [false, null]
+	var list := []
+	var indices := []  # in list (and new) of the elements to expand
+	var elements := []
+	for step in steps:
+		match step[0]:
+			RunDiff.KEEP:
+				for i in range(step[1], step[2]):
+					list.append(old[i])
+			RunDiff.PATCH:
+				var at := list.size()
+				if at >= new.size():
+					return [false, null]
+				list.append(null)
+				if level == 0 and typeof(new[at]) == TYPE_ARRAY:
+					var inner: Array = node[1][step[2]]
+					var made := _list(key, field, old[step[1]], new[at], inner[1], 1, gear_ids, result)
+					if not made[0]:
+						return made
+					list[at] = made[1]
+				else:
+					indices.append(at)
+					elements.append(new[at])
+			RunDiff.INSERT:
+				for _i in node[2][step[1]][2].size():
+					if list.size() >= new.size():
+						return [false, null]
+					indices.append(list.size())
+					elements.append(new[list.size()])
+					list.append(null)
+	if list.size() != new.size():
+		return [false, null]
 	var made := _elements(key, field, elements, level, gear_ids, result)
 	if not made[0]:
 		return made

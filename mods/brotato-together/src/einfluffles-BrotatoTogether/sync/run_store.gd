@@ -66,7 +66,8 @@ const TRAIL := 8  # patches a version remembers it was made by (RunApply follows
 # Decoded bytes of the patches all versions held remember (their trails), a patch counted once per
 # version that remembers it: a new version keeps the newest steps that fit, the older ones are
 # dropped (RunApply finds no trail from them then). Real patches are about 1 KB; a buy beside a
-# mutated Tumor re-sends it whole, about 22 KB late in a run. At most MAX_KEYS x (KEEP + 1)
+# mutated Tumor that was not last re-sends it whole (it moves across the list, which an "e" node
+# cannot express), about 22 KB late in a run. At most MAX_KEYS x (KEEP + 1)
 # versions of TRAIL steps each, never more than these bytes in all (values up to 7 times that).
 const MAX_TRAILS := 4 * 1024 * 1024
 const FALLBACK_LOG_MSEC := 60000

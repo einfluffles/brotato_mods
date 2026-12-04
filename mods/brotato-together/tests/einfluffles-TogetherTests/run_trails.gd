@@ -19,15 +19,17 @@ func _init(test_mod: Node, link, serialize: FuncRef) -> void:
 	serialized = serialize
 
 
-# A buy by a player with a grown Tumor (a mutated item sent whole): its gear patch of about 22 KB,
-# more than the 16 KB a remembered patch was once held to, keeps its trail and the partial path,
-# exact. Printed: the client's time for that buy with the trail and without (the full way, as
-# under the old limit), medians of TIMED fresh clients.
+# A buy by a player with a grown Tumor that is not its last item (a mutation re-appends it, so it
+# moves and goes whole: an "e" node only patches an element in place): its gear patch of about
+# 22 KB, more than the 16 KB a remembered patch was once held to, keeps its trail and the partial
+# path, exact. Printed: the client's time for that buy with the trail and without (the full way,
+# as under the old limit), medians of TIMED fresh clients.
 func tumor_buy() -> void:
 	var tumor = _grow_tumor(1, TUMOR_BYTES)
 	if tumor == null:
 		t._check(false, "partial apply: a Tumor of %d B (the DLC is there)" % TUMOR_BYTES)
 		return
+	RunData.add_item(ItemService.items[4], 1)  # bought before: the Tumor is not last
 	var before: Dictionary = serialized.call_func()
 	# A buy that mutates (an item mutated on equip, or none to mutate: the Tumor counts one more)
 	RunData.add_item(ItemService.items[3], 1)
@@ -76,6 +78,7 @@ func tumor_buy() -> void:
 	RunData.remove_item(tumor, 1)
 	RunData.players_data[1].recently_mutated.erase(tumor)
 	RunData.remove_item(RunData.players_data[1].items.back(), 1)  # the item bought
+	RunData.remove_item(RunData.players_data[1].items.back(), 1)  # the one bought before
 
 
 # Grows player p's Tumor as mutations do (each one copies an effect of an item into it) until it

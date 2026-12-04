@@ -36,6 +36,7 @@ const SessionScript := preload("res://mods-unpacked/einfluffles-BrotatoTogether/
 const BattleRun := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_run.gd")
 const RunDeltaLate := preload("res://mods-unpacked/einfluffles-TogetherTests/run_delta_late.gd")
 const RunDeltaBin := preload("res://mods-unpacked/einfluffles-TogetherTests/run_delta_bin.gd")
+const RunDiffEdits := preload("res://mods-unpacked/einfluffles-TogetherTests/run_diff_edits.gd")
 const RunFixture := preload("res://mods-unpacked/einfluffles-TogetherTests/run_fixture.gd")
 const StateStreamTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/state_stream_tests.gd"
@@ -170,6 +171,7 @@ func run(_together: Node):
 	_fixture.teardown()
 	_fixture.setup(t)
 	RunDeltaBin.new(t, Link).run()
+	RunDiffEdits.new(t).delta(Link)
 	_fixture.teardown()
 	_fixture.setup(t)
 	yield(RunDeltaLate.run(t.get_tree(), Link), "completed")

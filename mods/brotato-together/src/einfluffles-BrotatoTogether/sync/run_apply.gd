@@ -468,8 +468,9 @@ static func _gear_step(node, slots: Dictionary) -> Dictionary:
 	return step
 
 
-# One list of a g patch (items or weapons, compact entries alike): slots after a splice (x), several
-# (m) or patched elements (a), nulls where an element is made anew; null for any other node.
+# One list of a g patch (items or weapons, compact entries alike) or an effect list: slots after a
+# splice (x), several (m), patched elements (a) or both (e), nulls where an element is made anew;
+# null for any other node or one that does not fit.
 static func _list_step(node: Array, slots: Array):
 	match node[0]:
 		RunDiff.SPLICE:
@@ -481,6 +482,10 @@ static func _list_step(node: Array, slots: Array):
 		RunDiff.ELEMENTS:
 			if node.size() == 2:
 				return _changed(slots, node[1])
+		RunDiff.EDITS:
+			var made = _edited(node, slots)
+			if typeof(made) == TYPE_ARRAY:
+				return made
 	return null
 
 
@@ -521,6 +526,26 @@ static func _changed(slots: Array, pairs):
 		if pair[0] < 0 or pair[0] >= made.size():
 			return null
 		made[pair[0]] = null
+	return made
+
+
+# slots after an "e" node (RunDiff.edit_steps): kept ones where the node keeps them, nulls for the
+# patched and inserted elements (each deserialized again whole); why not, as a String.
+static func _edited(node, slots: Array):
+	var steps = RunDiff.edit_steps(node, slots.size())
+	if typeof(steps) == TYPE_STRING:
+		return steps
+	var made := []
+	for step in steps:
+		match step[0]:
+			RunDiff.KEEP:
+				for i in range(step[1], step[2]):
+					made.append(slots[i])
+			RunDiff.PATCH:
+				made.append(null)
+			RunDiff.INSERT:
+				for _i in node[2][step[1]][2].size():
+					made.append(null)
 	return made
 
 
