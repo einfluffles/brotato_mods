@@ -170,7 +170,7 @@ func _host_real_focus(s, element: Control) -> void:
 	holder.get_parent().free()
 
 
-# ShopSync._deactivate on a client's copy (a buy the host's state brings late; ShopLocal cuts the
+# ShopPanels._deactivate on a client's copy (a buy the host's state brings late; ShopLocal cuts the
 # game's own call): a cursor on Go or Reroll stays, one on the deactivated item moves off it.
 # The game's move is deferred (Utils.focus_player_control): checked a frame later.
 func _client_deactivate(s, shop: Node):
@@ -188,7 +188,7 @@ func _client_deactivate(s, shop: Node):
 	node.activate()  # the earlier checks bought them all here
 	for control in [shop._get_go_button(REMOTE), shop._get_reroll_button(REMOTE)]:
 		emulator.focused_control = control
-		s._sync._deactivate(shop, REMOTE, node)
+		s._sync.panels._deactivate(shop, REMOTE, node)
 		yield(s._frames(1), "completed")
 		t._check(
 			emulator.focused_control == control,
@@ -196,7 +196,7 @@ func _client_deactivate(s, shop: Node):
 		)
 		node.activate()
 	emulator.focused_control = node._button
-	s._sync._deactivate(shop, REMOTE, node)
+	s._sync.panels._deactivate(shop, REMOTE, node)
 	yield(s._frames(1), "completed")
 	var cursor = emulator.focused_control
 	t._check(

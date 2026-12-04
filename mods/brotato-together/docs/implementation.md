@@ -3339,17 +3339,17 @@ id) and its offered items (a hash of them in the `s` part).
   elements and an open popup hold the run's weapons, as an intent names them.
 - Shop item nodes are re-set only when the player's data, offered items or slot layout changed. A
   slot the host's state deactivates moves the cursor only when it was on that slot (or on nothing):
-  `BaseShop.on_shop_item_deactivated` is cut and called only then (`ShopSync._deactivate`). The game
-  also moves a cursor that rests on no shop item, which for a buy confirmed late would pull it out
-  of an open popup.
+  `BaseShop.on_shop_item_deactivated` is cut and called only then (`ShopPanels._deactivate`). The
+  game also moves a cursor that rests on no shop item, which for a buy confirmed late would pull
+  it out of an open popup.
 - The same part ids again (only a Go flag, a page or a revision differs) skip `resume_from_state`.
 
 **Locks.** The state carries the lock of every slot node (`locks`), and the client sets each node
-to it (`ShopSync._apply_locks`). The game's `BaseShop._update_visual_locks` is not used: it finds a
-locked item by its place in the offered list, which is the slot only at shop entry. The own panel's
-press shows at once (`ShopLocal._on_own_lock`, view only). A state from before the host's answer
-does not take it back. After 1 s without an agreeing state (`LOCK_WAIT_MSEC`) the slot shows the
-host's lock again. A press that steals sends no lock.
+to it (`ShopPanels._apply_locks`). The game's `BaseShop._update_visual_locks` is not used: it finds
+a locked item by its place in the offered list, which is the slot only at shop entry. The own
+panel's press shows at once (`ShopLocal._on_own_lock`, view only). A state from before the host's
+answer does not take it back. After 1 s without an agreeing state (`LOCK_WAIT_MSEC`) the slot shows
+the host's lock again. A press that steals sends no lock.
 
 **Go.** The client keeps no flag of its own. Its press sends "go", and the checkmark appears when
 the host's state has it. The game clears the flag itself when the cursor leaves the button, so
@@ -3620,7 +3620,7 @@ the host's copy, the host's state, a client's copy of another player's popup and
 with the host's roll, the cursor going back into the copy, and the own popup's report; also a
 copy left dimmed, a client that leaves, the cursor after a closing state, and gear changing under
 another player's cursor; also a report with the gear page and its popup, Godot's focus kept,
-`ShopSync._deactivate` and `FocusSync.reapply` with a body pending. `upgrades_change_tests.gd`
+`ShopPanels._deactivate` and `FocusSync.reapply` with a body pending. `upgrades_change_tests.gd`
 checks a crate weapon popup on the host's copy, in the panels' state, and on a client's copy
 through `UpgradesSync.apply`; `upgrades_popup_tests.gd` (suite `upgrades_popup`) Godot's focus and
 a client that leaves there. brotato:trade's `together` and `together_crate` suites check its lists
@@ -3834,7 +3834,7 @@ has a mod that adds a control.
 - **Applying.** `apply_state` skips `local_emulators` and returns false until every cursor resolves
   to a visible control, so the stream retries for up to 10 s. A newer body for the next scene
   replaces one still waiting.
-- **Re-applying.** A client's gear refresh of another player (`ShopSync._apply_body`,
+- **Re-applying.** A client's gear refresh of another player (`ShopPanels._apply_body`,
   `UpgradesSync.apply`) can leave that player's cursor on the element at its place, when its own
   element was freed or now shows another item, and opening a copy of a popup takes it to Cancel.
   Both then re-apply the last cursors body (`FocusSync.reapply`, which leaves a body still pending
@@ -4570,7 +4570,7 @@ objects in the [Overview](#1-overview)). A real session crashed this way on the 
 (see [Measurements](#12-measurements-and-session-findings)). Three measures:
 
 - **Take the cursor off first.** Before a gear rebuild (the game's way in
-  `ShopSync._refresh_gear` and `UpgradesGear.rebuild_gear`) or `_refresh_weapons_inventory`, the
+  `ShopPanels._refresh_gear` and `UpgradesGear.rebuild_gear`) or `_refresh_weapons_inventory`, the
   cursor is taken off the element, also the element a focused popup was opened from. The gear
   updated in place (shop and level-up panels) frees only the elements nothing shows any more: the
   cursor stays on a kept one and is taken off a freed one; in the shop a popup opened from a kept
@@ -4785,7 +4785,7 @@ calls holds a whole frame.
   share from timing marks (`ClientReport.mark(label, usec)`: run parse, deserialize, apply, puppet
   setup, level-up panels, shop panels). The host's line ends with the rest, the game's part.
   "level-up panels" is `UpgradesSync.apply` after the run (gear, stats, the panel shown), "shop
-  panels" `ShopSync._apply_body` after `RunStateCodec.apply` (gear rows, stats, shop items, locks,
+  panels" `ShopPanels._apply_body` after `RunStateCodec.apply` (gear rows, stats, shop items, locks,
   popups; also the first state of a shop just entered); run parse and deserialize
   cover every section's run (`Store.timed_state`). The node registers itself with
   `Engine.set_meta`, because Godot 3 has no static variables.

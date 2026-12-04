@@ -559,7 +559,7 @@ func _measure_client(label: String, late: bool) -> void:
 	var texts := []
 	for p in raw.players_data.size():
 		var data: Dictionary = raw.players_data[p]
-		var offered := [_sync._at(raw.shop_items, p), _sync._at(raw.item_steals, p)]
+		var offered := [_sync.panels._at(raw.shop_items, p), _sync.panels._at(raw.item_steals, p)]
 		texts.append(to_json(data) + to_json([data.weapons, data.items]) + to_json(offered))
 	var before := OS.get_ticks_usec() - started
 	var ids: Dictionary = _cache.all().ids
