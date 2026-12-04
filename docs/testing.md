@@ -142,9 +142,11 @@ CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
   mods' warnings, and keeps the scenario's folder (`host/`, `client1/`, ...: `stdout.log`, the user
   folder, `out/` with every answer). `PAIR_KEEP=1` keeps passed ones too, `PAIR_DIR` picks the
   folder, `-q` prints the summary lines only.
-- Godot 3.6.2's headless build sometimes crashes in its own teardown when a client closes in a
-  run (signal 11 after every script has ended). That comes after the game's verdict, so it is
-  printed as an `info:` line and does not fail the scenario; a crash before the verdict does.
+- A game that crashes while closing, after its verdict (signal 11 or any other crash handler
+  output), fails the scenario too. Such a crash was once blamed on Godot's headless build; it was
+  the mod's: Engine metas held script objects (the client's menu grids, the borrowed DLC's
+  caches) that Godot frees only after GDScript is gone. `mod_main.gd` removes the mod's Engine
+  metas when its node is freed, so a new crash at close means a new holder of that kind.
 - `PAIR_BREAK=token` gives the clients another wire token than the host: the host's game refuses
   them, the lobby never fills, and every scenario that joins must fail (about three minutes, the
   first wait's timeout). A check of the layer itself.

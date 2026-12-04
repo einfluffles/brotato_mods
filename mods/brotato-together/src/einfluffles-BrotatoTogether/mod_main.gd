@@ -214,6 +214,20 @@ func _ready() -> void:
 	ModLoaderLog.info("Ready", LOG_NAME)
 
 
+# The closing game frees this node with the tree, while GDScript still runs. Godot frees the
+# Engine singleton, and its metadata with it, only after GDScript is gone (Main::cleanup): a
+# script object whose last reference is in an Engine meta of this mod (the client's menu grids
+# with the host's ItemParentData, the borrowed DLC's caches) would be freed then, and its
+# GDScriptInstance reaches the null language: signal 11 after everything else. Freed here
+# instead. The game saves nothing on its way out, so no flag is needed afterwards. PREDELETE
+# rather than _exit_tree: closing_tests.gd takes this node out of the tree and back.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for key in Engine.get_meta_list():
+			if key.begins_with("brotato_together_") or key.begins_with("bt_"):
+				Engine.remove_meta(key)
+
+
 func _load_script(path: String) -> Script:
 	return load(MOD_DIR + path) as Script
 

@@ -32,6 +32,7 @@ upload; three of them are marked where the upload may have differed.
   screen, as in the shop.
 - Online co-op: a client's gamepad cursor no longer moves on its own after joining (such as left
   and down in character selection), also with a wheel, pedals or a second pad plugged in.
+- Online co-op: the game no longer crashes when it closes after an online session.
 - Online co-op: the host and all clients need this update.
 
 ## 2026-11-29 19:32 UTC

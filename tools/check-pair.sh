@@ -338,6 +338,14 @@ engine_errors() {
     | sort -u || true
 }
 
+# A crash after the game's verdict, while it closes (Godot's crash handler, signal 11 included):
+# its first line, or nothing. A crash before the verdict leaves none and fails anyway. Such a
+# crash was the mod's: Engine metas holding script objects outlived GDScript (mod_main.gd's
+# _notification frees them), so it fails the scenario like any other.
+closing_crash() {
+  awk '/^PAIR-TESTS: (PASS|FAIL)/{f=1} f' "$1"     | grep -m1 -E "^handle_crash|Program crashed|SIGSEGV|[Ss]ignal 11" || true
+}
+
 # Translations of this worktree's brotato:together that did not load in a game of the scenario
 # (tools/game-env.sh): nothing when they did, or when the game runs a ref's build.
 untranslated() {
@@ -357,19 +365,13 @@ report() {
     [ -f "$log" ] || { passed=0; continue; }
     grep -q "^PAIR-TESTS: PASS" "$log" || passed=0
     [ -z "$(own_errors "$log")$(engine_errors "$log")$(untranslated "$scenario" "$name")" ] || passed=0
+    [ -z "$(closing_crash "$log")" ] || passed=0
     count=$(grep -c "^  ok   " "$log")
     if [ "$count" -gt "$checks" ] || [ -z "$best" ]; then checks=$count; best="$log"; fi
   done
   if [ "$passed" = 1 ]; then
     echo "== $scenario: passed ($checks checks, ${took} s)"
     [ "$quiet" = 1 ] || grep "^  ok   " "$best"
-    for name in "${names[@]}"; do
-      # Godot 3.6.2's headless build can crash in its own teardown, after everything else; a
-      # crash before the verdict leaves none and fails above.
-      if awk '/^PAIR-TESTS: PASS/{f=1} f' "$dir/$name/stdout.log" | grep -q "^handle_crash"; then
-        echo "  info: $name crashed while closing, after its verdict ($(grep -m1 -o "signal [0-9]*" "$dir/$name/stdout.log"))"
-      fi
-    done
     return 0
   fi
   echo "== $scenario: FAILED (${took} s; folder: $dir)"
@@ -389,6 +391,8 @@ report() {
     [ -z "$errors" ] || { echo "   engine errors during the scenario:"; echo "$errors"; }
     errors="$(untranslated "$scenario" "$name")"
     [ -z "$errors" ] || { echo "   translations not loaded:"; echo "$errors"; }
+    errors="$(closing_crash "$log")"
+    [ -z "$errors" ] || echo "   crashed while closing, after its verdict: $errors"
     grep -E "(WARNING|ERROR).*(TogetherLocal|BrotatoTogether)" "$log" | tail -12 | sed 's/^/   /'
   done
   return 1
