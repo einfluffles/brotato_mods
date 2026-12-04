@@ -17,8 +17,9 @@ upload; three of them are marked where the upload may have differed.
 - Online co-op (game 1.2.0.6): a client that played with the host's DLC no longer keeps some of
   that DLC's rules (curses, evolution) in its own runs afterwards.
 - Online co-op: clients now see the effects other mods draw during a wave, such as Kozmik's item
-  effects, enemy hazards and zone events, and the stampede's warning arrow and line. Kozmik's
-  sounds play on clients too. Before, a client could be hit by a hazard it never saw.
+  effects, enemy hazards, area warnings, countdowns and zone events, and the stampede's warning
+  arrow and line. Kozmik's sounds play on clients too. Before, a client could be hit by a hazard
+  it never saw.
 - Online co-op: waves start faster for the host and for clients, and on clients the level-up
   panels open without the stutter that grew with the run.
 - Online co-op: late in a run, clients stutter much less in the shop and on the level-up screens

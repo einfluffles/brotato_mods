@@ -644,9 +644,36 @@ func _cmd_debug(command: Dictionary):
 			return [given, {}]
 		applied["weapons"] = given
 	_debug_dig_sites(command, applied)
+	_debug_panels(command, applied)
 	if applied.empty():
-		return ["nothing to set (invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, go)", {}]
+		var names := "invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, go, panels"
+		return ["nothing to set (%s)" % names, {}]
 	return ["", applied]
+
+
+# debug's panels: that many area telegraphs in a wave, made in code as Kozmik's solar wind makes
+# its burning wall (a Panel with an inline StyleBoxFlat in a Node2D, in the fire puddles'
+# container), side by side, for the FX mirror to take.
+func _debug_panels(command: Dictionary, applied: Dictionary) -> void:
+	var main := get_tree().current_scene
+	var container = main.get("_fire_puddles_container") if main != null else null
+	if not command.has("panels") or not container is Node:
+		return
+	for i in int(command.panels):
+		var holder := Node2D.new()
+		var panel := Panel.new()
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(1.0, 0.34, 0.08, 0.24)
+		style.border_color = Color(1.0, 0.62, 0.16, 0.90)
+		style.set_border_width_all(3)
+		style.set_corner_radius_all(i)  # one template each
+		panel.add_stylebox_override("panel", style)
+		panel.rect_position = Vector2(-600 + 200 * i, -300)
+		panel.rect_size = Vector2(170, 600)
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		holder.add_child(panel)
+		container.add_child(holder)
+	applied["panels"] = int(command.panels)
 
 
 # debug's dig_sites (that many sites from the next wave on, the Archaeologist's periodic effect

@@ -38,7 +38,7 @@ const NOT_READ := ["custom_multiplayer", "filename", "multiplayer", "name", "own
 # Resource classes whose property list is the same for each instance (ShaderMaterial lists its
 # shader's parameters): a signature reads them by the names of their class. Others, and any
 # resource with a script, by their own property list.
-const FIXED_RESOURCES := ["CanvasItemMaterial", "Curve", "Gradient", "SpriteFrames"]
+const FIXED_RESOURCES := ["CanvasItemMaterial", "Curve", "Gradient", "SpriteFrames", "StyleBoxFlat"]
 const MODS_DIR := "res://mods-unpacked/"
 const TYPE := FxCodec.Kind.TYPE
 const PARENT_ENTITY := FxCodec.Parent.ENTITY

@@ -2,7 +2,9 @@ extends Reference
 # Suite fx_rules: what a client accepts in an FX template and what the host does not send
 # (sync/fx_rules.gd): the per-class allowlist (a property outside it is dropped, the node still
 # builds), ranges, NaN and inf refused, the templates that froze a client, every allowlisted
-# property of every class, the templates real nodes make, and the host's pre-check.
+# property of every class, the templates real nodes make, and the host's pre-check. Panels with
+# an inline StyleBoxFlat (hostile styleboxes, Kozmik's telegraphs on a client) are in
+# fx_panel_tests.gd, which this suite runs: this file is near the lint's 1000 lines.
 
 const SceneDescription := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/scene_description.gd"
@@ -12,6 +14,7 @@ const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx
 const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
 const FxRules := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_rules.gd")
 const HAZARD := preload("res://mods-unpacked/einfluffles-TogetherTests/fixtures/fx_hazard.gd")
+const FxPanelTests := preload("res://mods-unpacked/einfluffles-TogetherTests/fx_panel_tests.gd")
 const TEX := "res://particles/sprites/particle_10.png"
 const TEX2 := "res://particles/sprites/particle_11.png"
 const FONT := "res://resources/fonts/actual/base/font_26.tres"
@@ -34,6 +37,7 @@ const PREFIXED := {
 		"custom_fonts/font",
 		"custom_styles/normal",
 	],
+	"Panel": ["custom_styles/panel"],
 	"ShaderMaterial": ["shader_param/hue"],
 }
 # Values that must come before others: these make the others stored (or keep a range valid).
@@ -64,8 +68,11 @@ func run(together: Node):
 	_test_every_class()
 	_test_real_templates()
 	_test_cost()
+	var panels := FxPanelTests.new(t)
+	yield(panels.test_stylebox(), "completed")
 	yield(_test_probes(), "completed")
 	yield(_test_host(together.battle_host), "completed")
+	yield(panels.run(together), "completed")
 
 
 # A property outside the allowlist, or with a value outside its rule, is dropped with one warning
@@ -352,6 +359,16 @@ func _test_finite() -> void:
 			["frames", [_inline, 0]],
 			[["SpriteFrames", "", ["animations", _frames([TEX], NAN)]]],
 		],
+		"NaN in a stylebox's colour": [
+			"Panel",
+			["custom_styles/panel", [_inline, 0]],
+			[["StyleBoxFlat", "", ["bg_color", Color(1, NAN, 0, 1)]]],
+		],
+		"inf in a stylebox's skew": [
+			"Panel",
+			["custom_styles/panel", [_inline, 0]],
+			[["StyleBoxFlat", "", ["skew", Vector2(INF, 0)]]],
+		],
 	}
 	for label in cases:
 		var built = FxClient.new()._rebuild(cases[label])
@@ -630,6 +647,14 @@ func _test_real_templates() -> void:
 	var node := Node2D.new()
 	node.z_as_relative = false
 	nodes.append(node)
+	var pill := Panel.new()  # Kozmik's countdown pill (cosmic_zone_fx.gd)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.05, 0.06, 0.86)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(3)
+	pill.add_stylebox_override("panel", style)
+	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	nodes.append(pill)
 	var host := FxHost.new()
 	var skipped := FxRules.skipped()
 	for n in nodes:

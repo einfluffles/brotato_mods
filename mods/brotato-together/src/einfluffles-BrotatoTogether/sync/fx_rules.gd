@@ -19,11 +19,12 @@ const CLASSES := [
 	"Label",
 	"Line2D",
 	"Node2D",
+	"Panel",
 	"Polygon2D",
 	"Sprite",
 ]
 const RESOURCE_CLASSES := [
-	"CanvasItemMaterial", "Curve", "Gradient", "ShaderMaterial", "SpriteFrames"
+	"CanvasItemMaterial", "Curve", "Gradient", "ShaderMaterial", "SpriteFrames", "StyleBoxFlat"
 ]
 const TEXTURE_EXTENSIONS := ["jpeg", "jpg", "png", "res", "svg", "tres", "webp"]
 const MAX_LIVE := FxCodec.MAX_FX
@@ -61,6 +62,15 @@ const MAX_SPEED_SCALE := 8.0
 const MAX_FRAMES_PER_SECOND := 120.0
 const MAX_SPRITE_FRAMES := 1024  # hframes, vframes, a particle material's frames
 const MAX_EXTENT := 4096.0  # sizes and offsets that only place what is drawn
+# A StyleBoxFlat (a Panel's) draws a few rings of at most 4 * (corner_detail + 1) points each, its
+# radii and borders fitted to the rect (StyleBoxFlat::draw), so its CPU cost is bounded by
+# corner_detail (the engine holds it to 1..20, as anti_aliasing_size to 0.01..10). Borders,
+# radii, the shadow and the expand margins only change how much is filled, skew how it is sheared.
+const MAX_BORDER := 64
+const MAX_CORNER_RADIUS := 256
+const MAX_CORNER_DETAIL := 20
+const MAX_SHADOW := 64
+const MAX_EXPAND := 256.0
 # Encoded values nest two levels per value level ([tag, payload]).
 const MAX_ENCODED_DEPTH := 2 * SceneDescription.MAX_DEPTH + 2
 
@@ -105,7 +115,7 @@ const RULES := {
 		"custom_colors/": ANY,
 		"custom_constants/": [Rule.RANGE, -1024, 1024],
 		"custom_fonts/": [Rule.RESOURCE, [], RESOURCE_FILES],
-		"custom_styles/": [Rule.RESOURCE, [], RESOURCE_FILES],
+		"custom_styles/": [Rule.RESOURCE, ["StyleBoxFlat"], RESOURCE_FILES],
 		"grow_horizontal": [Rule.ENUM, 3],
 		"grow_vertical": [Rule.ENUM, 3],
 		"mouse_filter": [Rule.ENUM, 3],
@@ -207,6 +217,7 @@ const RULES := {
 		"texture_mode": [Rule.ENUM, 3],
 		"width_curve": CURVE,
 	},
+	"Panel": {},  # its look: custom_styles/panel (Control)
 	"Polygon2D": {
 		"antialiased": ANY,
 		"invert_border": [Rule.RANGE, 0.1, 16384.0],
@@ -255,6 +266,37 @@ const RULES := {
 		"shader_param/": [Rule.PARAM],
 	},
 	"SpriteFrames": {"animations": [Rule.ANIMATIONS]},
+	"StyleBox": {  # sizes a container gives its content; a Panel draws without them
+		"content_margin_bottom": [Rule.RANGE, -1.0, MAX_EXTENT],
+		"content_margin_left": [Rule.RANGE, -1.0, MAX_EXTENT],
+		"content_margin_right": [Rule.RANGE, -1.0, MAX_EXTENT],
+		"content_margin_top": [Rule.RANGE, -1.0, MAX_EXTENT],
+	},
+	"StyleBoxFlat": {
+		"anti_aliasing": ANY,
+		"anti_aliasing_size": [Rule.RANGE, 0.01, 10.0],
+		"bg_color": ANY,
+		"border_blend": ANY,
+		"border_color": ANY,
+		"border_width_bottom": [Rule.RANGE, 0, MAX_BORDER],
+		"border_width_left": [Rule.RANGE, 0, MAX_BORDER],
+		"border_width_right": [Rule.RANGE, 0, MAX_BORDER],
+		"border_width_top": [Rule.RANGE, 0, MAX_BORDER],
+		"corner_detail": [Rule.RANGE, 1, MAX_CORNER_DETAIL],
+		"corner_radius_bottom_left": [Rule.RANGE, 0, MAX_CORNER_RADIUS],
+		"corner_radius_bottom_right": [Rule.RANGE, 0, MAX_CORNER_RADIUS],
+		"corner_radius_top_left": [Rule.RANGE, 0, MAX_CORNER_RADIUS],
+		"corner_radius_top_right": [Rule.RANGE, 0, MAX_CORNER_RADIUS],
+		"draw_center": ANY,
+		"expand_margin_bottom": [Rule.RANGE, 0.0, MAX_EXPAND],
+		"expand_margin_left": [Rule.RANGE, 0.0, MAX_EXPAND],
+		"expand_margin_right": [Rule.RANGE, 0.0, MAX_EXPAND],
+		"expand_margin_top": [Rule.RANGE, 0.0, MAX_EXPAND],
+		"shadow_color": ANY,
+		"shadow_offset": [Rule.RANGE, -MAX_EXTENT, MAX_EXTENT],
+		"shadow_size": [Rule.RANGE, 0, MAX_SHADOW],
+		"skew": [Rule.RANGE, -1.0, 1.0],
+	},
 }
 
 # Not in a template: what snapshots carry, and what only says where the node is. A const
@@ -299,6 +341,8 @@ static func _game_owned(node: Node) -> bool:
 
 # The node a client builds from a template, by the same rules on both sides: [the description as
 # check() leaves it, the node out of the tree], or why not. skipped: skipped(); warned: warn()'s.
+# A Control is drawn only: it takes no mouse (a Panel or ColorRect stops it by default, over the
+# arena) and no focus, whatever the host's node does.
 static func build(description, skipped: Dictionary, warned: Dictionary):
 	var size := var2bytes(description).size()
 	if size > MAX_TEMPLATE_BYTES:
@@ -309,6 +353,9 @@ static func build(description, skipped: Dictionary, warned: Dictionary):
 	var built = SceneDescription.new().rebuild_node(checked, CLASSES, RESOURCE_CLASSES)
 	if built is String:
 		return built
+	if built is Control:
+		built.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		built.focus_mode = Control.FOCUS_NONE
 	return [checked, built]
 
 

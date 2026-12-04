@@ -17,14 +17,14 @@ const Compat := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session
 const NAMES := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "language", "three_players", "dlc_borrow",
-	"version_mismatch_build", "damage_tiers", "dig_sites", "clients_hold_first"
+	"version_mismatch_build", "damage_tiers", "dig_sites", "clients_hold_first", "fx_panels"
 ]
 # What tools/check-pair.sh runs by default: every scenario with checks (language and damage_tiers
 # have none).
 const HEADLESS := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "three_players", "dlc_borrow",
-	"version_mismatch_build", "dig_sites", "clients_hold_first"
+	"version_mismatch_build", "dig_sites", "clients_hold_first", "fx_panels"
 ]
 # What a scenario needs from the launcher, one line each, read as text by tools\play-local.ps1
 # and tools/check-pair.sh (keep the form "<name>": "key=value ..."): clients (how many), host_dlcs
@@ -113,6 +113,31 @@ func scenario_dig_sites(r):
 			yield(r.pause(1.0), "completed")
 		yield(r.on("all", {"cmd": "wait_for", "scene": "coop_shop"}), "completed")
 		yield(r.pause(2.0), "completed")
+
+
+# In wave 1 the host draws three area telegraphs as Kozmik does (a Panel with an inline
+# StyleBoxFlat, the director's debug panels): the client shows the same Panels (place, size,
+# colours, container) through the FX mirror, and they take no mouse there.
+func scenario_fx_panels(r):
+	var wave_sec := 30
+	yield(lobby_step(r, wave_sec), "completed")
+	yield(character_join_step(r), "completed")
+	yield(select_until(r, "main"), "completed")
+	yield(r.step("panels"), "completed")
+	yield(r.on(H, {"cmd": "debug", "panels": 3}), "completed")
+	yield(r.pause(2.0), "completed")
+	var host = yield(r.state(H), "completed")
+	var client = yield(r.state(C), "completed")
+	var panels: Array = host.get("panels", [])
+	var shown: Array = client.get("panels", [])
+	r.check(panels.size() == 3, "the host has its three panels (%s)" % [panels])
+	var same := shown.size() == panels.size()
+	var ignored := true
+	for panel in shown:
+		same = same and panel in panels
+		ignored = ignored and panel[5] == Control.MOUSE_FILTER_IGNORE
+	r.check(same, "the client shows the host's panels (%s / %s)" % [panels, shown])
+	r.check(ignored, "they take no mouse on the client")
 
 
 # Whether client_sites (the menu driver's dig_sites) are host_sites: as many, each one at a

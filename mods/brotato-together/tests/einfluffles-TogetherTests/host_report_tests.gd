@@ -166,7 +166,8 @@ func _test_battle(together: Node):
 	host._report = report
 	host._watch_fx(main)  # as at main's ready, without the game's own nodes of it
 	_texture = _mod_texture()
-	main.add_child(Panel.new())  # a mod's add_child deferred in its _ready: before any snapshot
+	# a mod's add_child deferred in its _ready: before any snapshot
+	main.add_child(PanelContainer.new())
 	var types: int = host._types.size()
 	for path in [TEX, ENEMY]:
 		types += 0 if host._types.has(path) else 1
@@ -208,7 +209,7 @@ func _test_battle(together: Node):
 	unsupported.sort()
 	var counted := [
 		"class Light2D (%s) 1" % MOD_ID, "class NinePatchRect (%s) 1" % MOD_ID,
-		"class Panel (unknown) 2", "class Particles2D (%s) 1" % MOD_ID,
+		"class PanelContainer (unknown) 2", "class Particles2D (%s) 1" % MOD_ID,
 		"class ProgressBar (unknown) 1", "class TextureRect (%s) 1" % MOD_ID,
 		"class other (unknown) 1",
 	]
@@ -219,8 +220,9 @@ func _test_battle(together: Node):
 	)
 	host._end_battle()
 	var end := (
-		"Battle end: 12 code-made visual nodes not mirrored: 3 parent (%s), 2 class Panel (unknown)"
-		+ ", 1 class Light2D (%s), 1 class NinePatchRect (%s), 1 class Particles2D (%s)"
+		"Battle end: 12 code-made visual nodes not mirrored: 3 parent (%s)"
+		+ ", 2 class PanelContainer (unknown), 1 class Light2D (%s), 1 class NinePatchRect (%s)"
+		+ ", 1 class Particles2D (%s)"
 		+ "; 4 more in 4 other kinds"
 	)
 	var expected := [_line(13, window, 1, 0, 3, types), end % [MOD_ID, MOD_ID, MOD_ID, MOD_ID]]
@@ -249,8 +251,8 @@ func _test_battle(together: Node):
 # What the battle's code-made nodes do, by step. Counted by the test: spawns 3 + 1 + 2 + 1,
 # describes 1 + 1 + 1 + 1 (the Label's fails), templates 3 (sprites, hazard, offset sprites);
 # not mirrored: 3 parent, 1 describe and the classes in _test_battle's list. Not seen: non-visual
-# nodes, Panels under an enemy, in the pooled effects container (HostReport.WATCHED) and added to
-# a code-made node already in the tree.
+# nodes, PanelContainers under an enemy, in the pooled effects container (HostReport.WATCHED)
+# and added to a code-made node already in the tree.
 func _script(step: int, main: Node, enemy: Node, own: Array) -> void:
 	match step:
 		0:
@@ -274,15 +276,15 @@ func _script(step: int, main: Node, enemy: Node, own: Array) -> void:
 			var label := Label.new()
 			label.hint_tooltip = "user://x"  # no description takes it
 			main.add_child(label)
-			main.add_child(Panel.new())
-			enemy.add_child(Panel.new())
+			main.add_child(PanelContainer.new())
+			enemy.add_child(PanelContainer.new())
 			var rect := TextureRect.new()
 			rect.texture = _texture
 			main.add_child(rect)
 			var patch := NinePatchRect.new()
 			patch.texture = _texture
 			main.get("_gpe_container").add_child(patch)
-			main.get("_effects").add_child(Panel.new())
+			main.get("_effects").add_child(PanelContainer.new())
 			main.get("_players")[0].add_child(ProgressBar.new())
 			var odd := GDScript.new()
 			odd.source_code = ODD_CLASS
@@ -354,7 +356,7 @@ func _test_cost() -> void:
 		kinds[0].append(Sprite.new())
 		kinds[0][-1].filename = "res://x.tscn"
 		kinds[1].append(Sprite.new())
-		kinds[2].append(Panel.new())
+		kinds[2].append(PanelContainer.new())
 	var per_node := [INF, INF, INF]
 	for nodes in kinds:
 		_add_remove(main, nodes)  # the first time a node enters the tree costs more

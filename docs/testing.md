@@ -185,6 +185,7 @@ mechanism: `tools\play-scenarios.ps1` only starts them and collects what they sa
 | `language` | host, client | Windows only (screenshots): both games switch to German and Russian at the title screen, in character selection, in the wave and in the shop. |
 | `damage_tiers` | host, client | Windows only (screenshots): in wave 1 every player gets a weapon of tier II, III and IV (the director's `debug` with `weapons`); the damage meter at each life bar outlines its sources in their tier's color. |
 | `dig_sites` | host, client | The host gets the Archaeologist's dig sites (two a wave from wave 2 on, the director's `debug` with `dig_sites`) and digs one up each wave (`dig`); in waves 2 to 4 the client shows as many sites as the host, each at one of the host's positions (within 4 px), so none it rolled itself. The shop's Go goes through `debug` with `go`. |
+| `fx_panels` | host, client | In wave 1 the host draws three area telegraphs in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat` in a `Node2D` in the fire puddles container, the director's `debug` with `panels`): the client shows the same Panels (place, size, background and border colour, container) through the FX mirror, and they take no mouse there. |
 
 Every scenario but `language` and `damage_tiers` runs in both places, headless here and in windows; the windows add
 a screenshot of every game after every step.

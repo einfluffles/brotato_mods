@@ -157,7 +157,31 @@ func snapshot() -> Dictionary:
 		state["wave_left"] = timer.time_left if timer != null else -1.0
 		state["upgrades"] = _shown(scene.get("_upgrades_ui")) or _shown(scene.get("_coop_upgrades_ui"))
 		state["dig_sites"] = dig_sites(scene)
+		state["panels"] = panels(scene)
 	return state
+
+
+# Every Panel in a node of one of main's containers (Kozmik's telegraphs, the director's debug
+# panels, a client's FX mirror of them): [x, y, w, h, its stylebox's colours as html,
+# mouse_filter, container name], sorted.
+static func panels(main: Node) -> Array:
+	var found := []
+	for container in main.get_children():
+		for holder in container.get_children():
+			for node in holder.get_children():
+				if not node is Panel or node.is_queued_for_deletion():
+					continue
+				var style = node.get_stylebox("panel")
+				var colours := "none"
+				if style is StyleBoxFlat:
+					colours = "%s/%s" % [style.bg_color.to_html(), style.border_color.to_html()]
+				var rect: Rect2 = node.get_rect()
+				found.append([
+					rect.position.x, rect.position.y, rect.size.x, rect.size.y, colours,
+					node.mouse_filter, str(container.name)
+				])
+	found.sort()
+	return found
 
 
 # Every DigSite in one of main's containers, whichever (a client's own ones and puppets too):

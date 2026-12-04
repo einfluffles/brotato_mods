@@ -499,7 +499,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `go` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `go`: every player's Go in the co-op shop. Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -525,7 +525,9 @@ without the frame); in co-op character selection `joining` (the holds whose prog
 there while the host's player has not joined, translated as drawn); on the co-op resume screen
 `resume_shown` (the saved player shown), `resume_gold` and `resume_progress`; in a wave
 `wave_left`, `upgrades` (the level-up or crate panels are shown) and `dig_sites`
-(`[x, y, dug_up, container]` of every dig site in one of main's containers). A client's copy of a
+(`[x, y, dug_up, container]` of every dig site in one of main's containers) and `panels`
+(`[x, y, w, h, colours, mouse_filter, container]` of every `Panel` in a node of one of main's
+containers). A client's copy of a
 screen is the game's own scene, so its state reads the same way.
 
 Godot's headless build never flushes the input events `Input.parse_input_event` buffers (the
@@ -2057,11 +2059,11 @@ Kozmik's hazards hit them without a telegraph.
   `main._ready` makes is made by then, and the host's first physics frame can already make
   effects. A candidate has no scene file and no owner (made in code, not part of an instanced
   scene) and is one of `CLASSES`: `AnimatedSprite`, `CPUParticles2D`, `ColorRect`, `Label`,
-  `Line2D`, `Node2D`, `Polygon2D`, `Sprite`. At the next snapshot its parent decides: main, one
-  of main's containers (`FxCodec.CONTAINERS`, by index), a player (by index), an entity in this
-  snapshot (by net id) or another mirrored node (by fx id). Anything else (a `CanvasLayer`, a
-  node inside an entity's scene) is not mirrored. Left out as well: a charging enemy's warning
-  `Line2D`, which `init()` adds to the enemy and which goes as a pose group
+  `Line2D`, `Node2D`, `Panel`, `Polygon2D`, `Sprite`. At the next snapshot its parent decides:
+  main, one of main's containers (`FxCodec.CONTAINERS`, by index), a player (by index), an
+  entity in this snapshot (by net id) or another mirrored node (by fx id). Anything else (a
+  `CanvasLayer`, a node inside an entity's scene) is not mirrored. Left out as well: a charging
+  enemy's warning `Line2D`, which `init()` adds to the enemy and which goes as a pose group
   ([Flags, poses and animations](#flags-poses-and-animations)). A node with a script (Kozmik's
   hazard) goes as its class without the script; its visual children are candidates like any other.
 - **Templates.** A node is described once, at its first snapshot (Kozmik sets `global_position`
@@ -2080,11 +2082,16 @@ Kozmik's hazards hit them without a telegraph.
 - **Client rules** (`FxClient._rebuild`, `SceneDescription.rebuild_node`): at most
   `MAX_TEMPLATE_BYTES` (4 KB, `var2bytes`), none of the values snapshots carry (`PROPS`, the
   transforms, `margin_*`), a class of `CLASSES`, inline resources only of `CanvasItemMaterial`,
-  `Curve`, `Gradient`, `ShaderMaterial` and `SpriteFrames`, no script anywhere (also not on an
-  inline resource), only stored properties. A `Control` lists a theme override (`custom_fonts/`,
-  `custom_colors/`, `custom_constants/`, `custom_styles/`) for storage only once it is set, so
-  such a name is taken when the `Control` lists it at all (Kozmik's countdown label sets a font
-  and a colour; the same rule holds for runtime scenes). The rest is as for scenes. A template is
+  `Curve`, `Gradient`, `ShaderMaterial`, `SpriteFrames` and `StyleBoxFlat`, no script anywhere
+  (also not on an inline resource), only stored properties. A `Control` lists a theme override
+  (`custom_fonts/`, `custom_colors/`, `custom_constants/`, `custom_styles/`) for storage only once
+  it is set, so such a name is taken when the `Control` lists it at all (Kozmik's countdown label
+  sets a font and a colour, its area telegraphs and countdown pills are a `Panel` with an inline
+  `StyleBoxFlat` as `custom_styles/panel`; the same rule holds for runtime scenes). A `Control`
+  built from a template takes no mouse and no focus on a client (`mouse_filter` ignore,
+  `focus_mode` none, whatever the host's node has): a `Panel` or `ColorRect` stops the mouse by
+  default, and one over the arena would otherwise eat a client's clicks. The rest is as for
+  scenes. A template is
   rebuilt once into a prototype out of the tree, after the template rules (allowlist, ranges,
   finite values: [FX template rules](#fx-template-rules)), which the host runs too. A rejected one
   gets one warning and its nodes are not shown.
@@ -2144,7 +2151,9 @@ Kozmik's hazards hit them without a telegraph.
 - **Not covered.** Changes to nodes that exist already (Phoenix Core tweens the player's
   `modulate`, enemy tints; `Looks`' byte is full), HUD overlays on a `CanvasLayer` (zone banners,
   off-screen pointers), shader parameters animated in code, custom `_draw`, a value outside
-  the list above that changes after the node's first snapshot (it stays as described), a texture
+  the list above that changes after the node's first snapshot (it stays as described; also a
+  value of an inline resource, such as the colour of a `Panel`'s `StyleBoxFlat`, which Kozmik's
+  solar wind pulses during its warning: clients keep the colour of the first snapshot), a texture
   made in code without a file of its own (`AtlasTexture`, `ImageTexture`: none on clients),
   texture flags set in code (Kozmik's tether sets `FLAG_REPEAT`), a node that lives shorter than
   one snapshot interval (33 ms), a candidate dropped at its first snapshot (over the cap, or its
@@ -2179,7 +2188,16 @@ holds only what the rules allow, the same on both sides:
   120 frames per second; `Line2D.round_precision` 1 to 32; sprite and particle material frames 1 to
   1024; a `Polygon2D`'s `polygon`, `uv` and `vertex_colors` at most 64 points (it is triangulated
   in every redraw: 480 points took 6.8 ms each); sizes and offsets that only place what is drawn up
-  to 4096.
+  to 4096. A `StyleBoxFlat` (every stored property has a rule): border widths 0 to 64, corner
+  radii 0 to 256, `corner_detail` 1 to 20, `shadow_size` 0 to 64, expand margins 0 to 256,
+  `anti_aliasing_size` 0.01 to 10 (the engine's own bounds for these two), `skew` -1 to 1 per
+  axis, content margins -1 to 4096, `shadow_offset` within 4096; colours, `draw_center`,
+  `border_blend` and `anti_aliasing` any. `StyleBoxFlat::draw` makes a few rings of at most
+  4 * (`corner_detail` + 1) points, its radii and borders fitted to the rect, so its CPU work is
+  bounded by `corner_detail`; the other values only change how much is filled. A `Panel`'s
+  `custom_styles/panel` takes an inline `StyleBoxFlat` or a stylebox by path (as every
+  `custom_styles/` override); an inline resource of another class there is dropped, an inline
+  `StyleBoxTexture` refuses the template.
 - **Preprocess.** `CPUParticles2D::_update_internal` runs the whole preprocess again whenever the
   node's time is exactly 0 at the start of a frame, which a template could make happen every frame:
   `speed_scale` 0 (time does not move), or a step at least as long as `lifetime`, after which
@@ -2214,7 +2232,17 @@ holds only what the rules allow, the same on both sides:
   ms), 1/32 at 32 fps 2.2 ms (297), 0.0625 at 32 fps and speed 2 2.1 ms (424), `speed_scale` 0
   (16 nodes) 2.5 ms (376), `speed_scale` 1e-30 and lifetime 1/120 at 60 Hz both under 7 ms either
   way. An `AnimatedSprite` with `speed_scale` 1e30 and an inline `SpriteFrames` at speed 1e30: 5
-  frames under 0.1 ms; without the ranges it never returns.
+  frames under 0.1 ms; without the ranges it never returns. `StyleBoxFlat.draw` on the largest
+  rect the wire carries (16383 px a side): Kozmik's strip about 3 to 5 us, every value at its
+  limit about 45 to 52 us (the same values without the rules too: the engine bounds the vertex
+  count itself), and a `Panel` with it lives 5 frames in the tree.
+- **Kozmik's Panels** (`fx_panel_tests.gd`, run by suite `fx_rules`): the solar wind strip, the
+  spore tide lane, the slag band and the countdown pill, set up as Kozmik's scripts do, reach a
+  client as `Panel`s under their holder and the host's container with the host's rect,
+  background, border colour, border widths and corner radii; nothing is dropped or held, the
+  pill's template is 1196 B. 20 equal strips use the first strip's template and cost no describe
+  (`FxHost._signature` reads an inline resource's values, so the four shapes, which differ only
+  in their stylebox, get four templates).
 
 #### FX capture cost on the host
 
