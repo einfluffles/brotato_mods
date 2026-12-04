@@ -27,6 +27,9 @@ const PEER := 4646
 const OFFERS := 4  # offered items per player
 const WAVE_VALUE := 3
 const DINO := "item_hungry_hungry_dinosaur"
+const LOADER_EXTENSION := (
+	"res://mods-unpacked/einfluffles-TogetherTests/fixtures/loader_extension.gd"
+)
 
 var t: Node
 var _fixture = RunFixture.new()
@@ -110,10 +113,18 @@ func _test_paths(label: String) -> void:
 	if state.empty():
 		t._check(false, "partial apply, %s: a first run state" % label)
 		return
+	var common := [
+		RunData.current_wave,
+		RunData.loot_aliens_killed_this_run,
+		RunData.challenges_completed_this_run.duplicate(),
+		RunData.current_background,
+	]
 	var steps := [
 		"s: reroll p0",
 		"s: lock p1",
 		"t: a tracked value",
+		"c: a wave's end",
+		"c: a challenge and the background",
 		"p hot: gold",
 		"p warm: an effect, upgrades, bans",
 		"g splice: an item bought",
@@ -137,6 +148,10 @@ func _test_paths(label: String) -> void:
 			problem = "not exact: %s" % [RunOracle.mismatch(link.data, state)]
 		if why != "" or problem != "":
 			wrong.append("%s: %s%s" % [name, why, problem])
+	RunData.current_wave = common[0]
+	RunData.loot_aliens_killed_this_run = common[1]
+	RunData.challenges_completed_this_run = common[2]
+	RunData.current_background = common[3]
 	t._check(
 		wrong.empty(),
 		"partial apply, %s: %d path kinds exact, objects kept where they did not move %s"
@@ -155,6 +170,22 @@ func _change(name: String) -> String:
 		"t: a tracked value":
 			var key = RunData.tracked_item_effects[0].keys()[0]
 			RunData.add_tracked_value(0, key, 3)
+		"c: a wave's end":  # the wave number and a counter of part c, nothing else
+			RunData.current_wave += 1
+			RunData.loot_aliens_killed_this_run += 2
+		"c: a challenge and the background":
+			var challenge = null
+			for data in ChallengeService.challenges:
+				if challenge == null and not data in RunData.challenges_completed_this_run:
+					challenge = data
+			var background = null
+			for data in ItemService.backgrounds:
+				if background == null and data != RunData.current_background:
+					background = data
+			if challenge == null or background == null:
+				return "no challenge or background to change to"
+			RunData.challenges_completed_this_run.append(challenge)
+			RunData.current_background = background
 		"p hot: gold":
 			RunData.add_gold(13, 1)
 		"p warm: an effect, upgrades, bans":
@@ -190,6 +221,19 @@ static func _kept(name: String, before: Dictionary, after: Dictionary) -> String
 		"p hot: gold", "p warm: an effect, upgrades, bans":
 			if new[0] != old[0] or new[1] != old[1]:
 				return "a player made again"
+		"c: a wave's end", "c: a challenge and the background":
+			if new[0] != old[0] or new[1] != old[1]:
+				return "a player made again"
+			if after.shop_items[0][0][0] != before.shop_items[0][0][0]:
+				return "offered items made again"
+			var challenges: Array = after.challenges_completed_this_run
+			if name.ends_with("wave's end"):
+				if after.current_background != before.current_background:
+					return "the background looked up again"
+			elif challenges.empty() or not challenges.back() in ChallengeService.challenges:
+				return "the challenge is not the game's object"
+			elif not after.current_background in ItemService.backgrounds:
+				return "the background is not the game's object"
 		"g splice: an item bought", "g splice: an item removed from the middle":
 			var p := 0 if name.ends_with("bought") else 1
 			if new[p] != old[p]:
@@ -350,13 +394,14 @@ static func _text(letter: String, length: int) -> String:
 # The game writes on the objects of a run state it was given, which a client keeps for the next
 # one: in a battle a weapon's damage and tracked value, and a projectile effect's value
 # (WeaponService.set_projectile_effects). The next state has the host's values again: when another
-# player moved (partial), when the player itself moved (hot) and the full way (part c moved).
+# player moved (partial), when the player itself moved (hot), at a wave's end (part c moved,
+# partial) and the full way (a mod's loader).
 func _test_game_writes() -> void:
 	_offers = [_roll(0), _roll(1)]
 	var link := Link.new()
 	var state := link.step(_serialized())
 	var wrong := []
-	for case in ["other player", "hot", "effect", "full way"]:
+	for case in ["other player", "hot", "effect", "wave end", "full way"]:
 		var weapon = null
 		for candidate in state.players_data[0].weapons:
 			if weapon == null and (case != "effect" or not candidate.effects.empty()):
@@ -371,8 +416,11 @@ func _test_game_writes() -> void:
 		match case:
 			"hot":
 				RunData.add_gold(1, 0)
-			"full way":
+			"wave end":
 				RunData.current_wave += 1
+			"full way":
+				link.store.loader = LOADER_EXTENSION
+				RunData.add_gold(1, 1)
 			_:
 				RunData.add_gold(1, 1)
 		var counts := [link.store.mismatches, link.store.partial]
@@ -424,7 +472,7 @@ func _test_mismatch() -> void:
 func _test_loader_extended() -> void:
 	var link := Link.new()
 	link.step(_serialized())
-	link.store.loader = "res://mods-unpacked/einfluffles-TogetherTests/fixtures/loader_extension.gd"
+	link.store.loader = LOADER_EXTENSION
 	RunData.add_tracked_value(0, RunData.tracked_item_effects[0].keys()[0], 2)
 	var data := _serialized()
 	var state := link.step(data)
@@ -438,15 +486,32 @@ func _test_loader_extended() -> void:
 	)
 
 
-# What does not follow: part c moved, a part that came whole, another mod's field in a player, a
-# player whose items no longer line up with its part (one this game leaves out), and with verify,
-# a partial state that differs (forged) gives the whole deserialize. Each exact.
+# What does not follow: a field of part c that always goes the full way, a part that came whole,
+# another mod's field in a player, a player whose items no longer line up with its part (one this
+# game leaves out), and with verify, a partial state that differs (forged) gives the whole
+# deserialize. Each exact.
 func _test_fallbacks() -> void:
 	_offers = [_roll(0), _roll(1)]
+	var common := Link.new()
+	common.step(_serialized())
+	RunData.current_wave += 1
+	var moved := _serialized()
+	moved.has_run_state = 1  # still a run state to the game, but a field of RunApply.COMMON_WHOLE
+	var common_state := common.step(moved)
+	RunData.current_wave -= 1
+	t._check(
+		(
+			common.store.fallbacks == 1
+			and common.store.partial == 0
+			and common.store.last_fallback == "part c: has_run_state moved"
+			and RunOracle.mismatch(common.data, common_state).empty()
+		),
+		"partial apply: part c with has_run_state moved goes the full way, exact (%s)"
+		% common.store.last_fallback
+	)
 	var link := Link.new()
 	link.step(_serialized())
 	var cases := {
-		"c": "part c moved",
 		"whole": "came whole",
 		"foreign": "a mod's",
 		"lost": "do not line up",
@@ -456,9 +521,6 @@ func _test_fallbacks() -> void:
 		var fallbacks: int = link.store.fallbacks
 		var data := _serialized()
 		match name:
-			"c":
-				RunData.current_wave += 1
-				data = _serialized()
 			"whole":
 				RunData.players_data[0].weapons[0].dmg_dealt_last_wave += 1
 				data = _serialized()
@@ -822,11 +884,23 @@ func _apply_numbers() -> void:
 	states.append(_serialized())  # buy
 	RunData.add_upgrade(ItemService.upgrades[5], 0)
 	states.append(_serialized())  # upgrade
+	# A wave's end as the first level-up panel sees it: part c (wave, a counter), gold and xp, the
+	# weapons' damage of the wave (each player deserialized, its items kept).
+	RunData.current_wave += 1
+	RunData.loot_aliens_killed_this_run += 1
+	for p in 2:
+		RunData.add_gold(25, p)
+		RunData.players_data[p].current_xp += 30
+		for weapon in RunData.players_data[p].weapons:
+			weapon.dmg_dealt_last_wave += 100
+	states.append(_serialized())  # wave end
+	RunData.current_wave -= 1
 	var exact := true
+	var not_partial := []
 	var lines := []
 	for mode in ["warm", "hot only", "warm, first", "full (before R6)"]:
 		var line: String = "%s:" % mode
-		for i in [3, 4, 5]:
+		for i in [3, 4, 5, 6]:
 			var times := []
 			for _round in APPLY_TIMED:
 				var link := Link.new()
@@ -837,15 +911,23 @@ func _apply_numbers() -> void:
 				if mode.begins_with("full"):
 					link.store._kept = {}  # the full deserialize, kept items as before
 				var bytes := link.send(states[i])
+				var partial: int = link.store.partial
 				var started := OS.get_ticks_usec()
 				var state: Dictionary = link.take(bytes)
 				times.append(OS.get_ticks_usec() - started)
 				exact = exact and RunOracle.mismatch(states[i], state).empty()
+				if not mode.begins_with("full") and link.store.partial != partial + 1:
+					not_partial.append("%s %d: %s" % [mode, i, link.store.last_fallback])
 			times.sort()
 			var usec: int = times[APPLY_TIMED / 2]
-			line += " %s %.2f ms" % [["reroll", "buy", "upgrade"][i - 3], usec / 1000.0]
+			line += " %s %.2f ms" % [["reroll", "buy", "upgrade", "wave end"][i - 3], usec / 1000.0]
 		lines.append(line)
-	t._check(exact, "partial apply: a late run's reroll, buy and upgrade exact")
+	t._check(exact, "partial apply: a late run's reroll, buy, upgrade and wave end exact")
+	t._check(
+		not_partial.empty(),
+		"partial apply: a late run's reroll, buy, upgrade and wave end built partially %s"
+		% [not_partial]
+	)
 	for line in lines:
 		print("  info: client, late run: " + line)
 

@@ -2,7 +2,9 @@ extends Reference
 # Client: the run state of a run whose parts moved since RunStore.state_for last built one, made
 # from that state's objects instead of a full deserialize (docs/implementation.md, "Partial apply
 # on a client"). Only the parts that moved are read again:
-#   "c": must not have moved (anything else falls back to the full deserialize);
+#   "c": a fresh copy of its fields, as deserialize_run_state copies them; the two it turns into
+#     objects (COMMON_OBJECTS) come from the last state, or when they moved (a diff by field
+#     against the part c of the last state) are looked up again as the game does;
 #   "s": the shop's own fields; offered and locked items deserialized per player whose list moved;
 #   "t": RunData.tracked_item_effects as resume_from_state reads it;
 #   "g<N>": the patches' splices add and remove those items on the kept list (weapons moved: the
@@ -21,6 +23,12 @@ const SHOP_LISTS := ["shop_items", "locked_shop_items"]
 # WeaponData.on_tracked_value_updated, the resets at a wave's start). Items: nothing (game 1.2.0.4).
 const WEAPON_RUNTIME := ["dmg_dealt_last_wave", "tracked_value", "tracked_value_added_this_wave"]
 const SHOP_PLAYERS := 4  # deserialize_run_state's [[], [], [], []]
+# The fields of part "c" that deserialize_run_state turns into objects (game 1.2.0.4 to 1.2.0.6).
+# It copies every other one as it is: counters, wave, spawns, settings and a mod's fields.
+const COMMON_OBJECTS := ["current_background", "challenges_completed_this_run"]
+# Fields of part "c" whose move always goes the full way (a player count that moved adds or
+# removes parts first).
+const COMMON_WHOLE := ["has_run_state", "players_data"]
 # Player fields besides RunStore.HOT set on the kept player (_warm): effects whose values changed
 # (not added or removed, none deserialized into objects), appearances, upgrades and bans.
 const WARM := ["effects", "appearances", "upgrades_taken", "banned_items"]
@@ -75,8 +83,6 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 	for key in ids:
 		if not old.has(key):
 			return _no(made, "parts were added or removed")
-	if not RunParts.same_id(ids.get("c"), old.get("c")):
-		return _no(made, "part c moved")
 	if not _plain(store.loader):  # its deserialize_run_state may read any part
 		return _no(made, "a mod extends the run state's deserializer")
 	var common = store._raw("c", ids.c)
@@ -88,6 +94,9 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 		return _no(made, "part c has no player count")
 	if int(count) != store._players.size() or last.empty():
 		return _no(made, "the player count moved")
+	var objects := _common_objects(store, ids, old, common)
+	if objects.why != "":
+		return _no(made, objects.why)
 	var plans := []
 	for p in int(count):
 		var plan := _player_plan(store, ids, old, p, hot, hot_needed)
@@ -106,8 +115,8 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 		state[field] = _copy(tracked[field])
 	for field in shop.fields:
 		state[field] = shop.fields[field]
-	state["current_background"] = last.get("current_background")
-	var done = last.get("challenges_completed_this_run")
+	state["current_background"] = objects.background
+	var done = objects.challenges
 	state["challenges_completed_this_run"] = done.duplicate() if done is Array else []
 	for p in plans.size():
 		var player = _player(store, plans[p], p)
@@ -130,6 +139,67 @@ static func build(store, ids: Dictionary, hot: Array, hot_needed: Array) -> Dict
 static func _no(made: Dictionary, why: String) -> Dictionary:
 	made.why = why
 	return made
+
+
+# The objects of COMMON_OBJECTS for the new state: {background, challenges, why}. common: the new
+# part c. Part c unchanged, or a field of them that did not move: the last state's objects. One that
+# moved: looked up as deserialize_run_state does (it changes nothing kept). The rest of part c is
+# copied as the game copies it, so a move of any other field follows too, but COMMON_WHOLE.
+static func _common_objects(
+	store, ids: Dictionary, old: Dictionary, common: Dictionary
+) -> Dictionary:
+	var last: Dictionary = store._kept
+	var objects := {
+		"background": last.get("current_background"),
+		"challenges": last.get("challenges_completed_this_run"),
+		"why": "",
+	}
+	if RunParts.same_id(ids.get("c"), old.get("c")):
+		return objects
+	var before = last.get("common")
+	if typeof(before) != TYPE_DICTIONARY:
+		return _no(objects, "the last part c is not kept")
+	for field in moved_fields(before, common):
+		if field in COMMON_WHOLE:
+			return _no(objects, "part c: %s moved" % field)
+		match field:
+			"current_background":
+				var named = common.get(field)
+				if typeof(named) != TYPE_STRING and typeof(named) != TYPE_NIL:
+					return _no(objects, "part c: the background is not a name")
+				if ItemService.backgrounds.empty():
+					return _no(objects, "the game has no backgrounds")
+				objects.background = ItemService.backgrounds[0]
+				for data in ItemService.backgrounds:
+					if data.name.to_lower() == named:
+						objects.background = data
+						break
+			"challenges_completed_this_run":
+				var raw = common.get(field)
+				if typeof(raw) != TYPE_ARRAY:
+					return _no(objects, "part c: the challenges are not a list")
+				var challenges := []
+				for id in Utils.convert_to_hash_array(raw.duplicate()):
+					if typeof(id) != TYPE_INT and typeof(id) != TYPE_REAL:
+						return _no(objects, "part c: a challenge is not an id")
+					for data in ChallengeService.challenges:
+						if data.my_id_hash == id:
+							challenges.push_back(data)
+							break
+				objects.challenges = challenges
+	return objects
+
+
+# The fields of two parts c (as split made them) that differ by their bytes or one of them lacks.
+static func moved_fields(before: Dictionary, after: Dictionary) -> Array:
+	var moved := []
+	for field in after:
+		if not before.has(field) or var2bytes(before[field]) != var2bytes(after[field]):
+			moved.append(field)
+	for field in before:
+		if not after.has(field):
+			moved.append(field)
+	return moved
 
 
 # What to do with player p: {mode ("keep", "warm": set fields on the kept player, "deserialize"),

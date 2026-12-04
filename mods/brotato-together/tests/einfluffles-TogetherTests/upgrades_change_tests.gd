@@ -616,7 +616,8 @@ func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 		# A player deserialized brings new weapon objects (its gear page points at them); RunApply
 		# keeps the player's objects: the page changes only with its gear part, and not for a copy
 		# of an item it shows already (shows_run checks the counts). Part c moved (a challenge
-		# completed): RunApply leaves the state to the full way, which deserializes the player.
+		# completed): RunApply follows it and keeps the player, a fallback to the full way would
+		# deserialize it; either is accepted.
 		var moved: bool = Bodies.moved(_bodies, r, "g%d" % p) or Bodies.moved(_bodies, r, "c")
 		var gear: Array = all if kind == NEW_PANELS else [p]
 		if at == Bodies.PATCHED and kind != NEW_PANELS and (not moved or done.gear.empty()):

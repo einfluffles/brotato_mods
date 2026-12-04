@@ -104,7 +104,7 @@ var gear_ids = RunGearIds.new()  # this side's: expands the entries by id
 var _parts := {}
 var _ids := {}  # the ids of the last state_for
 var _last_ids := {}  # the ids of the last run ingested (a run without ids names them)
-var _kept := {}  # RunApply.kept_of the last state_for's run state
+var _kept := {}  # RunApply.kept_of the last state_for's run state, "common": its part c
 var _aligned := {}  # player -> its items line up with its g part's, one for one
 var _lookups := {}  # RunApply's indices of ItemService's lists
 var _fallback_reasons := {}  # why -> count since the last log line
@@ -434,6 +434,7 @@ func _whole(ids: Dictionary) -> Dictionary:
 func _commit(ids: Dictionary, made: Dictionary) -> void:
 	_ids = ids.duplicate()
 	_kept = RunApply.kept_of(made.state)
+	_kept["common"] = _raw("c", ids.get("c"))  # as read, never written into (RunApply diffs it)
 	_players = made.players
 	_changed = made.changed
 	_changed.sort()
@@ -485,9 +486,9 @@ func _aligned_of(ids: Dictionary, players: Array, rebuilt: Array) -> Dictionary:
 	return aligned
 
 
-# A wave start (part c moved) and a gear part sent whole (its patch was not under half of it).
+# A gear part sent whole (its patch was not under half of it).
 static func _expected(why: String) -> bool:
-	return why == "part c moved" or (why.begins_with("part g") and why.ends_with("came whole"))
+	return why.begins_with("part g") and why.ends_with("came whole")
 
 
 func _fell_back(why: String) -> void:

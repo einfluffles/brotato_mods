@@ -28,7 +28,7 @@ All messages are `var2bytes([msg_type, body])` and are decoded without objects (
 which lists every message with its fields).
 
 | Flow | Messages | Delivery | Content |
-|---|---|---|---|
+|---|---|---|---|---|
 | Handshake and session | `HELLO`, `WELCOME`, `PING`, `PONG`, `KICK` | reliable (PING / PONG unreliable) | compatibility check, DLC list, round-trip time |
 | Battle world, host to client | `BATTLE_START`, `TYPE_DEF`, `SCENE`, `FX_TEMPLATE`, `BATTLE_END` (reliable), `SNAPSHOT` (unreliable, 30 per second) | mixed | run state, type table, scenes another mod made in memory, templates of code-made visual nodes, then positions, stats, those nodes' values and one-shot events |
 | Player input, client to host | `INPUT` | unreliable, every physics frame | movement, aim, buttons |
@@ -978,7 +978,7 @@ deserializer, one function per stage, so that each later change replaces one sta
 `RunParts.Store._raw`; the split changed no byte and no behaviour.
 
 | Side | Stage | Today | Caller |
-|---|---|---|---|
+|---|---|---|---|---|
 | host | `split(data)` | `RunParts.split` | `RunCache.update`, `pack_all` |
 | host | `compact(key, part)` | `g<N>` and `s` entries by id (`RunGearIds.compact_part`), only for a part whose hash changed | `RunCache.update`, `pack_all`, `RunSender._form` |
 | host | `shape(part)` | `RunPartCodec.key_shape`: a player's effects and active_sets with String keys | `RunCache.update`, `pack_all`, `RunSender._form` |
@@ -1545,7 +1545,7 @@ falls back.
 
 | Part | What `build` does |
 |---|---|
-| `c` | must not have moved; its raw fields are a fresh deep copy every time (the game writes into what it reads), background and challenges are taken from the last state |
+| `c` | its raw fields are a fresh deep copy every time (the game writes into what it reads; `deserialize_run_state` copies every field of `c` as it is but two). Those two (`RunApply.COMMON_OBJECTS`), the background and the challenges completed, are taken from the last state, or when `c` moved and they did (a diff by field, by their bytes, against the `c` the last state was made from, which the store keeps), looked up as the game does: the background by its name (else `ItemService.backgrounds[0]`), the challenges by `my_id_hash` after `Utils.convert_to_hash_array`. So a wave's end (wave number, counters, spawns, a challenge) is partial too |
 | `s` | scalar fields copied; offered and locked items deserialized again (as `deserialize_run_state` does, ids looked up in an index of `ItemService`'s lists that gives `get_element_safe`'s first match) only for a player whose list moved, compared by its bytes as it came (entries by id); the others keep their objects in new lists |
 | `t` | copied; `resume_from_state` makes `RunData.tracked_item_effects` from it as before |
 | `g<N>` items | the splices of the patches (`x`, `m`) and patched elements (`a`) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item the game left out) |
@@ -1568,9 +1568,11 @@ hand to `RunStateCodec.apply`, not on `RunData` directly: every section still ca
 `RunData.reset_run_caches` and `resume_from_state`, unchanged.
 
 **Falls back** (the full way, counted in `RunStore.fallbacks`, the last reason in `last_fallback`,
-logged as one info line at most every 60 s with the count per reason, no names; `c` moved and a
-gear part that came whole are expected and only counted, in the next line): `c` moved (every
-wave start), parts added or removed, a gear part that came whole or a patch of it that is not a
+logged as one info line at most every 60 s with the count per reason, no names; a gear part that
+came whole is expected and only counted, in the next line): parts added or removed (a player
+count that moved), `has_run_state` moved (`RunApply.COMMON_WHOLE`), a background in `c` that is
+not a name or challenges that are not a list of ids (the game's own lookup would fail on them),
+the `c` of the last state not kept, a gear part that came whole or a patch of it that is not a
 splice or element patch, a player whose items do not line up with its part, a field in a player
 part that `PlayerRunData.serialize` (game 1.2.0.6) does not write (another mod's; the `run_apply`
 suite checks that `RunApply.PLAYER_FIELDS` names every field the game writes), a mod's
@@ -1603,7 +1605,7 @@ gear rows' `sync_inventory` takes its entries from the game's own `get_elements_
 it lists the copies apart too, each row pointing at its own copy. The `run_apply` suite checks two
 and then three copies in different states after a full send and after a buy, a third copy, a
 reroll, a meal under the level-up panels, a wave's end and a sale (exact, all but the full send
-and the wave's end partial).
+partial).
 
 **Game caches** (the gate's list). Every section still runs `RunStateCodec.apply` on the state
 `build` returns, so all of `RunData`'s caches are refreshed as before:
@@ -1671,6 +1673,8 @@ the same states). Client = decode, parse (with the check) and deserialize:
 | fixture shop (16) | 54.7 ms | 25.5 ms | 14.6 / 10.9 | 15 |
 | fixture level-up (10) | 11.1 ms | 5.7 ms | 3.9 / 1.7 | 9 |
 
+Measured before `c` was followed (the saves moved `c` on every state); not measured again.
+
 An xp step of a late player: 1.2 ms on the client the first time a player part is patched (parse
 1.0, of it 0.7 the check), 0.6 ms after (before: 1.2 and 0.6). The late shop's seven rerolls,
 parse and deserialize: 11.5, 3.2, 5.4, 2.7, 1.3, 3.3 and 2.1 ms (before 15.2, 9.5, 14.4, 9.1, 2.5,
@@ -1678,14 +1682,20 @@ parse and deserialize: 11.5, 3.2, 5.4, 2.7, 1.3, 3.3 and 2.1 ms (before 15.2, 9.
 deserialized) and is the first patch of that gear part. The fixture's buys in
 that sequence buy nothing (the prices at wave 40), so the `run_apply` suite times a reroll (a
 player's offers whole, gold), a buy (an item spliced in, gold and stats, an offer gone) and an
-upgrade on the same late run, medians of 5:
+upgrade on the same late run, and a wave's end as the first level-up panel sees it (part `c`: wave
+and a counter; gold and xp; every weapon's damage of the wave), medians of 5:
 
-| client | reroll | buy | upgrade |
-|---|---|---|---|
-| R6, in a session (ids seen, parts patched before) | 1.22 ms | 2.52 ms | 1.38 ms |
-| R6 with HOT only (the brief) | 1.23 ms | 7.24 ms | 6.43 ms |
-| R6, a new client (base checks, first split of the parts) | 2.98 ms | 5.20 ms | 1.50 ms |
-| the full way (R5's deserialize, with the new check) | 2.15 ms | 9.74 ms | 8.10 ms |
+| client | reroll | buy | upgrade | wave end |
+|---|---|---|---|---|
+| R6, in a session (ids seen, parts patched before) | 1.22 ms | 2.52 ms | 1.38 ms | 15.04 ms |
+| R6 with HOT only (the brief) | 1.23 ms | 7.24 ms | 6.43 ms | 16.03 ms |
+| R6, a new client (base checks, first split of the parts) | 2.98 ms | 5.20 ms | 1.50 ms | 22.10 ms |
+| the full way (R5's deserialize, with the new check) | 2.15 ms | 9.74 ms | 8.10 ms | 19.73 ms |
+
+The wave end column was measured later (2026-12-04, with `c` followed), the others as they
+were. The full way is what a wave's end cost before `c` was followed (`c` moved fell back). Of
+the wave end, the weapons' damage costs most: without it 1.18 ms (the full way 2.88 ms), as
+every player whose weapons moved is deserialized.
 
 What the reroll keeps above the plan's 1 ms: the game's own deserialize of the four new offers,
 about 0.2 ms each (`ItemParentData._deserialize_effect_array` looks each effect up by walking
@@ -4577,7 +4587,7 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 [Overview](#1-overview)).
 
 | Line | Source | When | What it tells |
-|---|---|---|---|
+|---|---|---|---|---|
 | "Route: ...", "Send rate: ..." | `Transport` | startup | which route and send rate apply |
 | path changes | `net/link_watch.gd` | once a second per member, on change | "connecting", "direct", "relayed via fra (peer's POP dfra)", "closed: ..." (data center codes). The peer's IP address is not logged. |
 | "Slow answer from ..." | `Session` | a `PONG` later than 150 ms, at most one a second per peer | network time, each game's frame time, the scene, and Steam's numbers (`getSessionConnectionInfo`: ping, send queue time, pending and unacked bytes, send rate, quality), the path |
@@ -4690,7 +4700,7 @@ runs with 2 / 4 players and 250 items each. The date and commit are when the num
 later changes may have moved it.
 
 | What | Value | Date, commit | Source |
-|---|---|---|---|
+|---|---|---|---|---|
 | Snapshot size with envelope: 45 entities and 8 events / 136 and 11 / 300 and 44 | 452 / 968 / 2184 B | 2026-11-15, 82a0d7e | `snapshot_tests.gd`, `looks_tests.gd` |
 | The same with the damage numbers' seq (4 / 6 / 30 damage events); on main the same day | 460 / 980 / 2220 B; 452 / 972 / 2188 B | 2026-11-22, 5bc2d0e | `snapshot_tests.gd` |
 | Late endless wave (400 enemies, 200 projectiles, 50 gold, 2 players): host per snapshot, client per frame, snapshot size | 3.7 ms, 1.4 ms, 2.7 KB | 2026-11-15, c25808e | `cleanup_tests.gd` |
@@ -4766,7 +4776,7 @@ lower bound.
 ### Findings from real sessions
 
 | Date | Session | Finding | Consequence |
-|---|---|---|---|
+|---|---|---|---|---|
 | 2026-11-16 | two players, wired lines, direct route, Steam ping 15 to 18 ms | 22 snapshot stalls of 0.5 to 3.3 s in 10 minutes, all within a second of a 12 s beat. Network stalls of 300 to 500 ms every 20 to 50 s. | relay-only route by default; the 600 ms stall limit (prediction and input timeout ride out the shorter stalls) |
 | 2026-11-16 | the same two players, relayed via fra, 8 waves | no network stall; the relay POP changing mid-session caused none | confirms the relay default |
 | 2026-11-16 | three players, 43 waves, Steam send rate 262144 B/s | in the shop at wave 42, 251211 B of reliable run state pending for each of two clients, send queue 954 ms, pings of about 1 s; backlogs of 20 to 250 KB in the shop and 55 to 76 s into battles | send rate 512 KB/s, run state in parts, backpressure, the traffic log |
