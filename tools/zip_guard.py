@@ -47,7 +47,7 @@ NATIVE_SUFFIXES = (".dll", ".so", ".dylib", ".gdnlib", ".gdns", ".pck", ".gdc", 
 # The suffix at the end of the name, also before a version (libx.so.1).
 NATIVE = re.compile(r"(?:%s)(?:\.\d+)*$" % "|".join(re.escape(s) for s in NATIVE_SUFFIXES),
                     re.IGNORECASE)
-DEV_MARKERS = re.compile(r"einfluffles-TogetherLocal|BT_LOCAL_\w*")
+DEV_MARKERS = re.compile(r"einfluffles-TogetherLocal|einfluffles-RunStateReplay|BT_LOCAL_\w*")
 ROOT_FOLDER = "mods-unpacked/"
 
 

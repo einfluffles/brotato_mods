@@ -97,6 +97,7 @@ func forget() -> void:
 	_loading_msec = -LOADING_TIMEOUT_MSEC
 	_state = {}
 	CoopService.bt_remote_progress = null
+	CoopService.bt_remote_host_first = false
 	_join_received = null
 	_pages = []
 	SharedScroll.clear_own_player()
@@ -236,6 +237,10 @@ func _apply(scene: Node, state: Dictionary) -> void:
 	if grids_changed:
 		_apply_grids(scene, inventories)
 	_apply_selected(scene, state)
+	var host_first = state.get("host_first")
+	CoopService.bt_remote_host_first = (
+		_kind == CHARACTERS and typeof(host_first) == TYPE_BOOL and host_first
+	)
 	if _kind == CHARACTERS:
 		_apply_run_options(scene, state)
 		_apply_join(scene, state.get("join"))

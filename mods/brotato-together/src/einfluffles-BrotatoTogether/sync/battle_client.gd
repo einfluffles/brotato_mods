@@ -39,6 +39,10 @@ const OwnPickups := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
 const WarmPools := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/warm_pools.gd")
 const OwnView := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/own_view.gd")
+const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
+const EntityMirror := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/entity_mirror.gd"
+)
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
@@ -49,39 +53,21 @@ const INTERP_DELAY_MSEC := 100  # longer through a stall: sync/render_delay.gd
 const PREDICTION_ERROR_DECAY := 12.0  # 1/s: how fast prediction corrections are smoothed out
 const MAX_BUFFERED := 32
 const MAX_QUEUED_EVENTS := 512
-const CURSED_TAG := "cursed"  # see BattleHost._type_key
+const CURSED_TAG := EntityMirror.CURSED_TAG
 const SOUND_EXTENSIONS := ["wav", "ogg", "mp3"]
 const CLOCK_CREEP_MSEC := 0.5  # per snapshot: lets the offset follow rising latency / drift
-const WAVE_TIMER_TOLERANCE := 0.3
-# A killing blow's damage event arrives with the snapshot that drops the enemy, which the client
-# despawns a frame or two before replaying the event: keep the target findable for a moment.
-const DESPAWN_GRACE_MSEC := 1000
 # No own-player prediction past this snapshot age (shared with the host's INPUT timeout). The
 # replay cap must stay above InputSync.MAX_BACKLOG: what the host catches up on is replayed.
 const PREDICTION_STALE_MSEC := Protocol.STALL_LIMIT_MSEC
 const MAX_REPLAY_INPUTS := 45
-# A jump faster than this is a pooled node reused for a new entity under an old id: no lerp.
-const MAX_INTERP_SPEED := 6000.0  # px/s
-const MAX_POOLED_PER_TYPE := 128  # non-Entity puppets (projectiles, gold, consumables)
-const BRACHIOSAURUS_FOOT := (
-	"res://entities/units/enemies/jungle/bosses/brachiosaurus/"
-	+ "brachiosaurus_foot/brachiosaurus_foot.tscn"
-)
-const BOSS_PARTS := {BRACHIOSAURUS_FOOT: "Brachiosaurus"}  # scene -> boss node its _ready finds
-const PUPPET_TYPE_META := "brotato_together_puppet_type"
 # After a stall the queued sounds and damage numbers of that time would all fire in one frame.
 const STALE_EVENT_MSEC := 250
-const KIND_UNIT := 1  # its sprite's facing and flip_h come with the flags
-const KIND_PROJECTILE := 2  # its rotation is the host's angle (sync/facing.gd)
-const KIND_BIRTH := 4  # a spawn marker: started when it appears
-const KIND_ANIMATED := 8  # has an update_animation of its own (pets)
-const KIND_POSE := 16  # its scene has parts sync/pose.gd moves
 const LOADING_TIMEOUT_MSEC := 10000  # a scene that never got ready must not block the next
 
 var session: Node = null
 var state_stream: Node = null
 var input_sync: Node = null
-var run_store = null  # RunParts.Store, shared with ShopSync and UpgradesSync
+var run_store = null  # RunStore (sync/run_store.gd), shared with ShopSync and UpgradesSync
 var interp_lag_msec := 0  # render time vs newest snapshot, for the lobby page
 
 var _battle_id := 0
@@ -95,16 +81,12 @@ var _main_id := 0  # its instance id: tells this battle's scene from a later one
 var _loading := false  # change_scene called, the scene not ready yet
 var _loading_msec := 0
 var _queued_start := {}  # BATTLE_START of another battle that arrived while loading
-var _entities := {}  # net id -> node
-var _entity_types := {}  # net id -> type idx of its node
-var _entity_kinds := {}  # net id -> KIND_* bits of its node
-var _applied_to := {}  # the snapshot _apply_entities ran for last
-var _no_pose := PoolRealArray()
+var _mirror = EntityMirror.new(self)  # the puppets of the host's entities
+var _entities: Dictionary = _mirror._entities  # net id -> node
+var _last_positions: Dictionary = _mirror._last_positions  # net id / "p<i>" -> Vector2
+var _despawned: Dictionary = _mirror._despawned  # net id -> [node, expires msec]
 var _resolve_cache := {}  # see Snapshot.resolve
 var _newest_rx_msec := 0  # local time the newest snapshot (by host time) arrived
-var _puppet_pool := {}  # type idx -> pooled non-Entity puppets (out of the tree)
-var _last_positions := {}  # net id / "p<i>" -> Vector2
-var _despawned := {}  # net id -> [node, expires msec], for late damage events
 var _you := -1  # player slot this client controls (-1: spectator)
 var _own_base_t := -1
 var _own_error := Vector2.ZERO
@@ -126,6 +108,7 @@ var _snapshot_gaps = StreamGaps.new("snapshot")  # stalls of the host's snapshot
 var _pickups = OwnPickups.new()  # consumables and gold the own player picks up
 var _view = OwnView.new()  # other players' blockers, the own player's drawn position, the camera
 var _warm = WarmPools.new()  # puppets made while the battle scene loads; kept across battles
+var _fx = FxClient.new()  # the host's code-made visual nodes
 
 
 func setup(netplay_session: Node, local_input: Node) -> void:
@@ -168,6 +151,8 @@ func _on_message(steam_id: int, msg_type: int, body) -> void:
 				_define_type(body.get("idx"), body.get("path"))
 		Protocol.Msg.SNAPSHOT:
 			_on_snapshot(Snapshot.parse(body))
+		Protocol.Msg.FX_TEMPLATE:
+			_fx.take(body, _battle_id, _queued_start)
 
 
 # Pending until the puppet battle of that battle_id is ready (a peer joining a paused battle
@@ -246,6 +231,7 @@ func _adopt_start(body: Dictionary) -> void:
 		for idx in types:
 			if _types.get(idx) == null:  # also one whose SCENE came after its TYPE_DEF (a resync)
 				_define_type(idx, types[idx])
+	_fx.define_all(body.get("fx"))  # templates that came while its start was queued
 
 
 func _leave_battle() -> void:
@@ -274,18 +260,13 @@ func _reset_battle_state() -> void:
 	_types.clear()
 	_type_data.clear()
 	_buffer.clear()
-	_entities.clear()
-	_entity_types.clear()
-	_entity_kinds.clear()
-	_applied_to = {}
 	_resolve_cache = {}
 	_looks = Looks.new()
+	_fx.clear()
 	_newest_rx_msec = 0
-	_free_puppet_pool()
+	_mirror.clear()
 	if not _loading:  # a scene still loading must be frozen when it is ready, battle or not
 		_stop_watching_scenes()
-	_last_positions.clear()
-	_despawned.clear()
 	_has_clock = false
 	_you = -1
 	_paused = false
@@ -417,6 +398,7 @@ func _define_type(idx, key) -> void:
 	var path: String = parts[0] if parts.size() > 0 else ""
 	# Only game/mod scenes and sounds; the host is trusted but paths come from the network.
 	var allowed: bool = path.ends_with(".tscn") or path.get_extension() in SOUND_EXTENSIONS
+	allowed = allowed or FxClient.FxRules.texture_path(path)  # an FX node's texture
 	if not path.begins_with("res://") or not allowed or ".." in path:
 		_types[idx] = null
 		return
@@ -424,6 +406,8 @@ func _define_type(idx, key) -> void:
 	_type_data[idx] = null
 	if parts.size() > 1 and Puddles.is_tag(parts[1]):
 		_type_data[idx] = Puddles.parse_tag(parts[1])
+	elif parts.size() > 1 and BattleScene.is_poacher_tag(parts[1]):
+		_type_data[idx] = BattleScene.parse_poacher_tag(parts[1])  # the hunting area's owner
 	elif parts.size() > 1:
 		var tag: String = parts[1]
 		var plain: bool = tag == CURSED_TAG or PuppetEntity.BIRTH_TAGS.has(tag) or PetWeapons.is_tag(tag)
@@ -451,6 +435,7 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 	Looks.resolve(snapshot, _resolve_cache)  # first: it reads the entity indices as parsed
 	Snapshot.resolve(snapshot, _resolve_cache)
 	Facing.resolve(snapshot, _resolve_cache)
+	FxClient.resolve(snapshot, _resolve_cache)
 	_buffer.insert(i, snapshot)
 	if i == _buffer.size() - 1:
 		_pickups.confirm(snapshot, _you, _types)  # before its pickup sound is queued
@@ -480,14 +465,15 @@ func _process(delta: float) -> void:
 	_apply_players(from, to, alpha, _buffer[-1], delta)
 	_view.draw(_main.get("_players"), _you if _own_base_t >= 0 else -1, _own_display, delta)
 	var players_done := OS.get_ticks_usec()
-	_apply_entities(from, to, alpha)
+	_mirror._apply_entities(from, to, alpha)
+	_fx.apply(_main, _entities, _types, from, to, alpha)  # after the puppets they hang under
 	var entities_done := OS.get_ticks_usec()
 	var at := _own_display - _own_error  # without the blend: where the host will have it
 	for id in _pickups.update(_entities, _picker(), at, _own_seq, _buffer[-1], to, delta):
 		FeedbackMirror.gold_gone(_main, _entities[id])  # its sparkle, at the player
-		_drop_entity(id)
+		_mirror._drop_entity(id)
 	var pickups_done := OS.get_ticks_usec()
-	_apply_wave_timer(to.wave_time_left)
+	BattleScene.apply_wave_timer(_main, to.wave_time_left)
 	_fire_events(render_t)
 	var done := OS.get_ticks_usec()
 	var phases := [
@@ -643,153 +629,11 @@ func _show_level_up(i: int) -> void:
 		)
 
 
-# Every rendered frame, for every mirrored entity: nothing here asks a node what it is (see
-# _kind_of), and a node that did not move is not moved.
-func _apply_entities(from: Dictionary, to: Dictionary, alpha: float) -> void:
-	var new_to: bool = not to == _applied_to  # the set of entities only changes with it
-	_applied_to = to
-	var ids: PoolIntArray = to.ids
-	var types: PoolIntArray = to.types
-	var positions: PoolVector2Array = to.positions
-	var flags: PoolByteArray = to.flags
-	var poses: Dictionary = to.poses
-	var from_positions: PoolVector2Array = from.positions
-	var from_poses: Dictionary = from.poses
-	var angles: Dictionary = to.get("angles_by_id", {})
-	var from_angles: Dictionary = from.get("angles_by_id", {})
-	Snapshot.index_of(from, 0)  # builds the index
-	var from_index: Dictionary = from.index
-	var max_jump: float = MAX_INTERP_SPEED * max(to.t - from.t, 1) / 1000.0
-	for i in ids.size():
-		var id := ids[i]
-		var node = _entities.get(id)
-		var placed := true
-		var fresh := false
-		if new_to and node != null and _entity_types.get(id) != types[i]:
-			_despawn(node)  # the host reused the id for another kind of entity
-			node = null
-		if node == null or not is_instance_valid(node):
-			node = null if _pickups.holds(id) else _spawn(types[i])
-			if node == null:
-				continue
-			_entities[id] = node
-			_entity_types[id] = types[i]
-			_entity_kinds[id] = _kind_of(node)
-			_pickups.spawned(id, node)
-			_last_positions.erase(id)
-			_forget_despawned(node)  # reused from the pool: no longer the old id's target
-			placed = false
-			fresh = true
-		var kind: int = _entity_kinds[id]
-		var position := positions[i]
-		var j: int = from_index.get(id, -1)
-		# A projectile's rotation is the host's (sync/facing.gd); a spinning one turns between
-		# the two snapshots.
-		var facing = angles.get(id) if kind & KIND_PROJECTILE else null
-		if facing != null:
-			var before = from_angles.get(id)
-			if before != null and before != facing:
-				facing = lerp_angle(before, facing, alpha)
-			if node.rotation != facing:
-				node.rotation = facing
-		if j >= 0:
-			var start := from_positions[j]
-			if start != position:
-				if start.distance_to(position) <= max_jump:
-					# Until its angle arrives it faces where it flies (not a laser: its aim
-					# is a pose value).
-					if kind & KIND_PROJECTILE and facing == null and not kind & KIND_POSE:
-						var angle: float = (position - start).angle()
-						if node.rotation != angle:
-							node.rotation = angle
-					position = start.linear_interpolate(position, alpha)
-				else:
-					# Teleport: no motion, no lerp across the map. A spawn marker the host
-					# moved counts down again.
-					_last_positions.erase(id)
-					placed = false
-		var last: Vector2 = _last_positions.get(id, position)
-		if not placed or position != last:
-			node.global_position = position
-			_last_positions[id] = position
-			if not placed and kind & KIND_BIRTH:
-				PuppetEntity.start_birth(node, str(_type_data.get(types[i])))
-			if fresh:
-				_pose.spawned(node, _main)
-		if kind & KIND_ANIMATED and not node.dead:
-			node.update_animation(position - last)
-		var bit: int = i * Snapshot.FLAG_BITS
-		var node_flags: int = flags[bit >> 3] >> (bit & 7)
-		if kind & KIND_UNIT:
-			var sprite = node.sprite
-			if (sprite.scale.x < 0) != bool(node_flags & Snapshot.FLAG_FACING_LEFT):
-				sprite.scale.x = -sprite.scale.x
-			if sprite.flip_h != bool(node_flags & Snapshot.FLAG_FLIP_H):
-				sprite.flip_h = not sprite.flip_h
-		# A projectile seen once without its angle has no direction yet: it would sit there for
-		# a snapshot with the rotation of the pooled puppet's last flight.
-		var unaimed: bool = kind & KIND_PROJECTILE and j < 0 and facing == null
-		var hidden: bool = node_flags & Snapshot.FLAG_HIDDEN or unaimed
-		if node.visible == hidden:
-			node.visible = not hidden
-		if kind & KIND_POSE:  # also without values: the host's parts are gone then
-			_pose.apply(node, from_poses.get(j, _no_pose), poses.get(i, _no_pose), alpha)
-	if not new_to:
-		return
-	var alive := {}
-	for id in ids:
-		alive[id] = true
-	var now := OS.get_ticks_msec()
-	for id in _entities.keys():
-		if not alive.has(id):
-			FeedbackMirror.gold_gone(_main, _entities[id])  # picked up: its sparkle
-			_despawned[id] = [_entities[id], now + DESPAWN_GRACE_MSEC]
-			_drop_entity(id)
-	for id in _despawned.keys():
-		if now > _despawned[id][1]:
-			_despawned.erase(id)
-	_looks.apply(_entities, to.get("looks_by_id", {}))
-
-
-# What a puppet needs every frame, decided once when it spawns.
-func _kind_of(node: Node) -> int:
-	var kind := 0
-	if node is Unit and node.sprite != null:
-		kind |= KIND_UNIT
-	if node is Projectile:
-		kind |= KIND_PROJECTILE
-	elif node is EntityBirth:
-		kind |= KIND_BIRTH
-	elif node.has_method("update_animation"):
-		# Unit.update_animation only faces the motion, which the host's flags decide; pets
-		# switch their animations in it.
-		if not (node is Enemy or node is Neutral or node is Structure):
-			kind |= KIND_ANIMATED
-	var layout: Dictionary = _pose.layout(node)
-	if not layout.parts.empty() or not layout.group_parts.empty():
-		kind |= KIND_POSE
-	return kind
-
-
-func _drop_entity(id: int) -> void:
-	_despawn(_entities[id])
-	_entities.erase(id)
-	_entity_types.erase(id)
-	_entity_kinds.erase(id)
-	_last_positions.erase(id)
-
-
 # The own player while its prediction runs and it lives: it picks up items at once.
 func _picker():
 	var players: Array = _main.get("_players")
 	var live: bool = _you >= 0 and _you < players.size() and _own_base_t >= 0 and _predicting()
 	return players[_you] if live and not players[_you].dead else null
-
-
-func _forget_despawned(node: Node) -> void:
-	for id in _despawned.keys():
-		if _despawned[id][0] == node:
-			_despawned.erase(id)
 
 
 func _move(node: Node, key, position: Vector2) -> void:
@@ -808,142 +652,6 @@ func _own_motion() -> Vector2:
 	if history.empty() or not _predicting():
 		return Vector2.ZERO
 	return history[-1][1]
-
-
-func _spawn(type_idx: int) -> Node:
-	var scene = _types.get(type_idx)
-	if not scene is PackedScene or not _boss_present(scene):
-		return null
-	# Units go through main's pool like in the game: they return themselves to it when their
-	# death animation ends (Entity.free_entity), and are reused from it here. Other puppets
-	# (projectiles, gold, consumables) use the client's own pool per type (_despawn).
-	var pool_id: int = scene.get_instance_id()
-	if not _main._pool.has(pool_id):
-		_main._pool[pool_id] = []
-	var pooled = _pop_valid(_main._pool[pool_id])
-	if pooled == null:
-		pooled = _pop_valid(_puppet_pool.get(type_idx, []))
-	var started := OS.get_ticks_usec()
-	var node: Node = pooled if pooled != null else scene.instance()
-	var container = _container_for(node)
-	if container == null:
-		if node != pooled:
-			node.free()
-		return null
-	if not node is Entity:
-		node.set_meta(PUPPET_TYPE_META, type_idx)
-	container.add_child(node)
-	if node is Entity:
-		node.pool_id = pool_id
-		if node == pooled:
-			PuppetEntity.revive(node)
-			var prepared := WarmPools.take(node)
-			if prepared != "":
-				_warm.note_taken(prepared)
-	if node is Projectile:
-		_anim_mirror.strip_projectile(node)  # its own pool logic must not run here
-		PuppetEntity.start_projectile_animation(node)
-	var data = _type_data.get(type_idx)
-	if data != null and node is Consumable:
-		node.consumable_data = data
-		node.set_texture(data.icon)
-	if node is Structure:
-		# Pooled puppets are shared between cursed and normal variants of a scene.
-		var cursed: bool = data is String and data == CURSED_TAG
-		var particles = node.curse_particle_instance
-		if cursed and not is_instance_valid(particles):
-			node.add_curse_particles()
-		elif not cursed and is_instance_valid(particles):
-			particles.queue_free()
-			node.curse_particle_instance = null
-	if Puddles.is_puddle(node):
-		Puddles.start(node, data)
-	PetWeapons.start(node, data)  # an Ammosaurus' weapon, before puppetize stops it
-	if not node is Hole:  # its body is what the own player's prediction runs into
-		PuppetEntity.puppetize(node)
-	AnimMirror.detach_game_handlers(node)
-	if node != pooled:
-		ClientReport.fresh(scene.resource_path.get_file(), OS.get_ticks_usec() - started)
-		if node is Entity:
-			_warm.note_fresh(scene.resource_path)
-	return node
-
-
-static func _pop_valid(pool: Array):
-	while not pool.empty():
-		var candidate = pool.pop_back()
-		if is_instance_valid(candidate):
-			return candidate
-	return null
-
-
-func _boss_present(scene: PackedScene) -> bool:
-	var boss_name = BOSS_PARTS.get(scene.resource_path)
-	return boss_name == null or _main.find_node(boss_name, true, false) != null
-
-
-func _container_for(node: Node) -> Node:
-	if node is PlayerProjectile:
-		return _main.get("_player_projectiles")
-	if node is Projectile:
-		return _main.get("_enemy_projectiles")
-	if node is EntityBirth:
-		return _main.get("_births_container")
-	if Puddles.is_puddle(node):
-		return Puddles.container(_main, node)
-	if node is Hole or node is DigSite:
-		return _main.get("_gpe_container")
-	if node.get_script() != null and node.get_script().resource_path.begins_with("res://items/"):
-		return _main.get("_materials_container")
-	return _main.get("_entities_container")
-
-
-# Units play their real death animation (cleaning_up: no loot, stats or challenge side effects)
-# and pool themselves afterwards; everything else goes to the client's pool for its type.
-func _despawn(node) -> void:
-	if not is_instance_valid(node):
-		return
-	if node is Entity:
-		if not node.dead:
-			PuppetEntity.despawn(node)
-		return
-	if Puddles.is_puddle(node) and not node._is_dying:
-		var fade := Puddles.fade_out(node)
-		var timer := get_tree().create_timer(fade, false)
-		timer.connect("timeout", self, "_on_puddle_faded", [node, _battle_id])
-		return
-	_pool_puppet(node)
-
-
-# The fade ran on (the puddle's own despawn timer is paused on a puppet); a puppet of a battle
-# that is over goes with its scene, never into the next battle's pool.
-func _on_puddle_faded(node, battle_id: int) -> void:
-	if not is_instance_valid(node):
-		return
-	if battle_id != _battle_id:
-		node.queue_free()
-		return
-	_pool_puppet(node)
-
-
-func _pool_puppet(node: Node) -> void:
-	var type_idx = node.get_meta(PUPPET_TYPE_META) if node.has_meta(PUPPET_TYPE_META) else null
-	var pool: Array = _puppet_pool.get(type_idx, [])
-	if type_idx == null or pool.size() >= MAX_POOLED_PER_TYPE or node.get_parent() == null:
-		node.queue_free()
-		return
-	node.get_parent().remove_child(node)
-	pool.append(node)
-	_puppet_pool[type_idx] = pool
-
-
-# Pooled puppets are out of the tree: the scene change wouldn't free them.
-func _free_puppet_pool() -> void:
-	for pool in _puppet_pool.values():
-		for node in pool:
-			if is_instance_valid(node):
-				node.free()
-	_puppet_pool.clear()
 
 
 # One-shot feedback fires when its snapshot's time is rendered, so a damage number appears
@@ -988,10 +696,3 @@ func _damage_target(id):
 		node = _despawned[id][0]
 	return node if node != null and is_instance_valid(node) else null
 
-
-func _apply_wave_timer(host_time_left: float) -> void:
-	var timer = _main.get("_wave_timer")
-	if timer == null or host_time_left <= 0.0:
-		return
-	if abs(timer.time_left - host_time_left) > WAVE_TIMER_TOLERANCE:
-		timer.start(host_time_left)

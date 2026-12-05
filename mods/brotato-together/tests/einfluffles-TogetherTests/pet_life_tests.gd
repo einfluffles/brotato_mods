@@ -2,7 +2,10 @@ extends Reference
 # Suite pet_life: pets whose life the host decides. The scapegoat's and the dino egg's life bars
 # show the host's health (the egg's only from its first hit, as on the host). A scapegoat that dies
 # and is revived stays one puppet under one net id, which lies "dead", rises and walks again,
-# with the healing particles while it is revived. A destroyed dino egg goes away on clients.
+# with the healing particles while it is revived. A destroyed dino egg goes away on clients. The
+# Hungry Hungry Dinosaur (game 1.2.0.6) grows with the fruits it ate on the host's puppets too:
+# its size goes out only for a few snapshots after it changes and on a slow refresh, and the
+# puppet keeps it in between.
 
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
@@ -12,6 +15,12 @@ const GOAT := "res://entities/units/pet/scapegoat/scapegoat.tscn"
 const GOAT_EFFECT := "res://items/all/03_paws_n_claws/scapegoat/scapegoat_effect_0.tres"
 const EGG := "res://entities/units/pet/dino_egg/dino_egg.tscn"
 const EGG_EFFECT := "res://items/all/04_primal_dread/dino_egg/dino_egg_1_effect_0.tres"
+const DINO := "res://entities/units/pet/hungry_hungry_dinosaur/hungry_hungry_dinosaur.tscn"
+const DINO_EFFECT := (
+	"res://items/all/04_primal_dread/hungry_hungry_dinosaur/hungry_hungry_dinosaur_effect_0.tres"
+)
+const DINO_HALF := 10  # fruits: halfway to its full size (fruits_for_max_size 20)
+const DINO_MORE := 30  # past its full size
 const AGE_MSEC := 1000  # every snapshot this old when it comes: the host clock runs with ours
 const RENDER_WAIT_MSEC := 3000  # at most, for the render time to reach a snapshot
 
@@ -46,16 +55,45 @@ func run(together: Node):
 	for pet in [goat, egg]:
 		pet.propagate_call("set_physics_process", [false])  # the test decides life and death
 		pet._hurtbox.disable()
+	# Its own copy of the effect, as HungryHungryDinosaurEffect.apply gives each item copy one.
+	var dino_effect: Resource = load(DINO_EFFECT).duplicate()
+	var dino: Node = t._spawn_on_host(spawner, DINO, EntityType.PET, Vector2(1000, 400), dino_effect)
+	dino.propagate_call("set_physics_process", [false])  # the test feeds it
+	var growth: bool = dino.has_method("_update_size")  # game 1.2.0.6
 
 	var msgs := {}
 	msgs["full"] = _snapshot(host)  # pets get their net id here (no spawner signal)
 	var goat_id: int = goat.get_meta(host.NET_ID_META)
 	var egg_id: int = egg.get_meta(host.NET_ID_META)
+	var dino_id: int = dino.get_meta(host.NET_ID_META)
 	goat.current_stats.health = goat.max_stats.health / 2
 	egg.current_stats.health = egg.max_stats.health / 2
 	var goat_half: float = 100.0 * goat.current_stats.health / goat.max_stats.health
 	var egg_half: float = 100.0 * egg.current_stats.health / egg.max_stats.health
+	var sizes := {"full": _size_of(dino)}  # the host dinosaur's size per message
+	if growth:
+		_feed_dino(dino, DINO_HALF)
+	sizes["half"] = _size_of(dino)
 	msgs["half"] = _snapshot(host)
+	var growth_sent := [_growth_of(msgs.full, dino_id), _growth_of(msgs.half, dino_id)]
+	# Unchanged from here: GROWTH_REPEAT - 1 more, then one refresh in any GROWTH_REFRESH in a row.
+	var later := 0
+	for _i in Pose.GROWTH_REPEAT - 1 + Pose.GROWTH_REFRESH:
+		var msg := _snapshot(host)
+		if not _growth_of(msg, dino_id).empty():
+			later += 1
+		elif not msgs.has("quiet"):
+			msgs["quiet"] = msg
+	if growth:
+		_check_growth_sent(growth_sent, later, msgs.has("quiet"))
+	else:
+		t._check(
+			Pose.new().layout_of(DINO).parts.empty() and growth_sent[1].empty(),
+			"game 1.2.0.4: the dinosaur does not grow, nothing of it is posed"
+		)
+	if growth:
+		_feed_dino(dino, DINO_MORE)
+	sizes["more"] = _size_of(dino)
 	goat.current_stats.health = 0
 	goat.die()  # the game's death: "dead", not "death", and the goat stays where it fell
 	egg.current_stats.health = 0
@@ -96,6 +134,11 @@ func run(together: Node):
 	if cgoat == null or cegg == null:
 		_leave(client, host, bars_option)
 		return
+	var cdino = client._entities.get(dino_id)
+	t._check(cdino != null, "client mirrors the dinosaur")
+	var wrong_sizes := []
+	if growth and cdino != null:
+		_compare_size(cdino, sizes.full, "full", wrong_sizes)
 	t._check(not cegg.life_bar.visible, "an untouched egg shows no life bar, like the host")
 
 	yield(_feed(client, msgs.half), "completed")
@@ -107,8 +150,21 @@ func run(together: Node):
 		cegg.life_bar.visible and abs(cegg.life_bar.value - egg_half) < 1.0,
 		"dino egg life bar shows the host's health (%s of %.0f)" % [_bar(cegg), egg_half]
 	)
+	if growth and cdino != null:
+		_compare_size(cdino, sizes.half, "half", wrong_sizes)
+		yield(_feed(client, msgs.quiet), "completed")
+		_compare_size(cdino, sizes.half, "kept without its value", wrong_sizes)
 
 	yield(_feed(client, msgs.dead), "completed")
+	if growth and cdino != null:
+		_compare_size(cdino, sizes.more, "full size", wrong_sizes)
+		t._check(
+			wrong_sizes.empty() and sizes.half[0] > 1.2 and sizes.more[0] > sizes.half[0],
+			(
+				"dinosaur puppet grows as the host's (scale %.2f, %.2f) %s"
+				% [sizes.half[0], sizes.more[0], wrong_sizes]
+			)
+		)
 	t._check(
 		client._entities.get(goat_id) == cgoat and not cgoat.dead,
 		"a dead scapegoat stays mirrored as the same puppet"
@@ -129,6 +185,7 @@ func run(together: Node):
 
 	yield(_feed(client, msgs.rising), "completed")
 	t._check(cgoat.heal_particles.emitting, "reviving scapegoat shows the healing particles")
+	yield(_await_animation(cgoat, "rising"), "completed")
 	anim = cgoat._animation_player.assigned_animation
 	t._check(anim == "rising", "scapegoat puppet plays rising (%s)" % anim)
 	t._check(
@@ -137,6 +194,7 @@ func run(together: Node):
 	)
 
 	yield(_feed(client, msgs.risen), "completed")
+	yield(_await_animation(cgoat, "move"), "completed")
 	anim = cgoat._animation_player.assigned_animation
 	t._check(anim == "move", "revived scapegoat walks again (%s)" % anim)
 	t._check(not cgoat.heal_particles.emitting, "healing particles stop when it rose")
@@ -155,7 +213,7 @@ func run(together: Node):
 	ProgressData.settings.hp_bar_on_bosses = true
 
 	# An older host drops a dead goat from its snapshots: the puppet stays lying, as before.
-	client._despawn(cgoat)
+	client._mirror._despawn(cgoat)
 	t._check(
 		not cgoat.dead and cgoat.is_inside_tree(),
 		"a scapegoat that leaves the snapshots stays on the client (dead %s)" % cgoat.dead
@@ -166,7 +224,7 @@ func run(together: Node):
 # The destroyed egg's puppet comes back from main's pool for a new egg: no bar until its first
 # hit, no health of the last one.
 func _test_egg_reuse(client: Node, pooled: Node, egg_type: int) -> void:
-	var node = client._spawn(egg_type)
+	var node = client._mirror._spawn(egg_type)
 	t._check(node == pooled, "a new egg reuses the pooled puppet")
 	if node != pooled:
 		return
@@ -175,7 +233,51 @@ func _test_egg_reuse(client: Node, pooled: Node, egg_type: int) -> void:
 		"reused egg shows no bar and keeps no health (%s)" % _bar(node)
 	)
 	t._check(node.player_index == -1, "reused pet puppet drops die_visual's stand-in player")
-	client._despawn(node)
+	client._mirror._despawn(node)
+
+
+func _check_growth_sent(sent: Array, later: int, quiet: bool) -> void:
+	t._check(
+		Array(sent[0]) == [0.0] and Array(sent[1]) == [float(DINO_HALF)],
+		"host sends a new dinosaur's fruits and their change (%s, %s)" % sent
+	)
+	var repeats: int = Pose.GROWTH_REPEAT - 1
+	t._check(
+		later == repeats + 1 and quiet,
+		(
+			"an unchanged size goes out %d more times, then once per %d snapshots (%d of %d)"
+			% [repeats, Pose.GROWTH_REFRESH, later, repeats + Pose.GROWTH_REFRESH]
+		)
+	)
+
+
+# What HungryHungryDinosaur.eat leaves on the effect, and its _update_size.
+static func _feed_dino(dino: Node, fruits: int) -> void:
+	dino._effect.fruits_eaten = fruits
+	dino._update_size()
+
+
+# [sprite scale y, sprite position, shadow scale, shadow position] (1.2.0.4: no shadow member).
+static func _size_of(dino: Node) -> Array:
+	var shadow = dino.get("_shadow")
+	if shadow == null:
+		return [dino.sprite.scale.y, dino.sprite.position]
+	return [dino.sprite.scale.y, dino.sprite.position, shadow.scale, shadow.position]
+
+
+func _compare_size(pet: Node, host_size: Array, label: String, wrong: Array) -> void:
+	var size := _size_of(pet)
+	var same := size.size() == host_size.size() and is_equal_approx(size[0], host_size[0])
+	for i in range(1, min(size.size(), host_size.size())):
+		same = same and size[i].is_equal_approx(host_size[i])
+	if not same:
+		wrong.append("%s: %s, host %s" % [label, size, host_size])
+
+
+static func _growth_of(msg: Array, id: int) -> PoolRealArray:
+	var snap: Dictionary = Snapshot.parse(msg[1])
+	var index: int = Snapshot.index_of(snap, id)
+	return snap.poses.get(index, PoolRealArray()) if index != -1 else PoolRealArray()
 
 
 func _leave(client: Node, host: Node, bars_option: bool) -> void:

@@ -14,11 +14,12 @@ const RunStateCodec := preload(
 )
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const GearView := preload("res://mods-unpacked/einfluffles-TogetherTests/gear_view.gd")
-const NonFiniteTests := preload(
-	"res://mods-unpacked/einfluffles-TogetherTests/non_finite_tests.gd"
-)
+const Bodies := preload("res://mods-unpacked/einfluffles-TogetherTests/upgrades_change_bodies.gd")
+const NonFiniteTests := preload("res://mods-unpacked/einfluffles-TogetherTests/non_finite_tests.gd")
 const FocusTargets := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/focus_targets.gd"
 )
@@ -43,7 +44,7 @@ var _main: Node = null
 var _ui: Node = null
 var _stream: Node = null
 var _run := ""  # the run part ids last sent (var2str)
-var _client = RunParts.Store.new()  # what a client has of the run, from what was sent
+var _client = RunStore.new()  # what a client has of the run, from what was sent
 var _client_ok := true  # no body named a part the client lacked
 var _client_ids := {}  # the run part ids last sent
 var _bodies := []  # [kind, player, body]: the states of _sequence that changed the run
@@ -182,9 +183,9 @@ func _test_weapons() -> void:
 	if dlc == null:
 		print("  info: no %s data, meca roll and upgrade not tested" % MecaChoice.MECA_DLC)
 		return
-	var was_active: bool = MecaChoice.MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MecaChoice.MECA_DLC)
+		MecaDlc.turn_on()
 	var weapon = RunData.get_player_weapons(1)[0]
 	RunData.players_data[1].meca_parts = dlc.get_meca_upgrade_cost(weapon) + 1
 	_expect_run("meca parts")
@@ -198,7 +199,7 @@ func _test_weapons() -> void:
 		_t._check(_sync.host_apply_intent(_ui, 1, pick), "upgrades change: meca pick applied")
 		_expect_run("meca upgrade (weapon_meca intent)")
 	if not was_active:
-		ProgressData.active_update_data.erase(MecaChoice.MECA_DLC)
+		MecaDlc.turn_off()
 
 
 func _test_mod_intent() -> void:
@@ -422,7 +423,7 @@ func _test_client_popup():
 	var saved_you: int = client._you
 	var saved_store = _sync.run_store
 	client._you = -1
-	_sync.run_store = RunParts.Store.new()
+	_sync.run_store = RunStore.new()
 	_sync._guarded_ui = null
 	_sync._reported_popups = {}  # the host's, which would close the copy every frame here
 	for body in [opened, closed, opened, closed]:
@@ -461,6 +462,7 @@ func _late_run(players: int):
 	_run = _run_of(_take())
 	yield(_sequence(label, players, encode), "completed")
 	yield(_client_replay(label, players), "completed")
+	yield(_client_replay(label + ", patched bodies", players, Bodies.PATCHED), "completed")
 
 
 # A typical level-up sequence: every player looks at its gear page and back, takes its crate item,
@@ -472,7 +474,7 @@ func _sequence(label: String, players: int, encode: float):
 	var usec := 0
 	var take := [0, 0, 0]  # a client's crate item on the host: usec applying it, checking, takes
 	_bodies = []
-	_record(NEW_PANELS, -1)
+	Bodies.record(_sync, _bodies, NEW_PANELS, -1)
 	for step in 6:
 		for p in players:
 			var container = _ui._get_player_container(p)
@@ -485,6 +487,8 @@ func _sequence(label: String, players: int, encode: float):
 				3:
 					_decide(p, "reroll", "")
 				_:
+					if step == 4 and p == players - 1:
+						Bodies.complete_challenge()  # part c moves with this choice
 					_decide(p, "choose", container._old_upgrades[0].my_id)
 			var started := OS.get_ticks_usec()
 			_stream.step(1.0)
@@ -495,7 +499,7 @@ func _sequence(label: String, players: int, encode: float):
 				take[2] += 1
 			sends += _take().size()
 			if step >= 2:
-				_record(CLIENT_KINDS[min(step - 2, 2)], p)
+				Bodies.record(_sync, _bodies, CLIENT_KINDS[min(step - 2, 2)], p)
 		if step == 3:
 			_stream.session.emit_signal("peer_ready", PEER)
 			_sync._on_peer_ready(PEER)
@@ -577,39 +581,48 @@ func _measure(label: String, slow_calls: int) -> float:
 		(
 			"  info: upgrades send, %s: before %.0f usec (the run encoded in every body);"
 			+ " now key %.0f usec unchanged (capture %.0f), a send reusing the run %.0f usec,"
-			+ " safety net %.0f usec once a second, a change %.0f usec (%d B of JSON)"
+			+ " safety net %.0f usec once a second, a change %.0f usec (%d B encoded)"
 		)
-		% [label, before, key, capture, reuse, net, change, _cache.text_size()]
+		% [label, before, key, capture, reuse, net, change, _cache.byte_size()]
 	)
 	return before
 
 
 # On the host's panels made a spectator's puppet (the panels' decisions are cut, which is why this
 # comes after the sequence). The time is of apply only: freed elements go at the end of the frame.
-func _client_replay(label: String, players: int):
+# at: the recorded bodies with every part (Bodies.WHOLE) or patched (Bodies.PATCHED).
+func _client_replay(label: String, players: int, at := Bodies.WHOLE):
 	var client: Node = _together.battle_client
 	var saved_you: int = client._you
 	var saved_store = _sync.run_store
 	client._you = -1
-	_sync.run_store = RunParts.Store.new()
+	_sync.run_store = RunStore.new()
 	_sync._guarded_ui = null
 	var all := range(players)
 	var times := {}  # kind -> [usec, states]
 	var crate := []  # the first crate item's [player, body]
 	var crate_cpu := []  # each crate item state's CPU usec
-	for recorded in _bodies:
+	for r in _bodies.size():
+		var recorded: Array = _bodies[r]
 		var kind: String = recorded[0]
 		var p: int = recorded[1]
-		var done: Dictionary = yield(_client_apply(recorded[2], players), "completed")
+		var done: Dictionary = yield(_client_apply(recorded[at], players), "completed")
 		if not times.has(kind):
 			times[kind] = [0, 0, [0, 0, 0, 0, 0]]
 		times[kind][0] += done.usec
 		times[kind][1] += 1
 		for i in times[kind][2].size():
 			times[kind][2][i] += done.marks[i]
-		# Every change of a player brings new weapon objects (its gear page points at them).
+		# A player deserialized brings new weapon objects (its gear page points at them); RunApply
+		# keeps the player's objects: the page changes only with its gear part, and not for a copy
+		# of an item it shows already (shows_run checks the counts). Part c moved (a challenge
+		# completed): RunApply follows it and keeps the player, a fallback to the full way would
+		# deserialize it; either is accepted.
+		var moved: bool = Bodies.moved(_bodies, r, "g%d" % p) or Bodies.moved(_bodies, r, "c")
 		var gear: Array = all if kind == NEW_PANELS else [p]
-		var stats: Array = gear
+		if at == Bodies.PATCHED and kind != NEW_PANELS and (not moved or done.gear.empty()):
+			gear = []
+		var stats: Array = all if kind == NEW_PANELS else [p]
 		var what := "%s, client: %s (player %d)" % [label, kind, p]
 		_t._check(
 			done.gear == gear and done.stats == stats and done.shows_run,
@@ -633,9 +646,9 @@ func _client_replay(label: String, players: int):
 		if kind == CLIENT_KINDS[0]:
 			crate_cpu.append(done.cpu)
 		if kind == CLIENT_KINDS[0] and crate.empty():
-			crate = [p, recorded[2]]
+			crate = [p, recorded[at]]
 	_sync._guarded_ui = null
-	var again: Dictionary = yield(_client_apply(_bodies[-1][2], players), "completed")
+	var again: Dictionary = yield(_client_apply(_bodies[-1][at], players), "completed")
 	_t._check(
 		again.gear.empty() and again.stats == all and again.shows_run and again.instanced == 0,
 		(
@@ -649,7 +662,7 @@ func _client_replay(label: String, players: int):
 		if times.has(kind):
 			line += ", %s %d" % [kind, times[kind][0] / times[kind][1]]
 	print("  info: upgrades client, %s: usec per applied state%s" % [label, line])
-	if not crate.empty():
+	if not crate.empty() and at == Bodies.WHOLE:  # the old way reads every part
 		var count: int = times[CLIENT_KINDS[0]][1]
 		var now: int = times[CLIENT_KINDS[0]][0] / count
 		var split := []
@@ -659,7 +672,8 @@ func _client_replay(label: String, players: int):
 		# fastest sample, as what is left of that work makes a sample slower, never faster.
 		var befores := []
 		for _i in BEFORE_SAMPLES:
-			befores.append(yield(_old_crate_apply(crate[0], crate[1], players), "completed"))
+			befores.append(Bodies.old_crate_apply(_t, _ui, crate[0], crate[1], players))
+			yield(_t.get_tree(), "idle_frame")  # the elements it freed go
 		var before: int = befores.min()
 		var fastest: int = crate_cpu.min()
 		print(
@@ -685,22 +699,6 @@ func _client_replay(label: String, players: int):
 	_sync._on_battle_left()  # the client's state of these panels goes
 	_sync.run_store = saved_store
 	client._you = saved_you
-
-
-# What applying a crate item's state cost before issue #110, in CPU usec: that player deserialized
-# with all of its items, its gear page rebuilt (the game's update_inventory).
-func _old_crate_apply(p: int, body: Dictionary, players: int):
-	var store = RunParts.Store.new()
-	var run: Dictionary = body.run.duplicate(true)
-	store.ingest(run)
-	var started: int = _t._cpu_usec()
-	store.state_for(run.ids)
-	var whole: int = _t._cpu_usec() - started  # every player: a client had the others already
-	started = _t._cpu_usec()
-	_ui._get_player_container(p).update_inventory()
-	var rebuild: int = _t._cpu_usec() - started
-	yield(_t.get_tree(), "idle_frame")
-	return whole / players + rebuild
 
 
 # Applies body as a client, one frame later (the freed elements are gone): {gear, stats: the
@@ -750,18 +748,6 @@ func _client_apply(body: Dictionary, players: int):
 		done.shows_run = done.shows_run and GearView.shows_run(container, p)
 	yield(_t.get_tree(), "idle_frame")
 	return done
-
-
-# The panels' state now, as a client gets it (every part, a copy), for the replay; only when
-# its run differs from the one recorded last (a free reroll changes no part).
-func _record(kind: String, p: int) -> void:
-	var body = _sync.state_body(StateStream.UPGRADES)
-	if typeof(body) != TYPE_DICTIONARY:
-		return
-	body = bytes2var(var2bytes(body))
-	if not _bodies.empty() and RunParts.same_ids(body.run.ids, _bodies[-1][2].run.ids):
-		return
-	_bodies.append([kind, p, body])
 
 
 # The next scene replaces the battle (nobody calls a cleanup): the cache is dropped and keeps

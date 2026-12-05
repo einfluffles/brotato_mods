@@ -1,7 +1,8 @@
 extends Reference
 # Battle state that changes the scene itself rather than moving something in it: the hole layout,
-# dig sites, weapons that break during a wave, each player's move speed, and the obstacles that
-# stop the own-player prediction. One instance per battle on each side.
+# dig sites, the Poacher's hunting areas, weapons that break during a wave, each player's move
+# speed, and the obstacles that stop the own-player prediction. One instance per battle on each
+# side.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const PF := Snapshot.PlayerField
@@ -14,6 +15,11 @@ const SPEED_REFRESH := 10  # snapshots between resends (staggered against the st
 # other players.
 const OBSTACLES := 128
 const MOTION_MARGIN := 0.08  # Unit._physics_process's test_motion margin
+const WAVE_TIMER_TOLERANCE := 0.3  # s
+const POACHER_TAG := "poacher"  # a hunting area's type key: "<scene>#poacher:<owner>"
+# PoacherZoneSceneEffectBehavior.poacher_mark: a sprite rising over a kill in a hunting area, its
+# sound on its AnimationPlayer's audio track; freed when that animation ends.
+const POACHER_MARK := preload("res://entities/gpe/poacher_zone/poacher_mark.tscn")
 
 var _wave_weapons := {}  # player index -> instance ids of its weapons at wave start
 var _speeds := {}  # player index -> [speed (px/s, integer), snapshot count of the last change]
@@ -97,7 +103,7 @@ static func spawned_holes(main) -> Array:
 # static snapshot entities, their progress as pose values (sync/pose.gd).
 static func dig_sites(main) -> Array:
 	var sites := []
-	var container = main.get("_gpe_container")
+	var container = dig_site_container(main)
 	if not is_instance_valid(container):
 		return sites
 	for child in container.get_children():
@@ -106,10 +112,89 @@ static func dig_sites(main) -> Array:
 	return sites
 
 
+# Where DigSiteSceneEffectBehavior puts the sites: main's own container (%DigSites) since game
+# 1.2.0.5, the gameplay elements' before.
+static func dig_site_container(main):
+	var container = main.get("_dig_sites_container")
+	return container if is_instance_valid(container) else main.get("_gpe_container")
+
+
 static func free_own_dig_sites(main: Node) -> void:
 	for site in dig_sites(main):
 		site.get_parent().remove_child(site)
 		site.free()
+
+
+# The Poacher's hunting areas: PoacherZoneSceneEffectBehavior places them at random in the gameplay
+# elements' container on every machine, and moves one of the host's when a kill in it gives its
+# owner the bonus. The host's are mirrored as static snapshot entities, their owner in the type key
+# (poacher_tag: a player's colour in co-op), their size as a pose value (the pop when one moves).
+static func poacher_zones(main) -> Array:
+	var zones := []
+	var container = poacher_zone_container(main)
+	if not is_instance_valid(container):
+		return zones
+	for child in container.get_children():
+		if child is PoacherZone and not child.is_queued_for_deletion():
+			zones.append(child)
+	return zones
+
+
+static func poacher_zone_container(main):
+	return main.get("_gpe_container")
+
+
+static func free_own_poacher_zones(main: Node) -> void:
+	for zone in poacher_zones(main):
+		zone.get_parent().remove_child(zone)
+		zone.free()
+
+
+static func poacher_tag(zone: Node) -> String:
+	return "%s:%d" % [POACHER_TAG, zone.player_index]
+
+
+static func is_poacher_tag(tag: String) -> bool:
+	return tag.begins_with(POACHER_TAG + ":")
+
+
+# The owner's player index, or -1 (the scene's own colour) when the tag is malformed.
+static func parse_poacher_tag(tag: String) -> int:
+	var index := tag.substr(POACHER_TAG.length() + 1)
+	if not is_poacher_tag(tag) or not index.is_valid_integer():
+		return -1
+	var value := int(index)
+	return value if value >= 0 and value < Snapshot.MAX_PLAYERS else -1
+
+
+# A puppet of a host's zone, in the owner's colour as set_owner_player gives it; its size comes
+# with the poses, its place with the snapshots. A pooled puppet's tween may still hold a pop.
+static func start_poacher_zone(zone: Node, player_index) -> void:
+	zone.tween.remove_all()
+	zone._is_dying = false
+	zone.set_deferred("monitoring", false)
+	zone.set_deferred("monitorable", false)
+	zone.modulate.a = 1.0
+	if typeof(player_index) == TYPE_INT and player_index >= 0:
+		zone.set_owner_player(player_index)
+
+
+# Client, for EVENT_POACHER_MARK: the visual part of
+# PoacherZoneSceneEffectBehavior._on_poacher_enemy_killed_in_zone, which the host runs for every
+# kill in an area (RunData.poacher_enemy_killed_in_zone, emitted by Enemy.die): the mark at the
+# kill and the flash of each of the owner's areas. The count towards the bonus, the bonus and the
+# move are the host's (the stat and the area's place and pop come with the snapshots).
+static func show_poacher_mark(main: Node, player_index: int, position: Vector2) -> Node:
+	var container = poacher_zone_container(main)
+	if not is_instance_valid(container):
+		return null
+	var mark: Node2D = POACHER_MARK.instance()
+	mark.global_position = position
+	container.add_child(mark)
+	for zone in poacher_zones(main):
+		if zone.player_index == player_index:
+			zone._on_poacher_enemy_killed_in_zone(player_index, position)
+	return mark
 
 
 func client_start(body: Dictionary) -> void:
@@ -140,6 +225,7 @@ static func _valid_slots(slots) -> bool:
 func client_scene_ready(main: Node) -> void:
 	apply_hole_layout(main, _start_holes)
 	free_own_dig_sites(main)  # before any puppet of the host's
+	free_own_poacher_zones(main)
 	var players: Array = main.get("_players")
 	for i in players.size():
 		var count: int = players[i].current_weapons.size()
@@ -246,6 +332,15 @@ static func apply_hit_protection(main: Node, i: int, player: Node, entry: Array)
 	var players_ui = main.get("_players_ui")
 	if players_ui != null and i < players_ui.size():
 		players_ui[i].update_hit_protection_count(player, player._hit_protection)
+
+
+# The HUD's wave timer follows the host's when they part.
+static func apply_wave_timer(main: Node, host_time_left: float) -> void:
+	var timer = main.get("_wave_timer")
+	if timer == null or host_time_left <= 0.0:
+		return
+	if abs(timer.time_left - host_time_left) > WAVE_TIMER_TOLERANCE:
+		timer.start(host_time_left)
 
 
 # One physics tick of a player as Unit._physics_process moves it on the host: test_motion against

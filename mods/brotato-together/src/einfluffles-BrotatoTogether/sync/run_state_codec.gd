@@ -8,6 +8,7 @@ const ClientReport := preload(
 )
 const EffectArgs := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd")
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
+const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const MAX_UNCOMPRESSED_SIZE := 8 * 1024 * 1024
 const LOG_NAME := "einfluffles-BrotatoTogether:RunStateCodec"
 
@@ -48,6 +49,9 @@ static func parse(payload) -> Dictionary:
 		return {}
 	var raw: PoolByteArray = payload.data.decompress(payload.size, File.COMPRESSION_ZSTD)
 	var text := raw.get_string_from_utf8()
+	if not JsonDepth.within(text):
+		ModLoaderLog.warning("Run state not readable: nested too deep", LOG_NAME)
+		return {}
 	var parsed := JSON.parse(text)
 	ClientReport.mark(ClientReport.Mark.PARSE, OS.get_ticks_usec() - started)
 	if parsed.error != OK:

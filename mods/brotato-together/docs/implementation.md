@@ -2,7 +2,7 @@
 
 How the mod works, for a developer who is new to it. The game hooks it builds on are listed in
 [`docs/brotato-hooks.md`](../../../docs/brotato-hooks.md). This document describes the code as of
-2026-11-26 (protocol 35, mod version 0.2.1). File paths are relative to
+2026-11-30 (protocol 36, mod version 0.2.1). File paths are relative to
 `src/einfluffles-BrotatoTogether/`, test suites live in `tests/einfluffles-TogetherTests/`.
 
 Contents: [Overview](#1-overview), [Glossary](#2-glossary), [Session](#3-session),
@@ -28,9 +28,9 @@ All messages are `var2bytes([msg_type, body])` and are decoded without objects (
 which lists every message with its fields).
 
 | Flow | Messages | Delivery | Content |
-|---|---|---|---|
+|---|---|---|---|---|
 | Handshake and session | `HELLO`, `WELCOME`, `PING`, `PONG`, `KICK` | reliable (PING / PONG unreliable) | compatibility check, DLC list, round-trip time |
-| Battle world, host to client | `BATTLE_START`, `TYPE_DEF`, `SCENE`, `BATTLE_END` (reliable), `SNAPSHOT` (unreliable, 30 per second) | mixed | run state, type table, scenes another mod made in memory, then positions, stats and one-shot events |
+| Battle world, host to client | `BATTLE_START`, `TYPE_DEF`, `SCENE`, `FX_TEMPLATE`, `BATTLE_END` (reliable), `SNAPSHOT` (unreliable, 30 per second) | mixed | run state, type table, scenes another mod made in memory, templates of code-made visual nodes, then positions, stats, those nodes' values and one-shot events |
 | Player input, client to host | `INPUT` | unreliable, every physics frame | movement, aim, buttons |
 | Screen state, host to client | `STATE` | reliable, ordered | shop, level-up panels, menus, pause, cursors and more, in sections (see [State stream](#5-state-stream-and-run-state)) |
 | Decisions, client to host | `SHOP_INTENT`, `UPGRADE_INTENT` | reliable | a press on the client's own panel that changes the run |
@@ -45,7 +45,7 @@ which lists every message with its fields).
 | `mod_main.gd` | creates every module, installs the script extensions, switches a client between its own menus and the host's screens |
 | `net/` | Steam transport (`steam_transport.gd`), message list (`protocol.gd`), connection path and traffic logs |
 | `session/` | handshake, compatibility, puppet mode, DLC borrowing, sound relay, progress sharing, settings |
-| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd`, `snapshot.gd` and helpers), input, state stream, shop, level-up panels, menus, cursors, pause |
+| `sync/` | everything that mirrors game state: battle (`battle_host.gd`, `battle_client.gd` with the puppets in `entity_mirror.gd`, `snapshot.gd` with its events in `snapshot_events.gd` and helpers, the position budget in `snapshot_budget.gd`, code-made visual nodes in `fx_host.gd`, `fx_client.gd`, `fx_rules.gd` and `fx_codec.gd`), input, state stream, shop, level-up panels, menus, cursors, pause |
 | `ui/` | controls the mod adds to the game's screens (lobby, Co-op row, damage meter views) and helpers for cursors and scrolling |
 | `extensions/` | script extensions of game scripts (singletons, UI scenes, one effect, one weapon), and `script_backup.gd` for the Mod Loader's backups of them |
 
@@ -56,7 +56,9 @@ These facts explain many design choices below. They are stated here once.
 - **Signal order.** Godot 3 calls a signal's targets in order of object id, not in connection order.
 - **Input order.** `_input` runs in reverse tree order, so the last child of a scene sees an event
   first. A `FocusEmulator` that has a cursor marks every event that is not a co-op action as handled,
-  so on a co-op screen neither the GUI nor `InputService` sees mouse or unbound key events.
+  so on a co-op screen neither the GUI nor `InputService` sees unbound key events. Up to game
+  1.2.0.4 that held for mouse events too; since 1.2.0.6 an emulator lets mouse motion through and
+  holds back only a click over a gamepad player's panel ([The host's mouse](#the-hosts-mouse)).
 - **Multilevel calls.** Godot 3 calls `_input` and `_process` at every script level, the extension's
   level first.
 - **Freed objects.** The game's release build does not check for calls on null or freed objects: such
@@ -484,7 +486,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 
 | Command | Fields | What |
 |---|---|---|
-| `press` | `key` (Godot key name: `Enter`, `Escape`, `Right`, `A`) or `action` (its first key in the InputMap), `hold_ms`, `times`, `shot`, `shot_ms` | Key down, held at least 150 ms or `hold_ms`, up. The client's input reaches the host's game in samples, so a 3-frame tap can fall between them. Joining a co-op slot needs a hold (the scenarios hold 1500 ms; the join comes after about 0.7 s). With `shot`, a screenshot of that name `shot_ms` (default half the hold) into the hold: a join's progress. |
+| `press` | `key` (Godot key name: `Enter`, `Escape`, `Right`, `A`) or `action` (its first key in the InputMap), `hold_ms`, `times`, `shot`, `shot_ms`, `probe_ms` | Key down, held at least 150 ms or `hold_ms`, up. The client's input reaches the host's game in samples, so a 3-frame tap can fall between them. Joining a co-op slot needs a hold (the scenarios hold 1500 ms; the join comes after about 0.7 s). With `shot`, a screenshot of that name `shot_ms` (default half the hold) into the hold: a join's progress. With `probe_ms`, the screen's state that far into the hold, as `probe` in the result. |
 | `button` | `name` (node name) or `text` (its text, any case) | The last shown, enabled button of that name (popups come after the scene) gets the focus and accept; one that takes no focus gets `pressed`. |
 | `wait_for` | any key of the state, `timeout_sec` (30) | Until the state has every value: `scene` (the file's name, e.g. `coop_resume`, or its path), `players`, `resume_shown`, `lobby.members`; dotted keys look into nested values, numbers compare as numbers. Fails after the timeout with the state it saw. |
 | `query` | | Only the state. |
@@ -497,7 +499,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player. Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: a bonus kill in player 1's area as `Enemy.die` signals it (the poacher mark at the kill and the area's flash, then the area moves), `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -518,10 +520,18 @@ resync, `error`: the lobby error shown last, `LobbyMenu.last_error`, also after 
 `ProgressData.available_dlc_ids`; `borrowed`: available but not owned), `ref` (`BT_LOCAL_REF`:
 the other build this game runs, empty for this worktree's), `role`; on the title screen
 `frame_texts` (what the lobby frame's visible labels and buttons show, translated as drawn; empty
-without the frame); on the co-op resume screen
+without the frame); in co-op character selection `joining` (the holds whose progress shows),
+`join_hints` (the slots that show the game's hold-to-join hint) and `join_texts` (the mod's texts
+there while the host's player has not joined, translated as drawn); on the co-op resume screen
 `resume_shown` (the saved player shown), `resume_gold` and `resume_progress`; in a wave
-`wave_left` and `upgrades` (the level-up or crate panels are shown). A client's copy of a screen
-is the game's own scene, so its state reads the same way.
+`wave_left`, `upgrades` (the level-up or crate panels are shown) and `dig_sites`
+(`[x, y, dug_up, container]` of every dig site in one of main's containers), `poacher_zones`
+(`[x, y, owner, container]` of every Poacher hunting area, the same way), `poacher_marks`
+(`[x, y, areas flashing, container]` of every poacher mark shown since the game started, noted
+as it enters the tree: it lives 1 s, the flash a quarter of that) and `panels`
+(`[x, y, w, h, colours, mouse_filter, container]` of every `Panel` in a node of one of main's
+containers). A client's copy of a
+screen is the game's own scene, so its state reads the same way.
 
 Godot's headless build never flushes the input events `Input.parse_input_event` buffers (the
 desktop builds do it every frame), so in a headless game the director flushes them every frame;
@@ -830,7 +840,7 @@ after changed cursors: those wait for it (see [State stream](#state-stream)). Ev
 named so that the order does not matter for it: a gear element by its item, which resolves to
 nothing (the body stays pending) while the client's rows lack it, and the shop's item controls are
 the same nodes before and after a shop state. Shop and upgrades never overtake each other for a
-peer, because both go through one `RunParts.Sender` record.
+peer, because both go through one `RunSender` record.
 
 When the section closes, the host logs one line per client that was held, for example "Shop state
 held 3 times for X, longest 2001 ms (Steam's queue over 24 KB)".
@@ -849,9 +859,10 @@ Three things the game does not do by itself:
   the other msvcrt forms `1.#IND`, `1.#QNAN`, `1.#SNAN`). `JSON.parse` rejects all of them (error
   43), so the client loses the whole text. The
   game can make them (a stat divided by a stat gain of 0, for example), and its own save file has
-  the same problem. Every JSON text the host sends goes through `FiniteJson.to_text`: the run
-  parts (`RunCache.refresh`, `RunParts.entry`), `RunStateCodec.encode_json` (battle start, menus)
-  and a crate item's JSON. It looks for such a value in the printed text with two `find` calls (a
+  the same problem. Every JSON text the host sends goes through `FiniteJson.to_text`:
+  `RunStateCodec.encode_json` (menus) and a crate item's JSON. The run parts did until protocol 37;
+  since protocol 38 they are bin_keys and carry these values as they are (see
+  [bin_keys on the wire](#bin_keys-on-the-wire)). It looks for such a value in the printed text with two `find` calls (a
   bare token after `:`, `,` or `[`; one inside a string such as "banana" is none). Only on a hit
   it walks the value, replaces each NaN or infinite float with 0 in a copy, logs a warning per
   path (`p1.effects.stat_luck`, at most once a minute per path, at most 3 lines and a summary
@@ -893,12 +904,14 @@ have changed:
   hash differs, 4 levels deep, at most 6 ("shop run state changed without a change of its
   fingerprint: g0.weapons[0].dmg_dealt_last_wave, p0.effects.stat_max_hp; sent").
 
-The cache keeps text and ints only. It is dropped when its screen closes and on `lobby_left`.
+The cache keeps bytes and ints only (and, once a patch needs it, a part's decoded value). It is
+dropped when its screen closes and on `lobby_left`.
 
 ### Run state in parts
 
-`sync/run_parts.gd`. A run change sends only the parts of the run that changed, and only to peers
-that lack them.
+`sync/run_parts.gd` (the parts), `sync/run_sender.gd` (host), `sync/run_store.gd` (client),
+`sync/run_pipeline.gd` (the stages between them, see [Run state pipeline](#run-state-pipeline)). A
+run change sends only the parts of the run that changed, and only to peers that lack them.
 
 - **Split.** `RunParts.split` cuts the serialized dictionary into `c` (everything but
   `players_data`, which is replaced by its size), the parts of their own of `RunParts.OWN_PARTS`,
@@ -909,35 +922,40 @@ that lack them.
   `free_rerolls`, `item_steals`, `locked_shop_items`), which every reroll, buy, lock and steal
   changes, and `t` `tracked_item_effects`, which items count in the shop and pets during the
   battle under the level-up panels. Both are always there (`{}` when the run has none of their
-  keys). A part's id is `[hash(), length of its JSON text]`. `join` is the inverse; it and
-  `state_for` put `s` and `t` back through `Store.put_back` and give no run at all when one is
+  keys). A part's id is 63 bits of the MD5 of its bytes as sent and their size (until protocol 37
+  `[hash(), length of its JSON text]`). `join` is the inverse; it and
+  `state_for` put `s` and `t` back through `RunParts.put_back` and give no run at all when one is
   missing, so that no shop item or tracked value is dropped silently.
 - **Host.** After a serialization `RunCache.refresh` splits and hashes each part. Only a part whose
-  hash changed is printed and compressed. One `RunParts.Sender` (created in `mod_main.gd`, shared by
+  hash changed is encoded and compressed. One `RunSender` (created in `mod_main.gd`, shared by
   `ShopSync`, `UpgradesSync` and `BattleHost`) records per peer the ids it was last sent.
   `state_body` offers the cache, `state_patch` puts in the parts whose id differs from that peer's
   record (`run_for`), and `state_sent` commits them. A run in which nothing differs goes as `{}`.
+  Since protocol 37 a part the peer has another version of goes as a patch (see
+  [Patches on the wire](#patches-on-the-wire)).
 - **Forget.** `forget(peer)` makes the next send full. It runs on each provider's `peer_ready`, on
   `peer_removed` and on `lobby_left`, so a resync, a late joiner and a failed reliable send all get
   every part. `forget` is idempotent per idle frame, because a commit between the two providers'
   `peer_ready` calls must survive (signal order).
-- **Client.** One `RunParts.Store` for all sections. `accept_state` keeps the compressed parts by key
+- **Client.** One `RunStore` for all sections. `accept_state` keeps the compressed parts by key
   and id (the last two versions of each key) and fills in the ids of a `{}` run. A body that names a
   part the client has neither stored nor been sent logs a warning, asks the host for a resync and
   applies nothing. `state_for(ids)` decompresses and parses only parts it has not parsed. It runs
   `deserialize_run_state` on a deep copy of `c` with `s` and `t` put back (the game writes into
   its input) whose `players_data` holds only the players whose parts changed, and puts the
   previous `PlayerRunData` objects back for the others. `changed_players()` and `gear_changed(p)`
-  name what moved.
-- **Unreadable part.** A stored part whose JSON does not parse (a host without `FiniteJson`) is
-  marked as such: one warning with its key, id and the parse error, and it is never parsed again.
-  A resync would not help (the host sends the same text), so the sections keep the run they have,
-  as if it had not changed (`Store.has_unreadable`): the level-up panels and an open shop apply
+  name what moved. Patches are applied as their body arrives, a part that cannot be used is asked
+  for again, and a change of hot values only skips the deserialize (see
+  [Patches on the wire](#patches-on-the-wire)).
+- **Unreadable part.** A stored part whose bytes do not decode (until protocol 37: whose JSON did
+  not parse, a host without `FiniteJson`) is marked as such: one warning with its key, id and the
+  reason, and it is never decoded again. A resync would not help (the host sends the same bytes), so the sections keep the run they have,
+  as if it had not changed (`RunStore.has_unreadable`): the level-up panels and an open shop apply
   the rest of the body. A shop that is still to be entered has no run to keep and drops the body
   as before. An end-of-run screen whose run (`RunStateCodec`) does not parse shows the client's
   own run state when it has the host's players (`MenuPuppet._keeps_run`). Until 2026-11-23 the
   panels then showed nothing at all.
-- **Kept items** (`Store._kept_items`, issue #110). A changed player keeps the item objects of its
+- **Kept items** (`RunStore._kept_items`, issue #110). A changed player keeps the item objects of its
   previous `PlayerRunData` whose dictionary in the `g` part hashes the same (all of them when only
   `p<p>` moved); only the others go through `deserialize_run_state`. A crate item then deserializes
   one item instead of ~250. Weapons are always deserialized (few, and the player's effects are
@@ -955,7 +973,826 @@ with nearly every shop state.
 
 When the shop or the panels close, the host logs one line per screen, for example "Shop 40: 28
 states, 20 with run parts (501.9 KB: c 11, g0 5, ...), 8 view only (5.3 KB), largest 110.5 KB"
-(`Sender.close`).
+(`RunSender.close`).
+
+### Run state pipeline
+
+`sync/run_pipeline.gd`. The way of a run part from the host's serializer to a client's
+deserializer, one function per stage, so that each later change replaces one stage. Until
+2026-11-30 the stages were inline in `RunParts` (`entry`, `pack_all`), `RunCache.refresh` and
+`RunParts.Store._raw`; the split changed no byte and no behaviour.
+
+| Side | Stage | Today | Caller |
+|---|---|---|---|---|
+| host | `split(data)` | `RunParts.split` | `RunCache.update`, `pack_all` |
+| host | `compact(key, part)` | `g<N>` and `s` entries by id (`RunGearIds.compact_part`), only for a part whose hash changed | `RunCache.update`, `pack_all`, `RunSender._form` |
+| host | `shape(part)` | `RunPartCodec.key_shape`: a player's effects and active_sets with String keys | `RunCache.update`, `pack_all`, `RunSender._form` |
+| host | `encode(key, shaped)` | `var2bytes` (bin_keys, `RunPartCodec.to_bytes`) | `RunCache.update`, `entry` |
+| host | `id(bytes)` | 63 bits of the bytes' MD5 and their size | `entry` |
+| host | `entry(part, hash, bytes)` | `{hash, id, size, data, bytes}`, zstd once | `RunCache.update` |
+| host | `value_of(entry)`, `patch(old, new)` | the entry's bytes decoded once; a `RunDiff` patch (`STRICT`) between two of them | `RunSender._patch`, `RunCache.miss_paths` |
+| client | `decode(size, data)` | `RunPartCodec.decode`: zstd, size cap, `get_var` with objects off: `[value, ""]` or `[null, why]` | `RunStore._read`, `_apply_patch` |
+| client | `check(value, part, bytes)`, `check_sum` | a patched part against the host's bytes, `hash()` and MD5 (since R6 the MD5 over the base's chunks, `tree_sum`) | `RunStore._apply_patch` |
+| client | `expand(key, raw)` | entries by id expanded (`RunGearIds.expand_part`); `expand_patched` for a patched part | `RunStore._raw`, `_apply_patch` |
+| client | `join(parts)` | `RunParts.join` | the replay's parts check |
+
+`RunCache.update(data)` is `refresh`'s part loop on its own, after the game's serialize: the run
+state replay calls it with captured states. `RunStore.state_for` joins only the players whose
+parts changed (`RunParts.put_back`, `RunParts.merge`) and keeps the others.
+
+**Measuring it.** The dev mod `dev/einfluffles-RunStateReplay` replays run states captured from
+real saves (wave to wave, the real co-op shop, the level-up panels) through `RunCache`,
+`RunSender` and `RunStore` and reports bytes, host and client times and exactness per state
+([Run state replay](../../../docs/testing.md#run-state-replay)). Exact means equal under the
+oracle (`run_oracle.gd`): the host's serialized state deserialized and serialized again as a
+client's game would, against the client's state serialized again, compared as parsed structures.
+Text cannot be compared: after a deserialize the game keeps int keys next to the string keys of
+`active_sets`, and `JSON.print` prints such a key twice. The `run_oracle` suite runs the oracle and
+both screen sequences on a fixture run with both DLCs, a cursed item, a mutated item, a weapon with
+`dmg_dealt_last_wave` and another mod's item with a field of its own (`run_fixture.gd`).
+
+Measured on the user's saves (endless wave 40 to 41, 2 players, Kozmik-CosmicPotato and both
+DLCs), Docker, stock Godot 3.6: see [Measurements](#12-measurements-and-session-findings).
+
+The stages that come next each have a section below; until their code lands they are empty.
+
+#### Patches
+
+`sync/run_diff.gd`, a library: `RunSender` and `RunStore` send parts as patches with it (see
+[Patches on the wire](#patches-on-the-wire)), R5 diffs key-shaped data. `diff(old, new, mode)` gives the patch from old to new (null when they are
+equal), `apply(base, patch, mode)` the patched copy of base (null when the patch does not fit),
+`try_apply` the same as `[value, ""]` or `[null, why]` (a patch can make a value null, and R4's
+"part needed" log wants the reason), `top_keys(patch)` the top-level keys a dictionary patch
+touches (for R4's hot values). Ported from PoC 1's `poc_diff.gd`
+(`docs/proposals/run-state-delta-poc.md` on the branch `poc/run-state-delta`).
+
+| Node | Meaning |
+|---|---|
+| `["=", value]` | the value replaced |
+| `["d", {key: node}, [removed]]` | a dictionary: these keys patched, or added at the end in this order; these removed |
+| `["a", [[index, node], ...]]` | an array of unchanged size: these elements patched, indices strictly ascending |
+| `["x", start, deleted, [values]]` | an array splice (an append is `["x", size, 0, [...]]`) |
+| `["m", [[start, deleted, [values]], ...]]` | several splices, starts in base's indices, each at or after the end of the one before (since protocol 38) |
+| `["e", [[index, node], ...], [[start, deleted, [values]], ...]]` | an array's edits: elements patched as in `"a"` and splices as in `"m"`, both in base's indices; no patched index inside a deleted range; a splice that starts at a patched index inserts before that element; neither list empty (since protocol 40) |
+
+**Modes.** The caller picks one, the same for `diff` and `apply`:
+
+- `AS_JSON`: values as their JSON text has them. An int equals a float of its value, NaN equals
+  NaN, a key is its name (`str(key)`). A dictionary with both 1 and "1" (the game's `active_sets`
+  after a deserialize) counts as `JSON.parse` reads its text: the later value at the earlier
+  place. Patch keys are names, and an index may be a float with an int's value (`JSON.parse`
+  gives floats). For the client's parsed copy of a part and the host's parse of its own text (R4).
+- `STRICT`: types and bits. 1 is not 1.0, a key is itself (1 and "1" are two keys); a NaN equals
+  a NaN of the same bits (`INF - INF` is `...f8ff`, `NAN` `...f87f`: not equal). Patch keys are
+  the keys, indices ints. For data that travels with `var2bytes` (R5).
+
+In both, -0.0 is not 0.0 (`JSON.print` prints "-0"), and any value that is not a number, string,
+bool, dictionary or array (a pool array, a vector) is compared by its `var2bytes` and replaced
+whole. The order of a dictionary's keys counts, because R4's client checks `hash()` of its
+patched copy and Godot's dictionary hash follows the order. A patched dictionary keeps base's
+keys in place, appends the added ones and drops the removed ones. When that does not give new's
+order (a key moved, or removed and added again), the patch replaces the dictionary whole.
+
+**Arrays.** Between the longest common start and end of two lists, `diff` looks for the shortest
+edit script of removals and insertions over the elements' `hash()` (Myers' algorithm), giving up
+past `MAX_EDITS` (16) edits, so its work is at most the lists' sizes times 16; the elements it
+keeps are confirmed equal in the mode. It sends that script as splices when they send fewer
+values: for lists of equal size when the edits are no more than the elements whose hash moved,
+for others when they insert fewer values than one splice between the common start and end would.
+Else lists of equal size are patched element by element (one changed item gets a deep patch), and
+others get that one splice. The game removes an item from the middle of a player's list and
+appends another at the end when an item is consumed on a reroll (`replaced_by`,
+`base_shop.gd` 475), mutates at the end of a wave, hatches a dino egg or duplicates an item on a
+buy: until protocol 37 the list kept its size, every later element differed by one place, and the
+whole gear part went again (about 11 KB and 11 ms on a client late in a run, and about 35 ms on the
+host for the diff it threw away). Now that is `["m", [[i, 1, []], [size - 1, 0, [new item]]]]`.
+
+**Edits (protocol 40).** In a hunk of that script that removes and inserts, `diff` pairs as many
+removed elements with inserted ones as the smaller count, in order: aligned at the hunk's start
+(first with first), or at its end when that pairs more. A pair goes as a patch of the element when
+both are containers of one type, the patch does not replace the value, and its bytes are under
+half of the new element's (the rule parts follow); a patch it does not take does not count toward
+`MAX_NODES`. The rest of the hunk stays splices around the patched places, and the node is `"e"`
+(`"a"` when no splice is left). The case that matters is a buy by a player with a Tumor: a
+mutation removes the Tumor and appends the grown one after the bought item
+(`RunData._add_mutation_to_tumor`), so the hunk is `[Tumor] -> [item, new Tumor]`, which only the
+end alignment pairs (the splice that inserts the item then starts at the Tumor's index). Until
+protocol 39 the new Tumor went whole in that splice (about 22 KB decoded late in a run, and once
+the Tumor outweighed the rest of the compact gear part, the whole part); now it is a patch of its
+changed fields. A Tumor that was not last before the buy moves across the list, which the node
+cannot express: it still goes whole. The pairing knows nothing of items: a wrong pair only costs
+bytes, since every client reader takes a patched element's new value whole.
+`RunDiff.edit_steps(node, size)` checks an `"e"` node against a list's size and gives its steps
+(keep a range of base, patch one element, insert a splice's values); `apply`,
+`RunPipeline.patched` (the check's byte chunks), `RunPipeline._list` (expanding only the touched
+entries) and `RunApply._list_step` (kept items, weapons and effect objects) all follow those
+steps, so all read one node alike. An older client refuses the unknown tag and asks for the part
+whole, which is why the protocol moved.
+
+**What `hash()` does not see.** `diff` skips an unchanged subtree by `hash()` and then confirms
+with `var2bytes` of both, all in native code. The PoC trusted the hash, which is weak (each case
+is a check in the suite):
+
+- `true` and 1, and `null`, `false` and 0 all hash alike. `null` and `false` collide in parsed
+  JSON too.
+- -0.0 and 0.0 hash alike.
+- Ints are cut to 32 bits: `hash(1) == hash(4294967297)`.
+- Containers combine linearly: `hash([1, 0]) == hash([0, 33])`. On the suite's random pairs, hash
+  alone missed a change in 2 of 4000.
+- A second hash over `var2bytes` does not close this. `var2bytes(true)` and `var2bytes(1)` are
+  both 8 bytes, and `hash()` of a `PoolByteArray` is the same linear djb2:
+  `hash(var2bytes([8449])) == hash(var2bytes([2]))`.
+
+So a check by `hash()` of a patched part is a bug detector, not a proof. What R4 and R5 should
+compare:
+
+- **Both:** the id of the base version the patch was made against, sent with the patch and
+  compared with the one the client stores. A patch for another base is never applied.
+- **R4:** `hash()` of the result against the host's hash of its parse of the new text, recording
+  the blind spot (a wrong patch that leaves `null` where `false` belongs passes).
+- **R5:** MD5 through `HashingContext` over `var2bytes(result)` plus `hash(result)` (done since
+  protocol 38, see [bin_keys on the wire](#bin_keys-on-the-wire); `[hash(bytes), size]` was
+  dropped: it collides on plain int changes, which is why the part ids are taken from the MD5 as
+  well). Costs on a 700 KB part measured in the gate review: `var2bytes` 6.8 ms, `hash` 0.8, MD5
+  0.8, SHA-256 1.8.
+
+**From the network.** `apply` never changes base. It copies only the containers on patched paths
+and shares every other subtree with base, and the values of `=` nodes with the patch. Element
+indices must ascend, so no element is patched twice and each container of base is copied at most
+once: the work is that of the containers the patch touches plus the patch itself. (Without that
+rule a 102 B patch that sets an element to a 200000 element array and then patches it 10000
+times took 20 s, and 99990 patches of one 5000 key dictionary 118 s.) It returns null, and
+`try_apply` the reason, without a script error, for: a node of another shape or tag, an index that
+is not ascending, not an int (or in `AS_JSON` a float with an int's value) or out of range, a
+splice with a negative start or count or one past the end, a dictionary patch for an array (or the
+reverse, or for a scalar), a key to remove that base lacks or that is also patched, a key that is
+not a name in `AS_JSON`, nodes nested deeper than 64, or more than 100000 nodes. `diff` stays
+inside those limits. At depth 64 it replaces the value, and past 100000 nodes it replaces the
+whole value. `same()` compares containers nested deeper than 64 levels by their `var2bytes`.
+
+**Cost** (`run_diff` suite, `tools/check.sh` container): one changed leaf in a 400 KB `g` part
+gives a patch of 101 B of text (280 B as `var2bytes`). The diff takes about 12 ms in either mode,
+mostly hashing and `var2bytes` of the unchanged items. Applying it takes under 0.1 ms. Over the
+fixture run's shop and level-up sequences, about 480 KB of changed parts become about 80 to 90 KB
+of patches. Most of that is shop buys, where a whole new item is spliced in (R2's items by id make
+those small).
+
+#### Items by id
+
+`sync/run_gear_ids.gd`, a library the pipeline's `compact` and `expand` of `g<N>` and `s` use
+since protocol 37 (see [Patches on the wire](#patches-on-the-wire)). Most weapons and items of a run print the same JSON as the game's own
+resource of their id, so an entry of a gear part (`weapons`, `items`) or of the shop's offered and
+locked items (`[item, wave value]` per player) travels as:
+
+| Form | When |
+|---|---|
+| `[my_id]` | it prints the same JSON as the base of `my_id` |
+| `[my_id, set]` | these top-level fields differ from the base or are new (new ones follow the base's fields, in `set`'s order) |
+| `[my_id, set, removed]` | and these fields of the base are missing |
+| the dictionary | no resource has the id, the peer asked for the id in full, a non-String `my_id` or field name, fields in an order the forms above cannot give |
+| `[0, value]` | an entry that is an Array already (the game never makes one) |
+
+Strings and null pass unchanged. The patch is on top-level fields only: a cursed or mutated
+item's effects differ as a whole (every value scaled, effects replaced), so a deeper patch gains
+little. A field counts as the base's when `var2bytes` of both is equal or both print the same
+JSON: a run loaded from a save has floats where the resource has ints, which print alike.
+
+**The base** of an id is the resource of `ItemService` (items, then weapons, then characters),
+serialized after `EffectArgs` gave its effects their custom args. The items of a run share their
+effect objects with the resource (`Resource.duplicate` copies the effects list, not the effects),
+and `Effect.get_text` adds the custom args to the shared effect the first time a text is shown;
+settled up front, the base is the same whether a side has shown the text or not. Each side takes
+a base once per id and session and keeps it as a snapshot, so a later change of the resource
+changes nothing that side encodes or expands.
+
+**Different game data.** `base_check(my_id)` is `[hash, size]` of `var2bytes` of the base as a
+client parses it (`var2bytes` tells null from false and 0.0 from -0.0, which `hash()` of the parsed
+base does not; a platform that prints a float otherwise parses another base, and the check sees
+it). The host announces it once per id and peer (`ids_in`, `checks`); the client's `accept` keeps
+the ids whose own base checks the same and returns the others (another mod version, a missing
+mod, a resource changed at run time), which the host then sends that peer in full (`full_ids` of
+`compact_part`). `expand_part` never expands an id it has not accepted: it returns
+`{value: null, need: [ids]}`, and a malformed entry `{value: null, error}`. Ids are looked up in
+an index of `ItemService`'s lists built once per instance; `accept` refuses the ids past 8192 in
+one call without looking them up, and the caller caps the ids per announcement.
+
+**Caches.** One instance per side and session: bases, the host's encodings (keyed by `var2bytes`
+of the item, so a hit is an equal item, never a hash collision), the client's expansions and the
+accepted ids, each at most 8192 entries, the encodings and expansions also at most 16 MB of keys;
+`clear()` empties them. What `expand_part` returns shares nothing with the decoded part or the
+caches (entries by id, full entries, `[0, value]`, the part's other fields and the shop's wave
+values are all copies): the game keeps references into what it deserializes (`ItemData.tags` for
+one), and the caller may keep the decoded part as a patch base. A container nested more than 64
+levels deep in an entry or a part's other field is malformed: `var2bytes` fails past 1024 levels
+(a script error in a debug build, its error text as the result in a release build), `hash()` and
+`duplicate()` past 100.
+
+**Measured** on the user's late saves (Docker, both DLCs and the three Kozmik mods, the replay's
+three sequences, 30 states): exact under the oracle on every state; of 467 to 486 entries per
+state 215 to 222 are `[my_id]`, 121 to 130 cursed and 115 to 120 mutated entries are patched, 15
+to 17 others (a weapon with `dmg_dealt_last_wave`, items whose effects differ from the resource);
+gear and shop text 46 to 47% of the full text (713 to 749 KB to 331 to 353 KB). Host: 91 to 98 ms
+for the first compact of a session (every base taken), 14 to 18 ms per full state after (about
+30 us per entry even when cached: skip unchanged parts). Client: the first `accept` 47 to 50 ms
+(every base taken; in the replay the host had settled the shared effects already), later ones 2
+to 3 ms; expand 14 to 20 ms per full state (the copies and the depth check). The `run_gear_ids`
+suite rounds every weapon, item and character of `ItemService` with both DLCs (689) and a cursed
+copy of each that can be cursed (614) through print and parse, and the fixture run to an exact
+client state.
+
+#### Part encodings
+
+`sync/run_part_codec.gd`. A run part as bin_keys bytes and back, what `RunPipeline.encode` and
+`decode` use since protocol 38 (see [bin_keys on the wire](#bin_keys-on-the-wire)). Protocol 37's
+`JSON` format (FiniteJson text) was a second format here until R5's review; only the
+`run_part_codec` suite keeps it, for comparisons.
+
+| Format | Host (`encode`, `to_bytes`) | Client (`decode`, `from_bytes`) |
+|---|---|---|
+| JSON (protocol 37, the suite only) | `FiniteJson.to_text`, UTF-8, zstd | zstd, the depth guard (`JsonDepth`), `JSON.parse` |
+| bin_keys | `var2bytes(key_shape(part))`, zstd | zstd, `StreamPeerBuffer.get_var(false)` |
+
+`encode(part, key)` returns `{size, data}` (`RunStateCodec.pack`'s shape); `to_bytes` is
+the uncompressed half, so a part id can be taken from the bytes sent (`shaped`: the part went
+through `key_shape` already). `decode(payload)` and `from_bytes` return `[a Dictionary or
+an Array, ""]` or `[null, why]`.
+
+- **Why key_shape.** `var2bytes` keeps dictionary keys as they are, and
+  `PlayerRunData._deserialize_effects` reads a player's effects by String keys (`key is String`,
+  then `"extra_enemies_next_wave" == key`). With the host's int keys a debug build stops with a
+  script error there, and the game's release build reads every effect under the previous key's hash:
+  no error, wrong effects (on the user's saves 9 or more oracle paths per state). `key_shape` gives
+  string keys only to a player's `effects` (nested dictionaries too) and `active_sets`, as JSON
+  does, and copies only those. Every other dictionary the game reads either has string keys already
+  (items, weapons, effects) or has its keys cast by the game (`tracked_item_effects` through
+  `Utils.convert_dictionary_to_hash`, `time_shifter_wave_mapping` through `int()`). Everything else
+  keeps its type: ints stay ints, floats keep every digit, NaN and inf stay (JSON sends 0).
+- **What decode guarantees:** no script error, nothing instantiated, the size capped. The declared
+  size is capped (`MAX_SIZE`, 4 MB since protocol 38, 8 MB before) and must match the
+  decompressed bytes; objects
+  are off (an object comes back as an `EncodedObjectAsID` at most, and a top-level one is
+  refused); bin_keys stops at 1024 levels of nesting; only a Dictionary or an Array is a value.
+  (`JSON.parse` has no depth limit: a few hundred thousand `[` overflow the stack and crash the
+  client; protocol 37's JSON parts were checked first, `JsonDepth`.) Not guaranteed is time:
+  dictionary keys that collide in their hash make the engine's decoder quadratic (the bounds R5
+  chose: [bin_keys on the wire](#bin_keys-on-the-wire)). `bytes2var` is not used on received
+  bytes: on
+  bad bytes it is a script error that ends the calling function in a debug build and returns the
+  error text as a String in the release build. `StreamPeerBuffer.get_var` runs the same decoder
+  behind a 32-bit length and returns null in both (0.1 ms for a full state).
+- **Survey** (off by default, `set_survey(true)`; the run state replay's `REPLAY_SURVEY=1` prints
+  it, [Run state replay](../../../docs/testing.md#run-state-replay)). On encode, logs each place where JSON
+  would have changed the host's data and bin_keys keeps it: a non-string key outside `key_shape`'s
+  places and `CAST_KEYS`, a value of a type JSON lacks (Vector2, Object, pool arrays). Each path
+  once per game, 256 at most. Nothing on the fixture run nor on the user's saves with the three
+  Cosmic Potato mods.
+
+The `run_part_codec` suite runs every part of the fixture run (both DLCs, cursed, mutated and
+foreign-mod items), and of a run state the host deserialized, through both formats, deserializes
+and serializes again: equal to the JSON path under the oracle. It shows that raw `var2bytes` leaves
+594 int keys where the game reads Strings (the game's deserializer runs on it only in a release
+build, where it must make the oracle fail), that NaN and inf survive bin_keys and the game keeps a
+NaN xp, that a decoded part encodes to the same bytes, and that cut, random, oversized and 2000-deep
+input, objects and wrong types decode to null without a script error.
+
+Measured on the game's engine (`BrotatoLocal.exe`, release build) with the user's four saves (endless
+wave 40 to 41, 2 players, 276 to 288 and 166 to 172 items, both DLCs and the three Cosmic Potato
+mods), all parts of a state, medians of 4 states x 9 runs: host hash and encode 37.8 ms (JSON) to
+14.6 ms (bin_keys), client decompress and decode 17.6 ms to 7.5 ms, 827.6 KB to 1322.8 KB raw and
+60.0 KB to 75.4 KB zstd (+26%). Exact under the oracle on every state in both formats.
+
+#### Patches on the wire
+
+`sync/run_sender.gd` (host), `sync/run_store.gd` (client), protocol 37. A part a client has another
+version of travels as a patch against that version, gear and shop entries travel by id, and a
+change of a player's hot values only is set on its `PlayerRunData` without a deserialize. Parts
+and patches were JSON text in protocol 37 and are bin_keys since protocol 38 (the differences:
+[bin_keys on the wire](#bin_keys-on-the-wire)).
+
+**Wire.** The body's `run` is `{ids, parts, bases}`, or `{}` when nothing differs from what the
+peer was last sent.
+
+| Field | Content |
+|---|---|
+| `ids` | every key of the run with its id, as before |
+| `parts[key]` whole | `{size, data}`: zstd of the part's bytes (bin_keys) as `RunPipeline.compact` made it (entries by id) |
+| `parts[key]` patch | `{size, data, base, check, md5}`: zstd of a `RunDiff` patch's bytes (`STRICT`) from the version `base` (an id) to the new one; `check` is `hash()` of the new part as a client decodes it, `md5` the MD5 of its bytes (protocol 37: `{size, data, base, check}`, JSON and `AS_JSON`) |
+| `bases` | `{my_id: base check}` for the ids the parts name that this peer has no check for yet (`RunGearIds.base_check`), at most 1024 per run; more go to that peer in full |
+
+New message `RUN_NEED` (client to host): `{keys, full}`, the parts the client dropped (the host sends
+them whole) and item ids it needs in full.
+
+**Host: what a peer has.** `RunSender` keeps per peer and key the form of the part it was sent (a
+`RunCache` entry, or the peer's own variant of one, below). `run_for` diffs the client's view of
+that form (its bytes decoded) against the new form's and sends the patch when its bytes are under
+half the part's, else the part whole. A patch is made once per pair of forms (two peers on the same
+version share it; peers on different versions each get their own). `commit` records the forms and
+the announced ids, and it runs right after the body went to Steam: `state_sent` in the stream,
+directly after `_send_battle_start`'s send. So a body that is never sent is never recorded:
+
+- a heavy section held by Steam's queue builds no body for that peer at all (`_unheld` runs before
+  the provider is asked), and the peer stays dirty: its next body is made against what it has;
+- the stream has no queue of built bodies to coalesce: a held or dirty peer gets the state current
+  at its next check, and a pending body on the client that a newer one replaces was ingested as it
+  arrived anyway (`accept_state`);
+- `message_for` builds without sending (tests);
+- a reliable message Steam accepted is delivered in order or the send fails, which queues a full
+  resync (`Session._on_send_failed`).
+
+Late join, resync and `peer_ready` forget the peer: every part whole and every base check again (the
+ids the peer gets in full stay until it leaves).
+
+**Client: applying.** `RunStore.ingest` (from `accept_state` and `BattleRun.take`, as each body
+arrives, in order) applies a patch to the decoded value of its base and stores the result under the
+new id. Every way this can fail drops the part and asks for it again with one `RUN_NEED`, until a
+whole part of that key arrives: the base is not stored, its bytes or the patch's do not decode
+(nested too deep among them), the patch is malformed or does not fit the base
+(`RunDiff.try_apply`'s reasons), the check or the base id is missing, or the result is not the
+host's (`RunPipeline.check`: the MD5 of its bytes and `hash()`). A part whose entries cannot be
+expanded (an id whose base differs here, below) is dropped and asked for the same way, with those ids
+in `full`. The host forgets that key for the peer and marks the shop and the level-up sections dirty
+for it when they are active (`StateStream.resend` asks the provider for its key at once, not the
+last check's): the next body carries the part whole. A key asked for without ids (a refused patch)
+goes to that peer whole, never as a patch, until a screen closes (`RunSender.close`) or the peer
+is forgotten: a part that holds an Object decodes to an `EncodedObjectAsID` that never encodes to
+the host's bytes, and each of its patches would cost a refusal, a `RUN_NEED` and the whole part
+anyway. With neither active (the body was a
+`BATTLE_START`, or the screen closed meanwhile) it queues a full resync for that peer, which sends
+`BATTLE_START` again with every part whole. A shop or panels body that lacks only parts asked for
+less than 3 s ago waits for them; any other missing part, or one asked for longer ago, still asks
+for a full resync (`RunStore.take`). A `BATTLE_START` never waits: no screen resends it, so a part
+it lacks, or one dropped when its run is read, asks for a full resync at once (`BattleRun`); a
+run that is complete and readable but makes no run state asks once per run, then only logs. A part
+over `RunPartCodec.MAX_SIZE` is never stored, and a resync brings the same bytes again (or nothing,
+as the host counts it as sent): it asks for a resync once per key and id, then only logs. A
+client's resync asked for within a second of the last one goes out when the second has passed
+(`Session.process_resyncs`), instead of being dropped. The host logs a warning per request ("Peer
+... asked for run parts [p0] again ...", at most one per peer every 10 s with the count of the
+others), the client one per dropped part with the reason; a clean session has none.
+
+A whole part replaces a stored version of the same id that patches made or whose bytes differ (a
+resync then mends what `hash()` let through, and a peer's variant replaces the shared text); an
+identical one keeps what it parsed. A run ingested again later (`ids_for`: a
+body that waited while newer ones arrived, or one fed to a section directly) keeps the newest
+version first: its parts go right behind it, a patch of it that no longer fits asks for nothing,
+and an open request stays open. `RunSender.commit` records only an offer of its own idle frame, so
+a `run_for` whose body never went out is not recorded by a later send.
+
+**What the check does not see.** In protocol 37 the patched copy was compared by `hash()`, which
+does not tell `null` from `false` or `0`, `true` from `1`, `-0.0` from `0.0`, ints past 32 bits
+apart, and mixes containers linearly (see [Patches](#patches)): a wrong patch that left `null` where
+`false` belongs passed, and the client kept that value through later patches until one rewrote it
+or the part came whole. Since protocol 38 the client also compares the MD5 of the result's bytes
+(`var2bytes` tells those apart), so such a patch is refused (the `run_delta` suite forges one).
+The base id is compared exactly, so a patch is never applied to another version; ids are taken
+from the MD5 too (`[hash, size]` of the bytes, R5's first id, was the same for gold 1000 and 9447:
+the client kept 1000).
+
+**Items by id.** `RunCache.update` compacts a part only after its hash changed (R2 measured 30 to 44
+us per entry even when cached), so an unchanged part costs no compaction. The host announces a base
+check once per id and peer, with the first part that names it. A client whose own base differs (a
+resource changed at run time, another version of a mod) cannot expand that entry: it asks for the
+part again with the id in `full`, and from then on the host sends that peer a variant of every part
+naming such an id: the entry's text parsed, expanded with the host's own bases and compacted again
+with the peer's full ids, under the same part id. Only such peers pay for variants. The host takes
+only ids of at most 128 characters that a part it offers or the peer holds names, so a client
+cannot make it build variants for ids of its own choosing.
+
+**Expanding a patched part.** A patched gear or shop part is expanded from its base's expansion:
+only the entries the patch touched go through `RunGearIds.expand_part`, the rest are shared with the
+base's (`RunPipeline.expand_patched`). Everything the store keeps is read only; `state_for` hands the
+game deep copies, as before. The `run_delta` suite compares each such expansion with a whole one.
+
+**Hot values.** A `p<N>` patch whose top-level keys are all in `RunStore.HOT` (`gold`, `current_xp`,
+`current_level`, `current_health`, `max_health_end_of_wave`, `meca_parts`, `chal_recycling_current`,
+`consumables_picked_up_this_run`, `curse_locked_shop_items_pity`, `remaining_ban_token`,
+`ban_token_last_gain_wave`) records the version it was made from. When `state_for` meets a player
+whose gear did not change and whose part goes back to the version it last built that player from
+through such patches only (up to 8), it sets those values on that `PlayerRunData` and does not
+deserialize it. `_set_hot` sets each one as `PlayerRunData.deserialize` (game 1.2.0.4 and 1.2.0.6)
+sets it on a new player: `int()` for gold, level, health (10 without the key),
+`max_health_end_of_wave` and meca parts (0 without them), the parsed value for xp,
+`chal_recycling_current` and `consumables_picked_up_this_run`, the pity count or 0, the ban tokens
+only with `uses_ban` (else 0), the wave of the last token gain (game 1.2.0.5 on: `int()`, -1
+without the key; `RunData.on_wave_end` sets it with the token, so the two move in one patch). A
+part that lacks a key deserialize reads without a check goes the full way, as does every other
+change. The player still counts as changed
+(`changed_players`), its gear as unchanged. A mod that derives other state from these values inside
+`PlayerRunData.deserialize` would not see the change; none of the known ones does.
+
+**Depth guard** (`sync/json_depth.gd`). `JSON.parse` has no depth limit. Every JSON text a client
+parses from the host is refused when it nests more than 256 arrays or objects deep, before it is
+parsed: run parts and patches in protocol 37 (`RunPipeline.decode`; since protocol 38 they are
+bin_keys, whose decoder stops at 1024 levels), the menus' run state (`RunStateCodec.parse`), a
+crate item's text (`UpgradesSync._show_item`). `JsonDepth.within` takes escaped backslashes
+and quotes out, then all but brackets and quotes, then strings, then runs passes that each remove
+the bracket groups up to 8 levels deep; a run of more opening brackets than the passes left can
+remove is refused at once. Only native string functions and regular expressions run over the text,
+no script loop. A late run's parts nest at most 16 levels (a patch adds two per level of its path).
+Cost: about 2 ms for a late gear part as sent (131 KB, whose `JSON.parse` takes 3 ms); a patch is a
+few hundred bytes. 200000 levels are refused in 3 ms.
+
+**Memory.** The host keeps per peer and key one form (its bytes, compressed data, its decoded value
+once a patch needed it, and the patches made to it, by the serial of their base so that no form keeps older
+ones alive), shared between peers on the same version. The client keeps two versions per key as
+before; a patched version shares its unchanged subtrees with its base, in the parse and in the
+expansion.
+
+**Measured** in protocol 37 (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6, other
+checks running on the same machine; the acceptance numbers in the plan need the maintainer's
+saves; protocol 38's: [bin_keys on the wire](#bin_keys-on-the-wire)). On the
+fixture run (both DLCs, cursed, mutated and foreign-mod items): every state of the three sequences
+exact, none asked for again; the shop's later states 76.5 KB to 13 KB, the level-up panels' 28.3
+KB to 4.8 KB. On the fixture with a late run's gear (240 items per player, every other one cursed,
+the same seeded states before and after; before: one replay, after: the median of 5, whose first
+replay also runs the oracle and is slower):
+
+| sequence | later bytes | host ms later | client parse ms later | client deserialize ms later |
+|---|---|---|---|---|
+| saves (wave to wave, 3) | 80.4 KB to 2.1 KB | 42.2 to 66.3 | 21.9 to 1.6 | 27.4 to 12.7 |
+| shop (16) | 194.6 KB to 30.9 KB | 129.2 to 143.1 | 66.1 to 34.1 | 111.2 to 57.4 |
+| level-up panels (10) | 91.9 KB to 4.8 KB | 69.2 to 78.8 | 21.1 to 3.1 | 67.0 to 29.5 |
+
+An xp step: 7.3 KB to about 500 B, and 0.7 ms on the client (parse and set). Two things keep the
+shop's parse high on this run. Twice (a reroll, a buy) the game removes an item from the middle of
+a player's list and appends at the end: the list keeps its size, so `RunDiff` patches it element by
+element, and every element after the removed one has moved by one place. That patch is not under
+half the part, so `g<N>` goes whole (about 11 KB and 11 ms each). Protocol 38 sends that as
+splices ([Patches](#patches), "Arrays"). And the base checks of ids the shop offers for the first
+time in a session (about 0.5 ms per id here, 4.2 ms over the sequence; the replay's client is new
+for every sequence).
+
+#### bin_keys on the wire
+
+`sync/run_pipeline.gd`, `sync/run_part_codec.gd`, `sync/run_cache.gd`, `sync/run_sender.gd`,
+`sync/run_store.gd`, protocol 38. Run parts and patches travel as bin_keys
+([Part encodings](#part-encodings)) instead of JSON text: the host prints no JSON for run parts,
+and a client decodes the engine's binary format instead of parsing text.
+
+**Host.** `RunCache.update` compacts a part whose hash moved, gives a player's `effects` and
+`active_sets` String keys (`RunPipeline.shape`, `key_shape`), encodes that with `var2bytes`
+(`RunPipeline.encode`, `to_bytes` with `shaped`, so nothing is shaped twice) and compresses it. A
+part's id is 63 bits of the MD5 of the bytes sent and their size (`RunPipeline.id`; MD5 through
+`HashingContext`, about 0.3 ms for a late gear part, only for a part whose bytes changed); a part
+whose hash moved and whose bytes did not keeps its id (`bytes == old.bytes`). Not `hash()` of the
+bytes, the plan's choice: it is linear djb2, so an int that moves by a multiple of 8447 keeps hash
+and size (`{"gold": 1000}` and `{"gold": 9447}`), and the client kept gold 1000 (or moved its
+version of 1000 back to the front after 5000). A part a client would refuse (over 4 MB or 4096
+entries by id, or more than `MAX_KEYS` parts, below) is logged as an error once per screen.
+
+**What the host diffs.** Deviation from the plan, which had the host diff the key-shaped data it
+encoded: the host diffs (`STRICT`) the values a client decodes from the entries' bytes
+(`RunPipeline.value_of`: decoded once per entry when a patch first needs it, then kept). The
+serialized run shares containers with the game's own data, and the game changes some of them in
+place later: `RunData.get_state()` copies `elites_spawn` shallowly, and an elite camp's roll sets
+`elites_spawn[index][2]` (`run_data.gd` 1230). A kept copy of what was encoded would change with
+it, and a later patch made from it would be wrong (refused by the client and sent whole). Decoding
+a late gear part as sent (213 KB) takes 1.4 ms (a deep copy 0.85 ms, `JSON.parse` of its text about
+3 ms before), once per version. `hash()` of a part as encoded and of its decoded copy are equal on
+every part of the fixture run, whole and by id, and the decoded copy encodes to the same bytes
+(`run_part_codec` suite), so the host's `hash()` is that of what it sent either way.
+
+**Patches.** `{size, data, base, check, md5}`: zstd of `var2bytes` of a `RunDiff` patch
+(`STRICT`, so a player's `effects` and `active_sets` are addressed by the String keys `key_shape`
+gives), sent when its bytes are under half the part's; `check` is `hash()` of the new value, `md5`
+the MD5 of its bytes. `md5` is sent beside the id because a peer's variant of a part (ids in full,
+[Patches on the wire](#patches-on-the-wire)) has the part's id but bytes of its own. A diff that
+finds no difference between versions whose bytes differ sends the part whole (`STRICT` compares
+NaNs by their bits since the review: `INF - INF` and `NAN` differ, and a null diff went out as a
+patch the client refused).
+
+**Client check** (`RunPipeline.check`). The patch is applied (`STRICT`) to the decoded base, and the
+MD5 of the result's bytes must be the host's and its `hash()` the patch's check; anything else asks
+for the part whole (`RUN_NEED`). (A `[hash, size]` of the bytes was checked as well until the
+review: MD5 covers it, and it saved 0.15 ms per late gear part.) `var2bytes` tells apart what `hash()` does not
+(`null` and `false`, `true` and 1, -0.0 and 0.0, ints past 32 bits), so protocol 37's blind spot is
+closed: the `run_delta` suite forges a patch that leaves `null` where `false` belongs, which hashes
+as the host's part, and the client refuses it. For a dictionary patch the result's bytes are put
+together from the base's entries (each top-level key's `var2bytes` of key and value, kept per
+version): only the patched entries are encoded. Since R6 one level deeper and without joining
+them (`RunPipeline.tree`, `patched`, `tree_sum`, see
+[Partial apply on a client](#partial-apply-on-a-client)). The suite checks that this gives
+`var2bytes`' bytes for every part of the fixture run. Costs on a late gear
+part (213 KB, `tools/check.sh` container): `var2bytes` 1.9 ms, `hash()` 0.13 ms, MD5 0.3 ms. An xp
+step of a late player part: 1.1 ms on the client the first time (its base's entries are encoded),
+0.4 ms after.
+
+**Values on the client.** Exactly what the host encoded: the suite compares every part a client
+holds with the host's (`STRICT`). Ints stay ints (the counters of part `c`, the shop's reroll
+counters and wave values, which the game's `BaseShop` reads from `saved_run_state`), floats keep
+every digit, NaN and inf arrive as they are (JSON sent 0): the client runs with the host's values
+where it ran with JSON's. Entries by id expand to their base, which stays JSON-typed (floats where
+the resource has ints, R2), so the base checks are as before; full entries and the fields of patched
+ones keep the host's types. Every weapon, item and character with both DLCs (689) deserializes alike
+from both (the same as JSON sees it; after the game's deserialize 680 keep their entry's int or
+float), and the oracle is exact on every state.
+
+Every reader of the run state (the gate's list): `ShopSync.player_keys` takes the player count as
+an int or a float, and hashes the offered entries only to compare them with its own earlier hash;
+`ShopSync._enter_shop`, `UpgradesSync._apply_run`, `UpgradesGear` and `BattleRun` hand the game the
+deserialized state and compare part ids; `RunStore._set_hot` sets the hot values as
+`PlayerRunData.deserialize` does (`int()` for the ints, xp as it comes: a NaN xp stays NaN, which
+the game keeps, tested through the hot path and `resume_from_state`). The menus' run state
+(`RunStateCodec`) and a crate item's text stay JSON with `FiniteJson` (0 for NaN). The shop,
+level-up, battle start and menu suites pass with these values.
+
+**Bounds on crafted input.** What a client takes from the host, and what it costs at most:
+
+| Bound | Value | Real runs |
+|---|---|---|
+| bytes of a part or patch, decoded (`RunPartCodec.MAX_SIZE`) | 4 MB (8 MB of JSON before) | a late player's gear in full 660 KB, as sent 213 KB |
+| parts in one run, keys a store holds (`RunPipeline.MAX_KEYS`) | 11: `c`, `s`, `t` and 2 per player | 11 at most (4 players) |
+| players in a run state (`RunPipeline.MAX_PLAYERS`, `state_for`) | 4 (the game's) | 4 |
+| decoded bytes of all versions held (`RunStore.MAX_HELD`) | 16 MB | about 2.6 MB (two versions of a late run) |
+| entries by id in one part (`RunPipeline.MAX_ENTRIES`) | 4096 (each expands to a whole item) | about 300 per player |
+| what entries by id of all versions held expand to (`RunStore.MAX_EXPANDED`) | 32 MB: per entry its base's bytes plus 1 KB (`RunGearIds.expanded_size`) | a late player's gear (245 entries) 700 KB per version, about 5.6 MB for 4 players |
+| a patched part | 4 MB, and within `MAX_HELD` and `MAX_EXPANDED` | |
+| nesting | 1024 levels (the engine's decoder) | 16 |
+
+Measured (`run_part_codec`, `run_delta` suites, `tools/check.sh` container): 4 MB of nested empty
+arrays, 405 B of zstd, decode in 33 ms into 27 MB of memory; within `MAX_HELD` (4 of them, the
+fifth refused) 112 MB and 131 ms at most. Entries by id: an entry takes about 3 times its base's
+bytes plus 600 B of memory (33 KB for the largest base, `weapon_crowbar_1`, 10.8 KB; 2.1 KB for
+the smallest, `item_tumor`, 468 B). Before the review only `MAX_ENTRIES` per part bounded them: 3
+gear parts of 4096 copies of one id (131 KB each as sent, 95 B of zstd) expanded in 289 ms into 198
+MB, and up to 14 players' `g` parts fitted in `MAX_KEYS` (32). Within `MAX_EXPANDED`: 2 parts of
+1418 x `weapon_crowbar_1` (85 B of zstd each) expand in 103 ms into 90 MB, the third is refused; 5
+parts of 4096 x `item_tumor` in 81 ms into 41 MB, the sixth is refused. Weighing a late gear part
+costs the client 0.2 ms per version read or patched. Both bounds together: about 200 MB and 250 ms
+at most. Accepted
+risk: decode time with dictionary keys that collide in their hash (djb2: "ab" and "bA"), which the
+engine's decoder inserts in quadratic time: 1000 keys (31 KB) 13 ms, 2000 keys 50 ms, 4000 keys
+(140 KB) 200 ms, 16000 keys (625 KB) 3 s, so about two minutes for a part of 4 MB. Every message
+from the host already goes through the same decoder (`Protocol.decode`, `bytes2var` of up to
+Steam's 512 KB per message), so a hostile host can stall a client for seconds per message with or
+without run parts; JSON had the same with colliding object keys. Bounding it further would take a
+decoder written in script, tens of times slower for every real part.
+
+**Measured** (`run_delta` suite, `tools/check.sh` container, stock Godot 3.6; the fixture with a
+late run's gear, 240 items per player, every other one cursed, the same seeded states before and
+after; medians of 5 replays, two runs each, which agreed within 5%, the shop's deserialize within
+12%):
+
+| sequence | later bytes | host ms later | client parse ms later | client deserialize ms later |
+|---|---|---|---|---|
+| saves (wave to wave, 3) | 2.1 KB to 2.9 KB | 66 to 53 | 1.5 to 10.8 | 12.5 to 12.6 |
+| shop (16) | 30.9 KB to 14.0 KB | 143 to 116 | 34.6 to 26.4 | 61 to 63 |
+| level-up panels (10) | 4.8 KB to 5.9 KB | 79.5 to 67.6 | 3.2 to 12.7 | 29.8 to 29.5 |
+
+The whole run (the first state, as `BATTLE_START`, a late join or a resync sends it): 51.5 KB to
+61.5 KB, host 110.7 to 102.2 ms, client parse 83.3 to 74.7 ms. The shop's two shifted lists (a
+reroll that consumes an item, a buy) went whole before (11.6 KB, 11.9 ms on the client) and are now
+patches of splices (1.7 KB). Bytes grow by about a quarter elsewhere, as PoC 2 measured. The client
+pays the check over the bytes on every patch: the saves' and the panels' parse is up 1 ms per
+patched part.
+
+After the gate review's fixes (ids from MD5, the patch without `[hash, size]`, the expansion
+weighed; same fixture and method, two runs within 2%): later bytes 2.6 KB (saves), 13.3 KB (shop),
+5.6 KB (panels), about 20 B less per patch; host 52, 113 and 66 ms; client parse 10.8, 25.8 and
+12.6 ms; deserialize 12.0, 56.8 and 29.2 ms. The whole run: 61.5 KB, host 102 ms, client parse
+75 ms. The host's MD5 per changed part (0.3 ms for a late gear part) and the client's weighing
+(0.2 ms per gear version) are within the noise of these sums. Not measured here (needs the maintainer's saves and `BrotatoLocal.exe`): the plan's
+acceptance numbers and the survey of the real saves with the Cosmic mods (the replay's `-u`,
+[Run state replay](../../../docs/testing.md#run-state-replay)).
+
+#### Partial apply on a client
+
+`sync/run_apply.gd`, `sync/run_store.gd`, `sync/run_pipeline.gd` (the check), R6 of the
+[next-wave plan](proposals/next-wave-plan.md). Client only, no wire change. When a run's parts
+moved by patches since the last `state_for`, the store builds the new run state from the last one's
+objects instead of the game's `deserialize_run_state` (`RunApply.build`); anything it does not
+follow goes the full way as before (`_full_state`: players whose parts moved deserialized, their
+unchanged items kept).
+
+**By part.** A patched version remembers the patches it was made by (`trail`: base id and patch,
+the last `RunStore.TRAIL` = 8), so a state can follow several bodies that arrived between two
+states. Trails have their own budget, `MAX_TRAILS` (4 MB of decoded patch bytes over all versions
+held, a patch counted once per version that remembers it), as `_held` does not count them: the
+gate's probe of 29 patches of 3.2 MB strings kept 83 MB in trails under a 16 MB `MAX_HELD`. A new
+version keeps the newest steps of its trail that fit in what is left (`_trail_within`); a step
+that does not fit is dropped, never a part. A version without a trail from the last state's id
+has its player deserialized, a gear part falls back. Real patches are about 1 KB; a buy by a
+player with a grown Tumor that was not last re-sends it (the buy moves it across the list, which
+an `"e"` node cannot express, see Patches), about 22 KB late in a session's run. Before `MAX_TRAILS` a patch over 16 KB was never remembered, so
+that buy went the full way (`run_trails.gd`: 13.4 ms full, 10.4 ms partial; a replay of that
+session's saves with the limit at 64 KB: 10.4 ms full, 3.4 ms partial). At most `MAX_KEYS` x (`KEEP` + 1) = 33 versions of 8 steps
+are held, never more than 4 MB of patches (decoded values take up to about 7 times their bytes,
+so about 28 MB of memory at worst); a late run holds a few KB.
+
+| Part | What `build` does |
+|---|---|
+| `c` | its raw fields are a fresh deep copy every time (the game writes into what it reads; `deserialize_run_state` copies every field of `c` as it is but two). Those two (`RunApply.COMMON_OBJECTS`), the background and the challenges completed, are taken from the last state, or when `c` moved and they did (a diff by field, by their bytes, against the `c` the last state was made from, which the store keeps), looked up as the game does: the background by its name (else `ItemService.backgrounds[0]`), the challenges by `my_id_hash` after `Utils.convert_to_hash_array`. So a wave's end (wave number, counters, spawns, a challenge) is partial too |
+| `s` | scalar fields copied; offered and locked items deserialized again (as `deserialize_run_state` does, ids looked up in an index of `ItemService`'s lists that gives `get_element_safe`'s first match) only for a player whose list moved, compared by its bytes as it came (entries by id); the others keep their objects in new lists |
+| `t` | copied; `resume_from_state` makes `RunData.tracked_item_effects` from it as before |
+| `g<N>` items and weapons | one list step for both lists of a gear patch (`RunApply._list_step`): the splices of the patches (`x`, `m`), patched elements (`a`) and both (`e`, since protocol 40) remove the kept objects and put new ones in their place; only those are deserialized. Requires that the player's objects line up with its part one for one (no item or weapon the game left out) |
+| `g<N>` weapons, runtime fields only | a wave's damage and tracked values (`RunWarm.WEAPON_RUNTIME`): when the weapons of the new part and of the one the last state was made from are the same but for those fields (`runtime_only`, by their bytes), every weapon is kept and `refresh_weapons` sets them from the part |
+| `g<N>` weapons moved (added, removed, combined, recycled, meca upgrade; SF2) | a new weapon is made as `deserialize` makes one (its resource looked up through the same index, `duplicate`, `deserialize_and_merge` of a deep copy); a kept one must still be its entry (`RunWarm.weapon_matches`: id, runtime fields there, effect values; else the game wrote on it and the player is deserialized). The effect lists that can hold a weapon's own effect object are made again (`p<N>` effect lists); runtime fields of every kept weapon are set from the part |
+| `p<N>` HOT fields | set on the kept `PlayerRunData` (`RunStore._set_hot`, as R4) |
+| `p<N>` WARM fields | set on the kept player as `PlayerRunData.deserialize` sets them (`sync/run_warm.gd`), each a deep copy in a new container: an effect's value (only of an effect the player has, that `_deserialize_effects` copies, converted by the game's own `Utils.convert_dictionary_to_hash`), `appearances`, `upgrades_taken`, `banned_items`, and since SF2 `active_sets` (int keys next to String keys, as the game leaves them), `active_set_effects` (the class scan, `new`, `deserialize_and_merge`), `unique_effects`, `additional_weapon_effects`, `tier_iv_weapon_effects`, `tier_i_weapon_effects` (`RunWarm.SET_FIELDS`, all six needed in the part) |
+| `p<N>` effect lists (SF2) | a key of `effect_keys_full_serialization` or `effect_keys_with_weapon_stats` the player has. Made again: the keys the patches touched, and when the weapons moved or a touched key is weapon-related, every weapon-related key (one with an element whose effect id is an effect's of a weapon before or after). Made by the game's own functions on the kept player, in the part's key order with one `hashes` (`_cache_effect_hashes` of the new weapons, then `_deserialize_effects` per key, or per element `_get_or_deserialize_effect`), so a weapon's effect objects go where a whole deserialize puts them. Within a list of objects, an element the patches left alone keeps its object when that object is no weapon's and the element cannot become one (its effect id is no weapon effect's, or no weapon effect has its hash): `RunWarm.rebuild` |
+| `p<N>` other fields, or whole | the player is deserialized (`PlayerRunData.deserialize`), its items kept; counted (`RunStore.players_rebuilt`, by reason in the log line) |
+
+`build` decides everything before it changes a kept object. A state built in place shares its
+player objects with the last one, as R4's hot values did; what `ShopSync` and `BaseShop` keep of
+a state (its offered lists) is never reused: the store keeps its own copies (`kept_of`).
+
+**Weapons and effect lists (SF2).** Before SF2 any weapon move and any touched list of the
+game's objects deserialized the player; late in a session's run that is about 15 to 19 ms for a
+player of 347 items, 71% of it `_deserialize_effects` making 111 effect objects again. Now the
+player is kept (`sync/run_warm.gd`, the table above). Why the rule for the rebuilt keys is exact:
+`_get_or_deserialize_effect` gives an element a weapon's object only when the element's effect id
+and sorted-JSON hash are a weapon effect's, so a key without an element of a weapon effect's id
+(before or after) holds no weapon object in either state and keeps its objects. The keys that do
+are made again in the part's order with one `hashes` of the new weapons, which pops weapon effects
+as a whole deserialize does: two equal weapons (equal hashes) give the list's first element the
+last weapon's object; an item effect equal to a weapon's takes that weapon's object if it comes
+first; a weapon removed while its twin stays leaves the element the twin's object. The run_apply
+suite's `run_apply_warm.gd` has each of these, a combine, a recycle, a meca upgrade, a set from 1
+to 2 and back, unique, additional, tier I and tier IV weapon effects, a bought structure, the
+runtime fields of kept weapons after a moved list, and a state the game wrote on between two such
+applies; the game's own weapons put no effect into such a list in 1.2.0.6 apart from a wrench's
+turret, so the test puts one weapon kind's effects into a list itself. Each step is compared with a
+whole deserialize by the oracle, by `RunApply.mismatch` (type-exact) and by `RunWarm.sharing`.
+`RunData.players_data` of the last state (the game's shallow `duplicate` of a kept player) is
+untouched by such an apply: every field is set as a new container.
+
+Deviation from the brief: it left keeping single objects inside a rebuilt list for later, "only if
+the replay shows a rebuilt key over 3 ms in real runs". The session's save does: its second
+player's six wrenches put their turrets into `structures` (89 objects), which made a weapon added
+or combined cost 13 ms with the whole key made again. `RunWarm.rebuild` therefore follows a list's
+patches with the same list step as the gear (`RunApply._list_slots`) and keeps the object of an
+element that did not move unless the element could become a weapon's (its effect id is a weapon
+effect's and its hash is in `hashes`, decided by the game's own hash) or the object is a kept
+weapon's; every other element goes through `_get_or_deserialize_effect`. A list that no longer lines
+up with the kept one (an element the game left out) is made whole again. Equal sorted JSON needs
+equal strings, so an element whose effect id, key and text key are no weapon effect's skips the
+hash too (the save: 19 of 64 turrets are hashed).
+
+Measured (`tools/run-state-replay.sh -s shop`, the session's wave-29 save, Docker, medians of 7;
+client deserialize ms, base `perf/shop-trail-and-timing` then SF2): weapon p1 18.6 to 3.3, combine
+p1 17.7 to 2.9, buy p0 6.1 to 2.2 and 2.1 to 2.0, rerolls 1.0 to 1.7 either way; the shop's later
+states 55.7 to 21.3 ms in all; exact 16 of 16 with the identity compare, no player deserialized.
+The suite's late player (333 items, 101 effect objects under full-serialization keys, a weapon's
+effect among them) takes that weapon's twin kept in 1.8 ms, deserialized in 16.0 ms.
+
+Still deserialized (counted in `RunStore.players_rebuilt`, the last reason in `last_rebuilt`, the
+reasons in the same 60 s log line as the fallbacks): an effects key added or removed, a key the
+kept player lacks, a full key whose value is not a list or an effect this game has, a field outside
+HOT and WARM (`selected_weapon`, `current_character`, ...), a part that came whole, a mod's
+`PlayerRunData`, a kept weapon the game wrote on (an effect value), a weapon id this game does not
+have, a weapons patch it does not follow, and `RunStore.warm` false.
+
+Seen on the way, not changed: a part version that comes back (A, B, then A again while the store
+still holds A) is stored as the held version, whose trail starts at its own older base, so the
+next state finds no trail from B and deserializes that player (a `p` part) or falls back (a `g`
+part). Real shops rarely return to the exact bytes of the version before; the tests avoid it.
+
+**Deviations from the brief.** (1) WARM: the brief has every field outside HOT deserialize the
+player. A buy and most rerolls of a late run change `effects` (an item that counts rerolls, the
+stats of the bought item), and `PlayerRunData.deserialize` spends about 3 of its 4.5 ms in
+`_deserialize_effects`: with HOT only a buy costs 7.2 ms on the client (target 5). `RunStore.warm =
+false` gives the brief's behaviour (the `run_delta` suite's R4 test uses it). (2) A player part that
+came whole is deserialized instead of falling back. (3) `t` is set in the run state the sections
+hand to `RunStateCodec.apply`, not on `RunData` directly: every section still calls
+`RunData.reset_run_caches` and `resume_from_state`, unchanged.
+
+**Falls back** (the full way, counted in `RunStore.fallbacks`, the last reason in `last_fallback`,
+logged as one info line at most every 60 s with the count per reason, no names; a gear part that
+came whole is expected and only counted, in the next line): parts added or removed (a player
+count that moved), `has_run_state` moved (`RunApply.COMMON_WHOLE`), a background in `c` that is
+not a name or challenges that are not a list of ids (the game's own lookup would fail on them),
+the `c` of the last state not kept, a gear part that came whole or a patch of it that is not a
+splice or element patch, a player whose items do not line up with its part, a field in a player
+part that `PlayerRunData.serialize` (game 1.2.0.6) does not write (another mod's; the `run_apply`
+suite checks that `RunApply.PLAYER_FIELDS` names every field the game writes), a mod's
+extension of `ProgressDataLoaderV3` (its `deserialize_run_state` may read any part, so any change)
+or of `PlayerRunData` (the player is deserialized), an item that does not deserialize. A fallback
+after `build` changed a kept object deserializes the run whole, the store's last state forgotten
+first.
+
+**What the game writes on kept objects.** `resume_from_state` duplicates the players but not their
+weapons and items, so the game writes into a kept player's weapons during a wave: its damage and
+tracked values (`RunData.add_weapon_dmg_dealt`, `WeaponData.on_tracked_value_updated`, the resets at
+a wave's start) and, through `WeaponService.set_projectile_effects`, the values of its own
+projectile effects. The stack's full check caught the damage (the oracle, after a battle). Every
+state therefore checks a kept player's weapons against its part (`RunApply.weapons_match`: ids and
+effect values; else the player is deserialized) and sets the runtime fields from it
+(`refresh_weapons`, as `deserialize_and_merge` reads them), the partial way and the full way
+alike. Nothing in the game (1.2.0.4) writes on a run's items during a wave. The `run_apply` suite
+writes all three on a kept weapon and checks the next state, partial, hot and the full way.
+
+**Hungry Hungry Dinosaur copies** (game 1.2.0.6). Each copy of the item is its own object
+(`RunData.add_item` duplicates it) with its own `HungryHungryDinosaurEffect` in the player's
+`pets` effect (`apply` pushes a copy), which counts that copy's fruits eaten and damage dealt for
+the rest of the run; the item's tooltip finds it by the copy's rank among the player's dinosaurs
+(`RunData.get_hungry_dinosaur_effect`), and the inventory lists each copy on its own. The item's
+own effect stays the resource's (both counters 0), so the items still travel by id as plain
+entries, and the counters travel with the player part's `pets` (fully serialized effects). A
+change of them is not WARM (effects that are objects): that player is deserialized, its items
+kept, so copies are never merged and their order (the rank the tooltip reads) is the host's. The
+gear rows' `sync_inventory` takes its entries from the game's own `get_elements_with_count`, so
+it lists the copies apart too, each row pointing at its own copy. The `run_apply` suite checks two
+and then three copies in different states after a full send and after a buy, a third copy, a
+reroll, a meal under the level-up panels, a wave's end and a sale (exact, all but the full send
+partial).
+
+**Game caches** (the gate's list). Every section still runs `RunStateCodec.apply` on the state
+`build` returns, so all of `RunData`'s caches are refreshed as before:
+
+| Cache | Refreshed by | Partial path |
+|---|---|---|
+| item counts (`items_nb_cache`, `different_items_nb_cache`, `duplicate_items_cache`) | `RunData.reset_run_caches` in `RunStateCodec.apply` | unchanged |
+| `LinkedStats` | `resume_from_state` (`LinkedStats.reset()`) | unchanged |
+| `RunData.players_data` | `resume_from_state` (duplicates of the state's players) | unchanged |
+| unlocked pool, update data, `ZoneService.current_zone`, elites, bosses, events | `resume_from_state` | unchanged; `c` is a fresh copy, so its in-place conversions (`elites_spawn`) never touch a kept value |
+| `tracked_item_effects` (hashed keys, merged with the defaults) | `resume_from_state` | `t` copied as `deserialize_run_state` leaves it |
+| a player's effects (hashed keys, defaults merged) | `PlayerRunData.deserialize` | WARM sets only values of keys the player has, converted as the game does; lists of the game's objects made again where they can share with a weapon (SF2); keys added or removed: deserialized |
+| weapon effects shared with the player's effects | `_get_or_deserialize_effect` | the weapon-related lists made again by the game's functions with one `hashes` of the new weapons; compared by `RunWarm.sharing` in the oracle |
+| `active_sets` (int keys next to String keys), `active_set_effects`, `unique_effects`, tier effects | `PlayerRunData.deserialize` | WARM since SF2: set as the game sets them, each in a new container |
+| appearances, upgrades, bans | `PlayerRunData.deserialize` | WARM: made as deserialize makes them |
+| background, challenges (`my_id_hash` lookups) | `deserialize_run_state` | only when `c` is unchanged: taken from the last state |
+| offered and locked items | `deserialize_run_state` | per player whose list moved |
+| effects' custom args (`_custom_args_added`) | `EffectArgs.settle(state, false)` | settled for the new objects only (items, weapons: `_settle_items`; effects: `EffectArgs.settle_effects`) |
+
+**Oracle.** With `RunStore.verify` (default: debug builds, which the tests' container runs), every
+state `build` makes is compared with the run deserialized whole from the same parts
+(`RunApply.whole_state`, nothing kept): by `RunStore.oracle` when set (`compare(partial, whole)`:
+the tests and the run state replay set `Replay.Compare`, `RunOracle` on both), else
+`RunApply.mismatch` (both serialized by the game; equal bytes, else compared key by key in any
+order, NaN equal to NaN), and since SF2 by `RunWarm.sharing` whatever the oracle: per player, list
+key and element, the weapon and effect index of the weapon effect object it is, or -1 (serialize
+cannot see which object a list holds). On a difference the whole state is used, `mismatches`
+counted and a warning logged. `run_oracle.gd` is in the dev mod, so `src/` never preloads it. A checked replay
+counts such a state as not exact; its timed replays run without the check. The check costs about
+100 to 200 ms per partial state late in a run, which timing tests on patched bodies measure too.
+Every mismatch also counts in the Engine meta `RunStore.MISMATCHES`: the test mod fails at its end
+when any suite had one. `RunApply.mismatch` is type-exact (an int and a float differ); the replay's
+`Compare` reads both after a JSON round trip and cannot tell them apart. `shop_gear_change` and
+`upgrades_change` replay their late runs with patched bodies as well (the stream's `state_patch`
+for one peer), so the screens see players kept and gear spliced, not only the fallback.
+
+**The check of a patched part** (R5's review: the check cost 4.3 ms on a 406 KB gear part while
+decode, apply and expand took 0.1 ms). A version keeps its bytes in chunks (`RunPipeline.tree`): per
+top-level key its key's and value's bytes, and a list or dictionary in it that a patch touched
+split once more, per element or key. `patched()` takes every chunk the patch leaves alone from
+the base's tree and encodes the rest; a splice moves the element chunks. `tree_sum` feeds the
+chunks to one MD5 (`HashingContext`) without joining them, except a split dictionary (a player's
+effects, about 300 small values), which is joined once and kept: hundreds of small updates cost more
+than encoding it. The first patch of a version that came whole has no tree: it encodes the value
+whole, the lists and dictionaries it touches split. The result must equal MD5 of
+`var2bytes(result)`: the `run_apply` suite checks that over 300 chains of 6 random patches of
+random parts (NaN, -0.0, infinities, 64-bit ints, empty containers, int and String keys side by
+side) and every node shape; `run_part_codec` checks it on every part of the fixture run. `hash()`
+of the value is still compared (0.13 ms). `hash(bytes)` was dropped in R5's review.
+
+| Late gear part (216 KB as sent), an item consumed; now without `hash()` | before | now |
+|---|---|---|
+| first patch of a version that came whole | 4.0 ms | 2.2 ms (var2bytes and MD5 of the whole result: 2.0) |
+| a later patch | 2.1 ms | 0.42 ms |
+| player part (71 KB), xp: first / later | 0.9 / 0.2 ms | 0.7 / 0.14 ms |
+
+**Measured** (`tools/check.sh` container, stock Godot 3.6, the `run_delta` suite's late run: 240
+items per player, every other one cursed, medians of 5 timed replays; before: R5 after its review,
+the same states). Client = decode, parse (with the check) and deserialize:
+
+| sequence | client before | client now | of it parse / deserialize now | states built partially |
+|---|---|---|---|---|
+| late saves (wave to wave, 3) | 22.9 ms | 18.9 ms | 6.7 / 12.2 | 0 (`c` moves) |
+| late shop (16) | 82.5 ms | 38.0 ms | 19.6 / 18.4 | 15 |
+| late level-up panels (10) | 41.8 ms | 12.4 ms | 10.1 / 2.3 | 9 |
+| fixture saves (3) | 5.0 ms | 5.1 ms | 2.0 / 3.1 | 0 |
+| fixture shop (16) | 54.7 ms | 25.5 ms | 14.6 / 10.9 | 15 |
+| fixture level-up (10) | 11.1 ms | 5.7 ms | 3.9 / 1.7 | 9 |
+
+Measured before `c` was followed (the saves moved `c` on every state); not measured again.
+
+An xp step of a late player: 1.2 ms on the client the first time a player part is patched (parse
+1.0, of it 0.7 the check), 0.6 ms after (before: 1.2 and 0.6). The late shop's seven rerolls,
+parse and deserialize: 11.5, 3.2, 5.4, 2.7, 1.3, 3.3 and 2.1 ms (before 15.2, 9.5, 14.4, 9.1, 2.5,
+4.1, 3.4); the first uses up a Goldfish, a pet (its effect is an object: the player is
+deserialized) and is the first patch of that gear part. The fixture's buys in
+that sequence buy nothing (the prices at wave 40), so the `run_apply` suite times a reroll (a
+player's offers whole, gold), a buy (an item spliced in, gold and stats, an offer gone) and an
+upgrade on the same late run, and a wave's end as the first level-up panel sees it (part `c`: wave
+and a counter; gold and xp; every weapon's damage of the wave), medians of 5:
+
+| client | reroll | buy | upgrade | wave end |
+|---|---|---|---|---|
+| R6, in a session (ids seen, parts patched before) | 1.22 ms | 2.52 ms | 1.38 ms | 4.83 ms |
+| R6 with HOT only (the brief) | 1.23 ms | 7.24 ms | 6.43 ms | 5.14 ms |
+| R6, a new client (base checks, first split of the parts) | 2.98 ms | 5.20 ms | 1.50 ms | 7.18 ms |
+| the full way (R5's deserialize, with the new check) | 2.15 ms | 9.74 ms | 8.10 ms | 19.38 ms |
+
+The wave end column was measured later (2026-12-04, with `c` and the weapons' runtime fields
+followed), the others as they were. The full way is what a wave's end cost before (`c` moved fell
+back). With `c` followed but every player whose weapons moved deserialized, it was 15.0 ms (a new
+client 22.1 ms); without the weapons' damage 1.18 ms (the full way 2.88 ms).
+
+What the reroll keeps above the plan's 1 ms: the game's own deserialize of the four new offers,
+about 0.2 ms each (`ItemParentData._deserialize_effect_array` looks each effect up by walking
+`ItemService.effects`), and the decode of the whole `s` part (0.3 ms). A new id costs its base
+check once per session (about 0.5 ms, R2). A weapon bought, a pet item or a set changed still
+deserializes the player (about 5 ms late in a run).
 
 ## 6. Battle
 
@@ -997,7 +1834,7 @@ Other details:
 
 ### Run state at battle start
 
-The run in `BATTLE_START` goes through the shared `RunParts.Sender`, with a `RunCache` of its own.
+The run in `BATTLE_START` goes through the shared `RunSender`, with a `RunCache` of its own.
 It is sent directly, not through the stream: `_send_battle_start` offers the cache, puts in
 `run_for(peer)` and commits at once.
 
@@ -1025,7 +1862,8 @@ missing part asks for a resync and the start is dropped. A queued start keeps it
 `sync/snapshot.gd` holds the byte layout in its header. It is not repeated here. Design points:
 
 - Snapshots are hand-packed little-endian bytes, sent unreliably 30 times a second
-  (`BattleHost.SNAPSHOT_HZ`).
+  (`BattleHost.SNAPSHOT_HZ`). The last section, the code-made visual nodes, has its layout in the
+  header of `sync/fx_codec.gd` ([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
 - Parsing is strict (bounds, counts, NaN, ASCII names, no trailing bytes). A malformed snapshot is
   dropped whole.
 - **Sparse data.** A resting entity (unmoved for 4 snapshots: gold, structures, idle units) leaves
@@ -1044,7 +1882,9 @@ missing part asks for a resync and the start is dropped. A queued start keeps it
 ### Entities and net ids
 
 Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, `structures`,
-`pets`), projectiles, gold, consumables, spawn markers, puddles, single holes and dig sites.
+`pets`), projectiles, gold, consumables, spawn markers, puddles, single holes, dig sites and the
+Poacher's hunting areas. Visual nodes another mod or the game makes in code during a wave have fx
+ids of their own ([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
 
 - **Net ids** are u16, wrap, and skip ids alive in the last snapshot. An id is assigned on the
   `EntitySpawner.*_respawned` signals (fired on every spawn, pool reuse included) and kept by the
@@ -1058,8 +1898,9 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   along as text ([Scenes made at run time](#scenes-made-at-run-time)).
 - **Records.** The host keeps `[net id, type idx, kind bits, node, quantized x / y, still count]`
   per mirrored node (`BattleHost._record`), the client the kind bits of each puppet
-  (`BattleClient._kind_of`). The per-snapshot and per-frame loops read those records and do not ask
-  every node what it is. A record is dropped when its node leaves the tree or is respawned.
+  (`EntityMirror._kind_of`, `sync/entity_mirror.gd`). The per-snapshot and per-frame loops read
+  those records and do not ask every node what it is. A record is dropped when its node leaves the
+  tree or is respawned.
 - **Client.** A puppet that did not move is not moved. An entity that moves faster than 6000 px/s is
   snapped, not interpolated. An id that comes back with another type is respawned. Puppets of
   non-Entity scenes (projectiles, gold, consumables) are pooled per type like the game's Entity
@@ -1085,11 +1926,12 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
   `CPUParticles2D` the frame instances (every unit has `unit_burning_particles.tscn`), and the
   instances after it in the same frame are cheap. On a fast PC that is about 3 ms. On a slower one
   with frames queued it reads as a frame of 57 to 100 ms. A new main scene starts with empty pools,
-  so at a wave's start nearly every frame with a new enemy paid it. In the frame that loads the
-  battle scene, the client now makes the units, explosions and hit effects the battle will likely
-  need and puts them into main's pool, the way the game pools them (into the tree once,
-  puppetized, then out of it; effects as `EffectsManager.play` makes them). It also derives the
-  pose layout of every type there, which instances the scene once.
+  so at a wave's start nearly every frame with a new enemy paid it. The client now makes the
+  units, explosions and hit effects the battle will likely need and puts them into main's pool,
+  the way the game pools them (into the tree once, puppetized, then out of it; effects as
+  `EffectsManager.play` makes them). The frame that loads the battle scene decides what to make
+  and derives the pose layout of every type, which instances the scene once (the layouts are kept
+  for the session, so later waves skip it); the nodes come in the frames after it (W3).
   - **How many of a scene:** what the last battle with it used (made here and taken, plus
     instanced during it). Made but unused ones halve each battle. A scene no battle used yet: 6 of
     an enemy type that is not a boss, 4 of an explosion, none of anything else. Effects: a fixed
@@ -1102,6 +1944,45 @@ Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, 
     whose boss is missing, and nothing while another BATTLE_START waits to replace the scene.
   - **Measuring:** the GPU wait does not exist headless. The suite `wave_start` measures it with
     `tools\check-window.ps1 -Suites wave_start` ([docs/testing.md](../../../docs/testing.md#with-real-graphics)).
+  - **Over frames (W3):** making them all in the loading frame added "puppet setup" to the
+    wave-entry stall: 25 to 179 ms in real sessions, growing over a run as more scenes reach their
+    counts (I1, [wave start report](proposals/wave-start-and-panels.md)). A fill now starts in the
+    second frame after the loading one: `idle_frame` comes before `ClientReport._process`, so
+    nodes made in the first one would still count to the stall's report frame. It takes at most 8
+    frames: each makes an even share of what is left (the last one all of it) and goes on while it
+    has used less than 4 ms, so a small fill is done in one frame. Not a pure time budget: the GPU
+    wait above comes once per frame that instances particles, so a few big batches cost fewer waits
+    than many small ones, and 8 frames (about 130 ms at 60 fps) end before a wave's first enemies
+    come (a birth takes 1 s on the host).
+    - **Slow frames:** a fill could pay that wait in each of its frames where the old one paid it
+      once, inside the stall. So each frame measures the one before it: its whole time minus the
+      batch's nodes after the first (the first pays the wait when instancing does; else the wait
+      shows after the batch, in the draw). Over 50 ms (ClientReport's slow frame; a 30 fps frame
+      is 33 ms, a slow PC's wait reads as 57 to 100 ms, a fast PC's is about 3) and the next frame
+      makes the rest: at most two such frames. A PC under 20 fps always rushes this way.
+    - **Measured headless** (suite `battle_perf`, 200 nodes of 7 scenes, the most a fill makes;
+      four runs): one frame 56 to 60 ms; over 8 frames the worst 10 to 12 ms, about 60 to 70 ms in
+      all; rushed after the first frame (forced) 2 frames, the worst about 63 ms. A unit costs
+      about 0.3 ms there, an effect a quarter of it. Headless has no GPU wait. The real sessions'
+      179 ms of CPU would be about 22 ms in each of 8 frames, plus whatever wait each frame pays;
+      the 18 ms of a local game-engine session fit in 2 to 4 frames.
+    - A spawn or an explosion before the fill reaches its scene instances a fresh one, as without
+      pools (`EntityMirror` counts units in `_fresh`, `FeedbackMirror.fresh` explosions), and the
+      fill makes one fewer of that scene, so the battle ends up with as many as one frame made.
+    - The fill stops when its battle ends (`remember`, from the battle's state reset, also on a
+      second BATTLE_START) or its scene is gone or replaced without a BATTLE_END (checked every
+      frame before touching it); the instance kept to tell an unseen scene's kind is freed, also
+      when the `WarmPools` is dropped mid-fill. What was planned still counts for the next
+      battle's counts.
+    - **Open:** validated headless only; needs `tools\check-window.ps1 -Suites
+      battle_perf,wave_start` (real GPU waits) and a real session. In the host's log, the
+      ClientReport "entered main.tscn" stall line's "puppet setup" should drop to `_freeze` and
+      the plan (a few ms). The fill's later frames mark "puppet setup" in their own frames, which
+      reach the host only as a 10 s window's worst marks when that frame took 50 ms or more: so a
+      window whose worst frame names "puppet setup" in the first seconds of a wave is a fill frame
+      that paid a wait. The client's own log has the fill's line: "Prepared N puppets and effects
+      for the battle in F frames (worst W ms, T in all)", with "(rushed after a slow one)" when
+      the slow-frame rule cut it short.
 
 ### Scenes made at run time
 
@@ -1182,7 +2063,9 @@ scene, and the client rebuilds the scene by rules that let no code arrive from t
   - Properties: only those that the object lists with storage usage (`get_property_list`). The
     client reads the list again for a name it lacks, because some properties come with an earlier
     one (a shader's parameters). `script` and metadata are never properties. `AnimationPlayer`'s
-    `anims/<name>` takes only an `Animation` by path.
+    `anims/<name>` takes only an `Animation` by path. A `Control`'s theme override
+    (`custom_fonts/`, `custom_colors/`, `custom_constants/`, `custom_styles/`) counts when the
+    `Control` lists the name at all: it lists one for storage only once it is set.
   - Node paths in values: relative and without `..`, so they point inside the scene.
   - Strings in values, also in arrays, a `PoolStringArray` and a dictionary's keys and values: one
     that names a path outside `res://` (it starts with `/`, `\` or a drive letter and `:`, or has
@@ -1244,6 +2127,362 @@ scene, and the client rebuilds the scene by rules that let no code arrive from t
 - **Protocol 35.** `SCENE` goes before `STATE`, which stays the last message, so `STATE`'s number
   moved and a build of protocol 34 (the mod-list check alone) would misread it.
 
+### Code-made visual nodes (FX mirror)
+
+`sync/fx_host.gd` (watch, capture, values, templates; the host makes one per battle),
+`sync/fx_client.gd` (take, define, resolve, apply, twins; a client keeps one and clears it per
+battle), `sync/fx_rules.gd` (what both sides take and accept: classes, resource classes, limits,
+texture paths, the game's own nodes), its wire section in `sync/fx_codec.gd`. `fx_codec.gd`
+preloads nothing and is apart from `snapshot.gd`, which preloads it, so the FX scripts can
+preload it without a preload cycle; none of them preloads `snapshot.gd` or the battle files.
+Design and the reasons for it: [proposal](proposals/fx-mirror.md). Kozmik
+(CosmicPotato, CosmicEnemies, CosmicZones) makes its item effects, enemy hazards and zone events in
+code (`Sprite.new()`, `CPUParticles2D.new()`, tweens), from logic that runs only on the host:
+controllers in the player's physics, effect behaviours and enemy logic, all off on clients. The
+game itself does the same for the stampede's warning arrow and line. Clients saw none of it, and
+Kozmik's hazards hit them without a telegraph.
+
+- **Which nodes.** The host watches `SceneTree.node_added` from main's `ready` on (connected
+  between battles while a peer is ready, else from `_start_battle`): what a client's own
+  `main._ready` makes is made by then, and the host's first physics frame can already make
+  effects. A candidate has no scene file and no owner (made in code, not part of an instanced
+  scene) and is one of `CLASSES`: `AnimatedSprite`, `CPUParticles2D`, `ColorRect`, `Label`,
+  `Line2D`, `Node2D`, `Panel`, `Polygon2D`, `Sprite`. At the next snapshot its parent decides:
+  main, one of main's containers (`FxCodec.CONTAINERS`, by index), a player (by index), an
+  entity in this snapshot (by net id) or another mirrored node (by fx id). Anything else (a
+  `CanvasLayer`, a node inside an entity's scene) is not mirrored. Left out as well: a charging
+  enemy's warning `Line2D`, which `init()` adds to the enemy and which goes as a pose group
+  ([Flags, poses and animations](#flags-poses-and-animations)). A node with a script (Kozmik's
+  hazard) goes as its class without the script; its visual children are candidates like any other.
+- **Templates.** A node is described once, at its first snapshot (Kozmik sets `global_position`
+  after `add_child`): `SceneDescription.describe_node`, its stored properties without script
+  variables, the script, metadata, the values snapshots carry (`FxCodec.PROPS`), the global
+  transform and a `Control`'s `margin_*` (its `rect_position` and `rect_size` travel as values),
+  and only those that differ from a new node of its class (`ClassDB.instance`, kept per
+  class and battle). Values follow the rules of [Scenes made at run time](#scenes-made-at-run-time):
+  plain values, resources by `res://` path, inline resources. Equal descriptions share one
+  template (keyed by their bytes), so 200 bursts of one texture are one template, and the
+  stampede's lines (one per dino, at different heights) share one too. A new template
+  goes out as `FX_TEMPLATE {battle_id, idx, data}` (reliable) to every ready peer before the
+  snapshot that names it. A peer that gets a `BATTLE_START` (late join, resync) gets every template
+  of the battle right after it. A template for a battle whose start a client still holds queued
+  (a scene loading) is kept with that start (`fx`) and defined when it runs.
+- **Client rules** (`FxClient._rebuild`, `SceneDescription.rebuild_node`): at most
+  `MAX_TEMPLATE_BYTES` (4 KB, `var2bytes`), none of the values snapshots carry (`PROPS`, the
+  transforms, `margin_*`), a class of `CLASSES`, inline resources only of `CanvasItemMaterial`,
+  `Curve`, `Gradient`, `ShaderMaterial`, `SpriteFrames` and `StyleBoxFlat`, no script anywhere
+  (also not on an inline resource), only stored properties. A `Control` lists a theme override
+  (`custom_fonts/`, `custom_colors/`, `custom_constants/`, `custom_styles/`) for storage only once
+  it is set, so such a name is taken when the `Control` lists it at all (Kozmik's countdown label
+  sets a font and a colour, its area telegraphs and countdown pills are a `Panel` with an inline
+  `StyleBoxFlat` as `custom_styles/panel`; the same rule holds for runtime scenes). A `Control`
+  built from a template takes no mouse and no focus on a client (`mouse_filter` ignore,
+  `focus_mode` none, whatever the host's node has): a `Panel` or `ColorRect` stops the mouse by
+  default, and one over the arena would otherwise eat a client's clicks. The rest is as for
+  scenes. A template is
+  rebuilt once into a prototype out of the tree, after the template rules (allowlist, ranges,
+  finite values: [FX template rules](#fx-template-rules)), which the host runs too. A rejected one
+  gets one warning and its nodes are not shown.
+- **Snapshots.** Every snapshot lists every mirrored node, in the order the host took them
+  (parents before children), so a lost snapshot leaves nothing behind and needs no spawn or gone
+  event: a node not listed is gone. Per node the spawn data (template, parent kind and value) is
+  sent in its first 3 snapshots (`REPEAT`) and in every 15th (`REFRESH`, staggered by fx id),
+  with all its values. Otherwise a value goes for 3 snapshots after it changed, compared as the
+  wire quantizes it. The values are position, rotation, scale, `z_index`, `modulate`,
+  `self_modulate`, `visible`, texture, `animation` (before frame: `set_animation` sets frame 0),
+  frame, `flip_h`, `flip_v`, the `rect_*` position, size, rotation and scale, `color`,
+  `default_color`, text, `emitting`, `amount`, `width`, `points` and a particle node's
+  `direction` (Kozmik turns a charge's sparks per charge), each only for classes that have it
+  (read from a new node of the class, not from a script's variables). Tweens cannot be read in
+  Godot 3, so their results travel, not the tweens. A colour is a u32, `r << 24 | g << 16 |
+  b << 8 | a`, in steps of 1/127 (1.0 exact, up to about 2). A node under an entity that left the
+  snapshots (died) is left out with it, and so is an FX child of a node that is not listed; one
+  listed again goes out as new (spawn data and all values). Fx ids are u16, wrap and skip ids
+  alive or in the last snapshot.
+- **Textures** travel through the battle's type table (`TYPE_DEF`): the value is the type index
+  plus one, 0 for none. Only a texture with a file of its own goes (`res://` path in plain form,
+  extension `jpeg`, `jpg`, `png`, `res`, `svg`, `tres` or `webp`); `BattleClient._define_type`
+  loads those paths too and the client uses only a `Texture`. A texture whose `TYPE_DEF` has not
+  come yet is tried again every frame. The host keeps each texture's value per battle, so a
+  snapshot does not check paths. Kozmik's animated sprites swap textures by path (`set_texture`
+  callbacks), so each frame is one type. Since the type table takes `tres` and `res`, Kozmik's
+  sounds (`AudioStream`s in such files) play on clients too: their sound events were sent before,
+  but the type did not load.
+- **Client.** `FxClient.resolve` keeps the newest spawn data and values per fx id (by host time)
+  and drops ids the newest snapshot does not list; a spawn that differs is another node under a
+  reused id. Every frame after the entities, `apply` frees the nodes no longer listed, makes the
+  missing ones (`duplicate()` of the prototype, values set before it enters the tree, parent from
+  `_entities`, `main._players`, main's containers or the own FX nodes) and retries a node whose
+  template or parent has not come yet. Position, angles, scale, colours and `width` are blended
+  between the two rendered snapshots (not when both are equal), the rest set as it comes, only
+  when it changed. Snapshot values are bounded by the wire (above) and when set: `frame` within a
+  sprite's frames, `animation` only one its `SpriteFrames` has, `amount` at most 1024; template
+  values by the client rules. An entity's own `_ready` runs on both machines (Kozmik's
+  `cosmic_neutral` makes its glow there), so a node under an entity first looks for a twin: a
+  direct child of the puppet made in code, of the same class and texture, not the warning line
+  `pose.gd` draws and not taken by another fx id. A twin stands for the host's node, which is then
+  not made. A node whose parent leaves the tree (a puppet pooled
+  or freed) is dropped at once and made again while listed, so no reference to a freed node stays.
+  Particles emit with the client's own randomness. The battle's end frees the nodes and prototypes.
+- **Limits.** 256 mirrored nodes at once (`MAX_LIVE`, the wire's `FxCodec.MAX_FX`; Kozmik caps
+  its own at 85 per helper), 256 templates per battle, 4 KB per template (both sides). Wire: text
+  255 bytes (cut at a character), 64 points.
+- **Logs** (at most 16 warnings per battle and side). Host: "A C made in code cannot go to
+  clients: why", "A C made in code is too big for clients (N B)", "More than 256 FX nodes: the
+  others are not mirrored", "More than 256 FX templates in a battle". Client: "Rejected the host's
+  FX template I: why". Both, apart from these (16 more): "Dropped C.p from an FX template: why",
+  "Held C.p in an FX template to what a client takes".
+- **Bandwidth.** 85 tweened sprites (scale and alpha change every snapshot, Kozmik's cap per
+  helper) make 1050 B of FX section per snapshot (12.4 B per node), 30.8 KB/s per client at
+  30 Hz, and 2637 B in the snapshot that spawns them all (suite `fx_mirror`, headless). Not yet
+  measured with the real Kozmik bundle.
+- **Not covered.** Changes to nodes that exist already (Phoenix Core tweens the player's
+  `modulate`, enemy tints; `Looks`' byte is full), HUD overlays on a `CanvasLayer` (zone banners,
+  off-screen pointers), shader parameters animated in code, custom `_draw`, a value outside
+  the list above that changes after the node's first snapshot (it stays as described; also a
+  value of an inline resource, such as the colour of a `Panel`'s `StyleBoxFlat`, which Kozmik's
+  solar wind pulses during its warning: clients keep the colour of the first snapshot), a texture
+  made in code without a file of its own (`AtlasTexture`, `ImageTexture`: none on clients),
+  texture flags set in code (Kozmik's tether sets `FLAG_REPEAT`), a node that lives shorter than
+  one snapshot interval (33 ms), a candidate dropped at its first snapshot (over the cap, or its
+  parent not mirrored yet), which is not tried again, and what a `call_deferred` from
+  `main._ready` makes (made on both machines).
+- **Protocol 36.** `FX_TEMPLATE` goes before `STATE`, and the snapshot has the FX section at its
+  end, which an older parser rejects as trailing bytes.
+
+#### FX template rules
+
+`sync/fx_rules.gd` (`RULES`, `check`, `build`, `host_check`), suite `fx_rules`
+(`fx_rules_tests.gd`). A host could freeze a client with one template: `CPUParticles2D.preprocess`
+1e9 simulates for ever when the node starts, and an `AnimatedSprite` whose `speed_scale` times its
+animation's speed is huge loops on frame steps too small to change the time left. So a template
+holds only what the rules allow, the same on both sides:
+
+- **Allowlist.** `RULES`: per engine class (the node's or inline resource's class, then the classes
+  it extends) property -> rule: any plain value, a range (int, float or `Vector2` per axis, the
+  value held to it), an enum (0 to n - 1), a resource (inline of given classes, or by a path with
+  given extensions that `SceneDescription` loads too; `<file>::<id>` by the file's), a shader
+  parameter (plain or a texture by path), SpriteFrames' animations (frames by texture path, speed
+  held) or points (a pooled array of at most n entries). A theme override or shader parameter
+  goes by its prefix (`custom_colors/`, `shader_param/`). A property without a rule, or whose
+  value is outside it, is dropped from the template with one warning naming class and property;
+  the node still builds. A held value warns once too. An inline resource is described with every
+  stored property, so every stored property of the resource classes has a rule (a material's
+  `next_pass` only empty). Left out on purpose: `process_priority`, `unique_name_in_owner`,
+  tooltips and focus paths, a `Polygon2D`'s `polygons`, `bones` and `skeleton`.
+- **Ranges** (beyond the classes' own): particles `preprocess` 0 to 10 s, `speed_scale` 0 to 8,
+  `lifetime` 0.01 to 60 s, `fixed_fps` 0 to 60 (`amount` is a snapshot value, at most 1024);
+  `AnimatedSprite.speed_scale` 0 to 8 (Godot 3 takes none below 0); an animation's speed 0 to
+  120 frames per second; `Line2D.round_precision` 1 to 32; sprite and particle material frames 1 to
+  1024; a `Polygon2D`'s `polygon`, `uv` and `vertex_colors` at most 64 points (it is triangulated
+  in every redraw: 480 points took 6.8 ms each); sizes and offsets that only place what is drawn up
+  to 4096. A `StyleBoxFlat` (every stored property has a rule): border widths 0 to 64, corner
+  radii 0 to 256, `corner_detail` 1 to 20, `shadow_size` 0 to 64, expand margins 0 to 256,
+  `anti_aliasing_size` 0.01 to 10 (the engine's own bounds for these two), `skew` -1 to 1 per
+  axis, content margins -1 to 4096, `shadow_offset` within 4096; colours, `draw_center`,
+  `border_blend` and `anti_aliasing` any. `StyleBoxFlat::draw` makes a few rings of at most
+  4 * (`corner_detail` + 1) points, its radii and borders fitted to the rect, so its CPU work is
+  bounded by `corner_detail`; the other values only change how much is filled. A `Panel`'s
+  `custom_styles/panel` takes an inline `StyleBoxFlat` or a stylebox by path (as every
+  `custom_styles/` override); an inline resource of another class there is dropped, an inline
+  `StyleBoxTexture` refuses the template.
+- **Preprocess.** `CPUParticles2D::_update_internal` runs the whole preprocess again whenever the
+  node's time is exactly 0 at the start of a frame, which a template could make happen every frame:
+  `speed_scale` 0 (time does not move), or a step at least as long as `lifetime`, after which
+  `fmod` wraps the time to exactly 0 (lifetime 1/60 at `fixed_fps` 60: about 27 ms a node in every
+  frame). A step is `speed_scale / fixed_fps`, or with `fixed_fps` 0 the frame's delta times
+  `speed_scale`, taken as at most 0.25 s. With a step shorter than `lifetime` the time after a wrap
+  is never 0, so a template keeps a preprocess only with `speed_scale` at least 0.05 and `lifetime`
+  at least two steps, and at most `lifetime / speed_scale` (all particles have cycled by then). A
+  node also simulates its preprocess when it starts, and again when `emitting` (a snapshot value)
+  comes back after more than 1.2 lifetimes off. So when its `amount` comes from a snapshot,
+  `FxClient._set_value` holds its preprocess to `PREPROCESS_BUDGET` (8192) particle steps:
+  preprocess times steps a second (`fixed_fps`, else 30) times amount (`FxRules.preprocess_for`).
+  Kozmik's ember layer (42 particles, lifetime 6 s, preprocess 6 s) needs about 7600 and keeps
+  it; 1024 particles at 60 fps get 0.13 s.
+- **Finite.** A float that is not finite (also inside a `Vector2`, `Color`, `Rect2`, an array or a
+  pooled array, an inline resource or an animation) refuses the template. A property without a
+  rule is dropped first, whatever it holds.
+- **Same function.** `FxRules.build` (size, `check`, then `SceneDescription.rebuild_node`) is the
+  client's `_rebuild`. The host runs it once per node it describes (`host_check`, first line of
+  `FxHost._template_of`) and frees the node: a description a client would reject is not recorded
+  (the node and its FX children are not mirrored, one warning), and what goes out is the checked
+  description, without the dropped properties and with the values held. Cost on the headless test
+  game: about 230 us per described node next to 320 us for the describe; a template cache before
+  the describe saves both. The rules' warnings have their own 16 (`warned.rules`), so drops do not
+  hide the other warnings.
+- **Probes** (suite `fx_rules`), built as a client spawns them (amount 1024 and `emitting` through
+  `_set_value`, then into the tree) and timed where the engine works, one more
+  `NOTIFICATION_INTERNAL_PROCESS` per frame (the headless game sleeps about 7 ms a frame, which
+  hides work in wall time). At spawn: `preprocess` 1e9 0.1 ms; 16 and 64 particle nodes at the
+  limits, all particles alive, 6.8 and 27.7 ms (without the preprocess holds: 462 and 1847 ms).
+  Frames 30 to 60, 30 frames together: lifetime 1/60 at 60 fps (4 nodes) 2.8 ms (without: 3260
+  ms), 1/32 at 32 fps 2.2 ms (297), 0.0625 at 32 fps and speed 2 2.1 ms (424), `speed_scale` 0
+  (16 nodes) 2.5 ms (376), `speed_scale` 1e-30 and lifetime 1/120 at 60 Hz both under 7 ms either
+  way. An `AnimatedSprite` with `speed_scale` 1e30 and an inline `SpriteFrames` at speed 1e30: 5
+  frames under 0.1 ms; without the ranges it never returns. `StyleBoxFlat.draw` on the largest
+  rect the wire carries (16383 px a side): Kozmik's strip about 3 to 5 us, every value at its
+  limit about 45 to 52 us (the same values without the rules too: the engine bounds the vertex
+  count itself), and a `Panel` with it lives 5 frames in the tree.
+- **Kozmik's Panels** (`fx_panel_tests.gd`, run by suite `fx_rules`): the solar wind strip, the
+  spore tide lane, the slag band and the countdown pill, set up as Kozmik's scripts do, reach a
+  client as `Panel`s under their holder and the host's container with the host's rect,
+  background, border colour, border widths and corner radii; nothing is dropped or held, the
+  pill's template is 1196 B. 20 equal strips use the first strip's template and cost no describe
+  (`FxHost._signature` reads an inline resource's values, so the four shapes, which differ only
+  in their stylebox, get four templates).
+
+#### FX capture cost on the host
+
+Suite `fx_host_perf` (`fx_host_perf_tests.gd`). A describe reads the node's property list twice
+(about 50 us each) and costs about 200 us a node; reading and quantizing every value of every
+node in every snapshot cost most of the rest. `FxHost.capture` now:
+
+- **Signature before describe.** A new node first gets a signature (`_signature`): its class,
+  script path and the raw value of every name a description of it can hold, read by name
+  (`_sig_names`, kept per class or script). Those are the stored names of a new node of its class,
+  the ones its class hides in some states (usage 0: `CPUParticles2D`'s emission shape values) and
+  a `Control`'s theme overrides (listed always, stored once set), without the values snapshots
+  carry, the transforms and what only names the node. Inline resources go by content, read by the
+  names of their class for `CanvasItemMaterial`, `Curve`, `Gradient` and `SpriteFrames`, by their
+  own property list for any other class or one with a script (a `ShaderMaterial` lists its
+  shader's parameters); one used twice goes by its first index and one inside itself gives no
+  signature, as `describe_node` encodes them; a resource with a file goes by its path. A node
+  script with `_get_property_list` gives its own stored names, one with `_get` has all its values
+  read deep. Where the names are not the class's alone (an own property list, or a script), the
+  signature holds the names too, so equal values under other names (another theme colour,
+  another name a script lists) are another signature. Equal signatures make equal descriptions,
+  so a signature seen before takes its
+  template (or the reason it has none) without a describe; another one is described and
+  remembered (1024 per battle, then the cache starts again). Several signatures can name one
+  template: templates are still keyed by their bytes. Floats compare as a Dictionary key does,
+  so `-0.0` and `0.0` are one signature: such nodes share the first one's template.
+- **At most 16 describes a snapshot** (`MAX_DESCRIBES`). From there on every new node waits in
+  `_pending` for the next snapshot, also one whose template is known, in the order they came,
+  so a parent is taken before its child. A pending node that leaves the tree before its turn is
+  dropped (`tree_exiting`).
+- **Values.** A record keeps its values raw, and a value is quantized only when its raw value
+  changed. A value whose wire value has not changed for `REFRESH` (15) snapshots leaves the
+  record's `ACTIVE` list and is read only in its node's refresh: a change of it goes out there (at
+  most 14 snapshots late), 3 times, and it is read in every snapshot again. So any value still
+  for half a second that then changes (a node made visible later, `emitting` turned on, a first
+  movement) can reach clients up to 14 snapshots (0.47 s) late. A new node takes the
+  wire values of the last node born with its template where the raw values are equal.
+- **No ready peer, no capture** (`BattleHost._build_snapshot`): the FX section is empty and new
+  nodes wait in `_pending`.
+- **Counters** (`FxHost.counters`, for a host report): `live` (set in each capture and when a
+  record's node leaves), `spawned`, `describes`, and `dropped` by reason (`cap`, `parent`,
+  `describe`: no description or the client rules refuse it, `size`, `templates`) and mod id (the `res://mods-unpacked/<id>/` of the node's
+  script or texture, else of its nearest ancestor's script, else `unknown`). `parent` also
+  counts the game's own code-made nodes anywhere in the tree (`node_added` is tree-wide), and a
+  node of a class outside `CLASSES` is never taken, so it is never counted: unsupported classes
+  need another source.
+- **Measured** on the game's engine (`BrotatoLocal.exe`, a stub project, 85 sprites with an
+  inline `CanvasItemMaterial`, scale and alpha changing in every snapshot; one machine under
+  other load, old and new in one process, both with the template rules' `host_check`, which
+  makes a describe cost about 350 us): a new node whose template exists 30 us (was 350 us), the
+  snapshots 1 to 30 after their spawn 0.52 ms each (was 1.4 ms), snapshots 31 to 60 0.40 ms (was
+  1.4 ms), 200 sprites of one template made in one frame 5.0 ms in the worst snapshot (was
+  71 ms), 200 of their own templates 7.1 ms (16 describes). A signature hit skips `host_check`,
+  a pure function of the description. The wire is unchanged (suite `fx_mirror`'s bandwidth
+  case: 1050 B per snapshot either way). The suite checks the costs relative to each other (a
+  node with a known template at most a third of a describe), every stored name of each class
+  against `_sig_names`, one-value pairs of every class and variant (other descriptions, other
+  signatures; one template exactly when what `_template_of` stores is equal), inline resources,
+  the cap, pending nodes freed or moved, a quiet value's change, the counters and the ready-peer
+  rule.
+
+#### FX apply cost on a client
+
+`FxClient.apply` costs what changed, not what exists. Suite `fx_client_perf`
+(`fx_client_perf_tests.gd`).
+
+- **A plan per snapshot pair.** When `from` or `to` is another snapshot, `_plan` looks at each
+  node once: the indices whose values differ between the two snapshots and blend go to
+  `Rec.BLEND` (set every frame), those the node does not show yet go to `Rec.SET` (set once). A
+  node equal in both snapshots that shows them gets neither: `Array ==` compares the values, each
+  with its type, in one engine call. The nodes with something to do are `_busy`; a frame runs only
+  their lists. A texture whose `TYPE_DEF` has not come stays in `Rec.SET` and is tried again every
+  frame without a new pair. A dropped node's record is emptied, so `_busy` never sets a freed
+  node. What a frame draws is unchanged: blends as before (inline, with `FxCodec`'s tables as
+  constants of the script), a value set only when it differs from the one set last.
+- **Spawn scan.** After the drops of a new pair every node and twin left is listed, so the scan
+  for missing nodes runs only when the snapshot lists more ids than there are nodes and twins (or
+  a node waits for its template, parent or texture type).
+- **Twin and a late texture.** A node under an entity is not made while its texture's type is
+  unknown: the twin is found by its texture, so a node made before the type came was a second
+  glow next to the puppet's own one. It waits, like a node whose parent has not come.
+- **Numbers** (stub project on `BrotatoLocal.exe`, the game's engine, as `fxbench/bench2.gd`: 10
+  snapshot pairs, 4 frames each at alpha 0.1, 0.4, 0.7, 1.0; median of 7 rounds):
+
+  | Case | Before | After |
+  |---|---|---|
+  | 85 sprites, 2 of 11 values change per snapshot | 0.72 ms per frame | 0.22 ms per frame |
+  | 85 static sprites | 0.51 ms per frame | 0.03 ms per frame |
+  | 256 sprites, 2 of 11 values change | 2.17 ms per frame | 0.69 ms per frame |
+
+  Old and new `apply` on the same 200 random snapshots (moves, reverts, toggles, frames, texture
+  swaps, a texture type that comes late, nodes made and freed, skipped snapshots, pairs left
+  before alpha 1) set the same value on every node in every frame (about 1.7 million values over
+  four seeds).
+- **Tests** (relative, so CI does not depend on machine speed): static sprites cost at most a
+  fifth of changing ones; a changing sprite plans its 2 changing values and nothing else, a static
+  one nothing; a blended and a set value that revert; equal snapshots after a pair left at alpha
+  0.25 still reach their values; a late texture under main is set within the pair; a twin whose
+  `TYPE_DEF` comes three frames after the node gives one glow; a puppet pooled and back gets its
+  node again, once, with the pair's values.
+
+#### FX template paths
+
+Suite `fx_template_path` (`fx_template_path_tests.gd`): the paths production uses, through the
+real `BattleHost` and `BattleClient`, not through `FxHost` and `FxClient` alone. The host runs on a
+recording session (`StateStreamTests.FakeSession`, physics processing off so it sends no snapshot
+through the stub's transport); the client gets `FX_TEMPLATE` through `_on_message` on a client
+stub, encoded and decoded as `Protocol` does, and snapshots through `_on_snapshot`.
+
+- **Ready hook.** With a ready peer between battles, `_on_node_added` hooks main's `ready`: the
+  host watches before `_start_battle`, and a sprite made in a physics frame before
+  `_start_battle` is in the first snapshot with its spawn data.
+- **Broadcast.** The snapshot that finds new nodes sends one `FX_TEMPLATE` per new template to the
+  ready peer, with this battle's id, in index order, the data as the host keeps it; two labels
+  share one; the next snapshot sends none.
+- **Late join.** `_on_peer_ready` of a second peer mid-battle: `BATTLE_START`, then every template
+  index in order, of this battle; nothing again to the first peer.
+- **Ignored.** A template for the next or the previous battle, or from a peer that is not the
+  host, defines nothing (the same index arrives right after with the host's data and must build
+  as the host's class).
+- **Defined and used.** The late join's templates, delivered through `_on_message`, define every
+  index as the host's class, and the client builds the listed nodes from them.
+- **Resync.** The same templates delivered again (as after a resync's `BATTLE_START`) keep each
+  index's prototype instance: none is rebuilt or leaked.
+- **Reused fx id.** After a wrap (`_next_id` set to 65535) the host skips an id that is alive but
+  not listed (an FX child of an entity that left one capture) and one the last snapshot listed,
+  then reuses the freed first node's id for a label. The client, which lost the snapshot without
+  that id, drops the old sprite, builds the label, and keeps none of the sprite's values (its
+  texture) in its cache.
+- **Pooled puppet.** `_drop_entity` pools the gold's puppet with an FX child: the child is
+  dropped and freed with it, and the next frame (the same snapshot) takes the same puppet back
+  from the pool and makes the child again, once.
+- **Out of order.** A newer snapshot, an older one with another spawn, value and a missing node,
+  then one with ids only, all through `_on_snapshot`: the newer spawn and values stay, the node
+  the older one does not list is kept, and the client shows the newer values. This proves
+  `FxClient.resolve` as `_on_snapshot` calls it, not the order of `_on_snapshot`'s buffer.
+- **Template after its snapshot.** A snapshot names a node of an index not defined yet: nothing
+  is built; the template then comes, and the node is built from it without another snapshot.
+  The `_missing = true` in `define` is not what makes this work: `apply` keeps `_missing` set
+  while any listed node fails to spawn, so disabling that line changes nothing a test can see.
+- **Queued start.** A `BATTLE_START` that comes while another battle's scene loads is queued; a
+  template of the loading battle is defined at once, one of the queued battle waits with it, one
+  of a third battle is dropped. When the queued start runs, its template is defined (and the
+  replaced battle's is gone), and its snapshot's node is built from it.
+
+Each case fails when its code path is disabled: checked by hand with one mutation per path
+(the `FX_TEMPLATE` branch of `_on_message`, its host check, the battle check and the queued
+branch of `FxClient.take`, `define_all` in `_adopt_start`, the once-per-index guard in `define`,
+`_on_fx_template`, the resend in `_send_battle_start`, the `ready` hook, `_missing` and
+`queue_free` in `_on_node_exiting`, the three time guards and the reset on a new spawn in
+`FxClient.resolve`, the drop on a new spawn in `apply`, and both skips in `FxHost._new_id`).
+
 ### Puppets
 
 `sync/puppet_entity.gd`. A puppet has `propagate_call("set_physics_process", [false])`, body mode
@@ -1283,8 +2522,10 @@ from a live node, because a puppet's `die()` frees its `Pivot`.
 | every `Boss` scene, and the `Scapegoat` and `DinoEgg` pets (their life bars come from `health_updated`, which puppets never get) | `Pose.Kind.HEALTH`, the health fraction, last of the base parts of a boss |
 | `Scapegoat._physics_process` turns `%heal_particles` on while players revive it | their `emitting` as a `BITS` part |
 | `DigSite` (archaeologist) digs while a player stands in it | `DIG_PROGRESS`, the progress fraction (1: dug up), and `DIG_STATE`: its particles emitting, and being dug |
+| `PoacherZone.relocate` (the Poacher's hunting area moves after a bonus kill) pops its scale from 0 | `SCALE`, the area's `scale.x` |
 | `BuilderTurret.set_data` and `on_bonus_gold_converted` size the builder's turret from its owner's structure range (`set_size`: scale 0.5 to 1, raised up to 50 px) and pick its level texture | `SIZE` (`scale.y` of `Animation/Sprite`), its `position.y`, and `TEXTURE`, the index of the sprite's texture in `turret_sprites` |
 | `Weapon._physics_process` aims the Ammosaurus' weapon, its attack tweens move the weapon's sprite | `WEAPON`: the weapon's `rotation`, its sprite's `position.x`, `position.y` and `rotation`, as `Snapshot.pack_weapons` packs a player's |
+| `HungryHungryDinosaur._update_size` (game 1.2.0.6) grows the pet's sprite, shadow and hitbox with the fruits it ate (scale 1 to `max_size_scale` over `fruits_for_max_size` fruits) | `GROWTH`: the fruits eaten, capped at `fruits_for_max_size`; sparse (below) |
 
 The client sets a dig site's progress and `dug_up` and redraws it (`DigSite._draw` picks the
 sprite), turns its particles on with the scene's `body_enter` squash as `_on_body_entered` does,
@@ -1297,6 +2538,22 @@ The builder's turret is the only structure whose looks come from data: puppets n
 posed entity it sends its position in every snapshot, plus the 3 values (12 bytes). Other structures (the engineer's turrets, garden, wandering bot,
 landmine, dart trap) look the same for any data; a cursed one's particles come with its type and
 its outline with the [looks](#flags-poses-and-animations).
+
+**The Hungry Hungry Dinosaur's growth** (game 1.2.0.6). The pet grows with every fruit it eats, for
+the rest of the run (the count is on its copy's effect, see [Partial apply on a
+client](#partial-apply-on-a-client)). Puppets never eat, so before this value a client drew every
+dinosaur at the scene's size. The value is the only part of its scene and, unlike the others,
+sparse: the host (`Pose._growth_due`) sends it for `GROWTH_REPEAT` (4) snapshots after it changes
+or the dinosaur gets a new net id or node, then every `GROWTH_REFRESH` (30) snapshots, staggered
+by net id, so a lost one is made good within a second. A dinosaur that has stopped growing costs
+one value (and its position) per second instead of every snapshot. A snapshot without the value
+leaves the puppet as it is (the client's "parts are gone" case, which for this scene changes
+nothing). The client hands the count to the puppet's own `_update_size` through a stand-in
+`HungryHungryDinosaurEffect` (`_get_fruits_eaten` reads the pet's `_effect`, which only the host's
+`update_data` sets), so size and placement are the game's own; it keeps the facing flag's sign of
+`scale.x`. A pooled puppet keeps its last size until the new dinosaur's first value, which goes out
+in its first snapshot. Game 1.2.0.4 has no `_update_size`: the scene has no parts there. An older
+build has no part for the scene either and ignores the value, so it needs no protocol bump.
 
 **The Ammosaurus' weapon** (`sync/pet_weapons.gd`). The pet copies its owner's best weapon (highest
 tier, then damage per second; the SMG without one; a cursed copy for a cursed pet) in
@@ -1435,10 +2692,24 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   circles). The swap only takes a child whose scene is one of the spawner's layouts, and it runs
   before any puddle puppet exists. A mid-wave resync keeps the layout.
 - **Dig sites.** `DigSiteSceneEffectBehavior._ready` (archaeologist, the dig site item) places them
-  at random in `_gpe_container`, on every machine. The client frees its own in
-  `client_scene_ready`. The host's are static snapshot entities (`BattleScene.dig_sites`) whose dig
-  travels as pose values (see [Flags, poses and animations](#flags-poses-and-animations)). The
-  puppet goes into `_gpe_container`.
+  at random in main's `_dig_sites_container` (`%DigSites`, game 1.2.0.6; `_gpe_container` before),
+  on every machine. The client frees its own in `client_scene_ready`. The host's are static
+  snapshot entities (`BattleScene.dig_sites`) whose dig travels as pose values (see
+  [Flags, poses and animations](#flags-poses-and-animations)). The puppet goes into the same
+  container (`BattleScene.dig_site_container`).
+- **Hunting areas.** `PoacherZoneSceneEffectBehavior._ready` (the Poacher) places one per
+  `gain_stat_for_killed_enemies_in_zone` effect at random in `_gpe_container`, on every machine, and
+  `relocate`s an owner's area when a kill in it gives the bonus (`RunData.poacher_bonus_gained`,
+  emitted by `Enemy.die` on the host only). The client frees its own in `client_scene_ready`. The
+  host's are static snapshot entities (`BattleScene.poacher_zones`), the owner in the type key
+  (`#poacher:<player>`: `set_owner_player` colours the area in co-op), the relocation's pop as a
+  `SCALE` pose value. The puppet goes into `_gpe_container`, watches no bodies and has no lifetime
+  timer. Before, a client showed its own area in another place that never moved. Every kill in an
+  area (`RunData.poacher_enemy_killed_in_zone`, also `Enemy.die` on the host only, before the
+  bonus) shows the poacher mark at the kill and flashes each of the owner's areas
+  (`_on_poacher_enemy_killed_in_zone`): one `EVENT_POACHER_MARK` (see
+  [Events and one-shot feedback](#events-and-one-shot-feedback)). The mark is a scene instance,
+  which the FX mirror leaves alone. Before, a client showed neither, nor played the mark's sound.
 - **Single holes** (`BrachiosaurusFoot._stomp` calls `GPESpawner.spawn_single_hole_at_position`) are
   static snapshot entities (`BattleScene.spawned_holes`). The client's puppet goes into
   `_gpe_container` and keeps its body.
@@ -1491,6 +2762,7 @@ instance per battle on each side and keeps no node references.
 | `EVENT_GOLD_BOOST` `[position, boost]` | hooks `picked_up` of mirrored gold and reads `boosted` in its handler | shows the "x2" text of `FloatingTextManager.on_gold_picked_up` |
 | `EVENT_STAT` `[player, stat hash, value]` | connected to `RunData.stat_added` / `stat_removed` (removed: the negative value), at most 16 per snapshot | calls its own `FloatingTextManager.on_stat_added` with empty sound lists. The stat is `Keys.generate_hash`'s `String.hash()`, the same on every machine. |
 | `EVENT_WEAPON_ANIM` `[player, weapon index, position]` | one event when a weapon's own `AnimationPlayer` starts its attack (whip and flail: "lash") | plays the puppet weapon's animation from that position, as a copy without the method track (`open_hitbox` / `close_hitbox`) |
+| `EVENT_POACHER_MARK` `[owner, position]` (6 B) | connected to `RunData.poacher_enemy_killed_in_zone` (every kill in a Poacher's hunting area), at most 16 per snapshot | `BattleScene.show_poacher_mark`: the game's `poacher_mark.tscn` at the kill in `_gpe_container` (its own animation plays its sound, as on the host, and frees it; the sound is no `SoundManager` call, so no `EVENT_SOUND` goes with it), then the game's own flash (`PoacherZone._on_poacher_enemy_killed_in_zone`) on each of the owner's mirrored areas. The count, the bonus and the move stay the host's. |
 
 State events are repeated for 4 snapshots and in every 15th, ranked like animations and kept after
 a stall. An older copy that arrives late is ignored.
@@ -1572,6 +2844,131 @@ enemies) used to lose most of its numbers to the event cap, and a lost snapshot 
   enemies a median of 24 events and 2808 B per snapshot (14 and 2700 B before), still 2 and 3
   packets.
 
+### Position budget
+
+Late endless waves reach 1200 to 1300 entities, nearly all of them moving projectiles: with every
+position a snapshot is 8 KB in 7 packets. The host's `sync/snapshot_budget.gd` (driven by
+`BattleHost._list_entities`) chooses the positions it sends by priority against `BUDGET_BYTES`
+(3400 B for the snapshot without its events, about 3 packets with them). The positions it sends
+whatever the budget (below) come on top: at 1300 entities a snapshot without its events is about
+4.4 KB. Clients move an entity on between its positions
+(`sync/entity_mirror.gd`). The layout is unchanged: an entity without a position is `FLAG_REST`,
+which already meant "where it was last sent" (`Snapshot.resolve`).
+
+**When.** The budget engages only once a snapshot with every position would be over it, and lets
+go once that would be under 90% of it. Until then the host sends every position and captures
+everything as before, at the same cost: in `late_load` the 400-enemy crowd and the 420-entity mix
+never engage it. After it lets go, for 4 snapshots (`REST_RESEND`) the positions of entities
+that clients may still move on (their last two sent differ, or the last is not where they are) go
+out even if they rest, so that clients stop them; it does not engage again during those. When it
+engages, each record takes what clients have from its last snapshot (they had every position): a
+resting entity stays there, any other gets its next position as if it were its second (clients
+may have only one), so the first engaged snapshot carries about every position.
+
+**Why not 2400 B.** Every entity stays listed (id, type, flags): about 1.5 B an entity, 2 KB at
+1300. On top come the positions sent whatever the budget (below): the first tier, the minimum
+chosen by priority, and an eighth of about 1150 moving entities per snapshot to keep each within
+8 snapshots. 2400 B cannot hold that without a layout change, and with
+the events it would be 3 packets anyway.
+
+**Engaged, the host sends:**
+- whatever the budget: an entity's first two positions (the second gives clients its speed), a
+  posed one's (a pose goes with its position, and a missing pose means "parts gone"), a resting
+  one's refresh every `REST_REFRESH` snapshots, bosses and enemy projectiles within 400 px of a
+  player (the first tier, in every snapshot);
+- the other moving ones by priority while bytes are left, and at least `MIN_CHOSEN` (64) of them
+  past the budget if need be: weight times snapshots since the clients had it right. Weight: kind
+  (the players' shots and bosses 4, enemies and their shots 2, others 1) times distance (within
+  400 px of a player 4, beyond 1100 px of every player 0.25, else 1) times speed (0.25 to 2, 1 at
+  300 px/s; the larger of its own and the one clients move it on with). Only entities whose
+  priority reaches an adaptive threshold get a sort key (about what fits). When it left fewer
+  than 64 with one, or bytes are left, the oldest of the others make up the rest, and every
+  moving entity gets a sort key in the next snapshot;
+- moving ones `MAX_AGE` (8) snapshots after the clients last had them right, and, before the
+  priority picks, the oldest (of any age) until an eighth of the moving ones (first tier aside)
+  is sent for its age, so that the 8-snapshot ones do not come due together; past the budget if
+  need be. The priority picks do not count toward this eighth: they go mostly to young shots near
+  a player, and long-lived far movers would stay in one cohort and come due together every 8th
+  snapshot;
+- old-style rest confirmations while bytes are left.
+
+**The players' own shots near a player** (a deviation from the brief, the maintainer's middle
+way): they are not first tier, which at 1300 entities held several hundred of them in every
+snapshot. They weigh the most (up to 32 a snapshot) and so lead the ranking: the 64 positions
+chosen by priority in every snapshot go to them in turn, so with n of them each goes about every
+n / 64 snapshots, and never later than every 8 (`MAX_AGE`). In `late_load` at 1300 entities they
+were at most 4 snapshots old.
+
+The weight and the first tier are worked out again every 4th snapshot (staggered by net id), and
+when an entity starts to move or was just sent unless it is first: an enemy shot that comes near a
+player is first within 4 snapshots, one that leaves stays first for up to 3. Animations and looks
+are captured for every entity as before; angles only with the position (`Facing.keep` holds the
+others', so an unchanged angle is not sent again). `Facing`'s repeat of a changed angle (3
+snapshots) and its refresh (every 15) count snapshots, not sends: under the budget a changed angle
+goes out with the projectile's next position, maybe only once. Bytes are counted as `Snapshot.encode` and
+`var2bytes` write them, padding included; the looks, angles and FX are known only after the
+captures, so their bytes are guessed from the last snapshot and the least urgent positions chosen
+are taken back if the guess was short (`SnapshotBudget.fit`). `position_budget` 0 is the host
+before the budget, for the A/B in `late_load`.
+
+**Clients** (`sync/entity_mirror.gd`). `Snapshot.resolve` keeps each entity's last 4 positions
+sent with their host times (`cache.tracks`; a fresh entity under a known id starts a new track)
+and the host's snapshot interval, smoothed (`cache.interval`). Where one of the two snapshots
+around render time has no position for an entity, `_moved_on` moves it toward the next position
+sent after render time at the speed that gets it there in time, or past the newest at the speed
+of its last two for at most `MAX_AGE + 1` snapshot intervals (at least 300 ms), and holds then. A
+change of course (a new position, a stop, a turn) is blended in over 100 ms and never takes it
+past the position it moves toward. For a spawn marker or an item a jump of more than 400 px
+between two positions waits at the older one and then jumps (a spawn marker starts again),
+whatever the time between them. For a unit the limit grows with the time between them at
+2400 px/s (`UNIT_JUMP_SPEED`, twice the game's fastest charge), from 400 px up to 1200 px
+(`UNIT_JUMP_PX`): sent every 8 snapshots, a unit at 1800 px/s slides 480 px instead of freezing
+and jumping, and a longer jump is still a teleport. For a projectile only a jump faster than
+6000 px/s jumps (the game's own fly at up to 3000 px/s, 800 px in 8 snapshots). Where every position kept is newer than render time (a
+render delay longer than 4 positions), the two snapshots' own positions are used as before.
+Entities with a position in both snapshots move as before, and their motion starts again from
+there the next time one is left out (a motion kept from before would draw it a step back).
+
+**Gate topics.**
+- Fairness: priority is weight times age, reset when sent; the 8-snapshot floor and the
+  oldest-first eighth, taken before the priority picks, spread the forced sends over the
+  snapshots (in `late_load` 77 to 82 a snapshot at 800 entities and 126 to 136 at 1300; in suite
+  `snapshot_budget`, with 120 of the players' shots near a player taking the priority picks, 53 in
+  every snapshot where the eighth counted with the picks sent none for 7 snapshots and then about
+  290 at once); ties turn with the snapshot count. Under load, entities far from every player and
+  slow ones go every 8 snapshots.
+- Hit numbers and pickups: entities stay listed, so every puppet exists and a damage event finds
+  its target (suite `snapshot_budget`). Pickups read the puppets and the newest snapshot's
+  positions; a slow item's speed is kept exactly (no longer rounded to 0 below 15 px/s), so the
+  host knows when clients move it on.
+- Protocol: the format is unchanged and either client parses either host. A new client with an
+  old host moves as before. An old client with an engaged host shows an entity frozen between its
+  positions and then jumping (up to 8 snapshots) in very large waves: the client must tell the two
+  hosts apart to show them right, so the release with the budget bumps `Protocol.VERSION`.
+- The host report's 10 s line adds, while the budget was engaged: in how many snapshots, positions
+  sent and forced (sent whatever the budget) on average, and the oldest position in snapshots.
+
+**Measured** (`late_load_tests.gd`, headless, each wave recorded with every position and then with
+the budget in the same run; the median of 3 runs, 2026-12-01, after the gate fixes). Bytes without
+events mean (max); host build mean; client mirror mean per frame:
+
+| Case | Every position | With the budget |
+|---|---|---|
+| crowd 400 | 2590 B, 6.3 ms | not engaged: 86% of the build (noise) |
+| mix 420 | 2524 B, 4.0 ms | not engaged: 99% of the build (noise) |
+| mix 800 | 4852 (4955) B, 7.1 ms, 3.8 ms | 3388 (3400) B, 8.9 ms (126%), 4.8 ms |
+| mix 1300 | 7979 (8119) B, 11.4 ms, 6.0 ms | 4421 (4662) B, 13.9 ms (122%), 7.0 ms |
+
+So engaged, the budget saves 30% of the bytes at 800 entities and 45% at 1300, and costs about a
+quarter more host build (the per-entity bookkeeping of the moving ones while listing them) and
+about 1 ms more client mirror a frame (their tracks). At 1300 the oldest-first eighth no longer
+counted with the priority picks costs about 250 B a snapshot (before the gate fixes 4167 B). No moving entity's position was older than 8
+snapshots, every enemy shot that moved near a player for 5 snapshots was in the snapshot, the
+players' own were at most 4 snapshots old, the positions forced for their age spread over the
+snapshots, and the host's byte count matched the wire in every engaged snapshot. The plan's gate
+(one real session of T1 data before S2) is still open: S2 was built on S0's headless and
+game-engine numbers.
+
 ### Snapshot time and render delay
 
 **Snapshot time.** `t` follows the simulation: 1/60 s per physics step
@@ -1638,6 +3035,22 @@ buttons are newest-wins on arrival.
 **Client mode** (`VirtualDevices.set_client_mode`). The client's `InputService` tracks pad versus
 mouse as in solo play, shows the mouse when it moves and does not emulate echo actions. The left
 stick is sent as menu directions.
+
+- **Stale echo directions.** `InputService._emulate_action` presses `ui_left` etc. with action
+  events and never releases them. The game only reacts to the events, but `Input` keeps the
+  actions pressed, so outside client mode (own menus, the main menu before joining) every
+  direction the stick moved stays pressed until the d-pad or a key releases it. Entering client
+  mode releases the four directions (`InputSync._release_echo_directions`); a d-pad or key held at
+  that moment needs a new press. Without this the host saw them held (a cursor running left and
+  down on its own, with the menu echo).
+- **Sticks** (`sync/pad_sticks.gd`). Read as the game's echo reads them: axes 0 and 1 of pads
+  0..7 (`InputService.MAX_DEVICE_COUNT`), past `InputService.joystick_deadzone`, x before y. An
+  axis counts only once it has been inside the deadzone since its pad connected (per pad and axis,
+  reset on reconnect; a pad's readings count 100 ms after it connects, before that it reads 0). A
+  device whose axis sits at an end by itself (wheel, pedals, a throttle, a virtual pad, a pad that
+  reports -1 until moved) would otherwise hold a direction for the host the whole time, while the
+  player's own co-op game ignores it (an unassigned device's echo is a plain `ui_*` event that
+  co-op screens do not read).
 
 **Aim** (`sync/local_aim.gd`). The client's own `manual_aim` / `manual_aim_on_mouse_press` settings
 and device decide. Mouse users send the direction from their predicted player to the mouse as the
@@ -1814,6 +3227,55 @@ after two warm-up rounds.
 - `mod_main._enter_client_view` takes the previous scene out of the tree before the view becomes
   the current scene, like `change_scene` does.
 
+### Battle scene kept loaded
+
+`sync/scene_keep.gd`. Every wave, host and clients enter the battle with
+`change_scene("res://main.tscn")` (the host's game through `MenuData.game_scene`, the client in
+`BattleClient`). Between waves nothing holds `main.tscn`: a running scene's nodes do not reference
+the PackedScene they came from, so in the shop its sub-scenes and the resources only they use leave
+the `ResourceLoader` cache, which holds every resource only as long as something references it.
+Each wave then loaded them again, and that load also queued the first image of three 512x512
+`NoiseTexture`s (acid, fire and petrol puddle scenes), which the engine generates on the main thread
+in the same frame. Spike I1 measured the two at about 400 of the 600 to 800 ms of a wave's entry
+([wave start report](proposals/wave-start-and-panels.md)).
+
+- **The hold.** On the transport's `lobby_ready` (host and client) `SceneKeep` loads and keeps every
+  direct dependency of `main.tscn` (`ResourceLoader.get_dependencies`, 116 sub-scenes, scripts,
+  textures, sounds and `.tres` files), which keep theirs. `change_scene` then only parses
+  `main.tscn` itself (headless 2.5 ms) and instances it. It runs as a deferred call, so the
+  session's own handlers, the lobby UI and a client's `HELLO` go first in that frame, and a lobby
+  left before it takes nothing. A second `lobby_ready` keeps the one hold.
+- **Not `main.tscn` itself.** Its inline sub-resources would be shared by every wave's instance.
+  `UI/DamageVignette`'s `ShaderMaterial` is one: a solo wave writes the health ratio into it
+  (`damage_vignette.gd`), and with two or more players `main._ready` turns the vignette off, so a
+  co-op run after a solo death in the same lobby would play every wave "nearly dead". Not held,
+  `main.tscn` loads as in the game and each wave gets new ones. The same holds for a hold taken
+  while a battle runs: it does not adopt that instance's sub-resources.
+- **Release.** `lobby_left` drops it, so a solo game afterwards loads the scene each wave as the game
+  does. A new lobby takes it again.
+- **Cost.** Taking it costs one load of the dependencies in the frame the lobby is ready (headless
+  about 83 ms plus 70 ms of deferred work; on players' machines about what one wave entry saves).
+  Memory: those resources stay during the shop and the menus of a session (about 5 MB of files; the
+  headless suite reads 636 resources and 25 MB static memory, from source scripts and without
+  textures; the real game's figure is not measured).
+- **Shared resources.** Held sub-scenes keep their inline sub-resources, and the external `.tres`
+  files stay, across waves. Game code that changes a resource during a wave: `main._ready` sets
+  `_background`'s gradient colour and the tile set's texture again every wave; entities make or
+  `duplicate()` their outline and zone materials; styleboxes are `duplicate()`d before they change.
+  No other write to a shared material, stylebox, font or gradient was found.
+- **Other mods.** `take_over_path` moves a path's cache entry to the new resource. A mod that takes
+  over `main.tscn` or one of its direct dependencies still wins, since each wave loads `main.tscn`
+  and those by path (the replaced one stays held, unused). A deeper one, a dependency of a held
+  sub-scene, replaced after the lobby is ready is not picked up until the lobby is left: the held
+  sub-scene keeps the old one. Mods normally do this at their init, before any lobby.
+- **Tests** (`wave_start`): deferred, and nothing for a lobby left first; the host side holds too;
+  every dependency held but not `main.tscn`; none of main's 556 recursive dependencies loaded again
+  while held (294 without it); released on `lobby_left`, after which the scene loads as without a
+  lobby; with a hold taken during a wave and a shop between waves, each wave is a new `main.tscn`
+  with its own vignette material. It prints `load()`, its deferred work and `instance()` with and
+  without the hold (headless: 88, 69 and 71 ms without, 2.5, 0 and 57 ms with; `instance()` is not
+  comparable under `tools/check.sh -p`).
+
 ## 7. Screens
 
 ### The shared model: local view, decisions to the host
@@ -1874,7 +3336,8 @@ end of run, retry prompt) are plain copies whose cursors make the round trip thr
 
 ### Shop
 
-`sync/shop_sync.gd` (state), `sync/shop_local.gd` (client's own panel), `sync/shop_intents.gd`
+`sync/shop_sync.gd` (state), `sync/shop_panels.gd` (client: the panels from a state,
+`sync/panel_queue.gd`), `sync/shop_local.gd` (client's own panel), `sync/shop_intents.gd`
 (host), `extensions/ui/shop_item.gd`.
 
 **State.** The run state comes from `ProgressData.get_run_state(shop_items, reroll_count,
@@ -1907,8 +3370,8 @@ id) and its offered items (a hash of them in the `s` part).
   (its buttons, the meca choice, brotato:trade's player list),
   for example when another player trades this one something. The popup then holds the new object
   (Cancel finds its element by it, and a meca roll it waits for follows it), and its buttons are
-  shown again for the run now (`ShopSync._refresh_popup_buttons`: Combine once a second copy came,
-  the recycle value) unless it lists meca effects or another mod's menu (`together_menu`). A
+  shown again for the run now (`ShopPanels._refresh_popup_buttons`: Combine once a second copy
+  came, the recycle value) unless it lists meca effects or another mod's menu (`together_menu`). A
   cursor on a button hidden that way goes to Cancel. Only when its element
   is gone does the popup close, and the cursor goes to the element at the same place; with no
   element left there (and no default for another player's panel) it is taken off. A node kept at
@@ -1919,17 +3382,43 @@ id) and its offered items (a hash of them in the `s` part).
   elements and an open popup hold the run's weapons, as an intent names them.
 - Shop item nodes are re-set only when the player's data, offered items or slot layout changed. A
   slot the host's state deactivates moves the cursor only when it was on that slot (or on nothing):
-  `BaseShop.on_shop_item_deactivated` is cut and called only then (`ShopSync._deactivate`). The game
-  also moves a cursor that rests on no shop item, which for a buy confirmed late would pull it out
-  of an open popup.
+  `BaseShop.on_shop_item_deactivated` is cut and called only then (`ShopPanels._deactivate`). The
+  game also moves a cursor that rests on no shop item, which for a buy confirmed late would pull
+  it out of an open popup.
 - The same part ids again (only a Go flag, a page or a revision differs) skip `resume_from_state`.
 
+**Spread over frames** (`ShopPanels`, `PanelQueue`). Late in a run one gear row change costs 5 to
+13 ms in `sync_gear` and as much again of deferred layout at the end of that frame. So in the frame
+of a state the client brings `RunData` (`RunStateCodec.apply`) and refreshes its own panel, and
+every other player's panel whose data or offered items (or slots) changed waits: one such panel
+per later frame (`ShopSync._process` calls `ShopPanels.process`), never in the idle frame it was
+queued in (`Engine.get_idle_frames`, so the order of `_process` between nodes does not matter),
+the one queued first first, players of one frame in ascending order. A player already waiting keeps
+its place, so with states every frame a panel is at most players minus one frames late.
+
+- `RunData` is never late: intents, the own panel and other mods (`is_puppet_shop`, brotato:trade)
+  read it. A Go flag, a page or a revision alone stays in the state's frame, and so does the
+  "endless" toggle.
+- The queue holds player indices, not work. At its turn a panel compares the newest state and body
+  with what it shows (`_applied`), so a newer state before its turn needs no merge: it is set once,
+  to the newest. Its turn runs in this order: the panel, its lock flags and its popup (both resolve
+  against its nodes, which the refresh replaces), the Go button's text, then `FocusSync.reapply`
+  when its gear or popup changed. A cursor body that names an element the waiting panel does not
+  show yet stays pending in the stream and lands after the turn.
+- A player whose part goes back to what its panel shows before its turn (gold up, then down)
+  still gets the run's newest objects: its turn refreshes its data (`_data_due`), and the old
+  objects are not put back into `RunData`.
+- All at once, as before: a shop just entered (nothing applied yet), a player without keys in the
+  state, `flush()` (tests), and with `spread` false. The queue is dropped when the shop exits, the
+  shop id changes or the lobby is left. "shop panels" in the client report is marked in the frame
+  a panel's work runs in.
+
 **Locks.** The state carries the lock of every slot node (`locks`), and the client sets each node
-to it (`ShopSync._apply_locks`). The game's `BaseShop._update_visual_locks` is not used: it finds a
-locked item by its place in the offered list, which is the slot only at shop entry. The own panel's
-press shows at once (`ShopLocal._on_own_lock`, view only). A state from before the host's answer
-does not take it back. After 1 s without an agreeing state (`LOCK_WAIT_MSEC`) the slot shows the
-host's lock again. A press that steals sends no lock.
+to it (`ShopPanels._apply_locks`). The game's `BaseShop._update_visual_locks` is not used: it finds
+a locked item by its place in the offered list, which is the slot only at shop entry. The own
+panel's press shows at once (`ShopLocal._on_own_lock`, view only). A state from before the host's
+answer does not take it back. After 1 s without an agreeing state (`LOCK_WAIT_MSEC`) the slot shows
+the host's lock again. A press that steals sends no lock.
 
 **Go.** The client keeps no flag of its own. Its press sends "go", and the checkmark appears when
 the host's state has it. The game clears the flag itself when the cursor leaves the button, so
@@ -1991,7 +3480,8 @@ on its way, and the cursor rests on Go, mouse hover leaves the cursor there
 
 ### Level-up and crate panels
 
-`sync/upgrades_sync.gd`, `sync/upgrades_gear.gd`, `sync/upgrade_options.gd`. Each
+`sync/upgrades_sync.gd`, `sync/upgrades_gear.gd`, `sync/gear_prebuild.gd`,
+`sync/upgrade_options.gd`. Each
 `CoopUpgradesUIPlayerContainer` is a `Carousel` with pages (upgrades, gear, stats) and a
 per-player item popup toggle.
 
@@ -2020,7 +3510,10 @@ shown until its scene goes.
   checks Baby as a client, next to a spectator and as the host, and the scaled options.
 
 - The own panel needs `Utils.set_process_input_where_defined(ui, true)`, which
-  `main._on_EndWaveTimer_timeout` does on the host and which never runs on a puppet.
+  `main._on_EndWaveTimer_timeout` does on the host and which never runs on a puppet. It walks the
+  whole panels (5 to 7 ms), so `UpgradesGear.enable_input` turns on the nodes the prebuild below
+  collected during the wave and walks only when it has none. A node added later (`LocalPanel`) has
+  its `_input` on already: Node turns it on when the node is ready.
 - **Per-player rebuild** (`UpgradesGear.changed_players`). A new run state rebuilds only the players
   whose parts changed: stats, gold label and crate weapons list when `p<p>` or `g<p>` moved, the
   gear page's items only when `g<p>` moved, its weapons (new objects of the same weapons) when
@@ -2033,6 +3526,48 @@ shown until its scene goes.
   reversed, the character and builder turret first, `order_of_addition`), then
   `need_to_sort_inventory` lets the game's sorter order them as it would after a rebuild. An empty
   inventory (new panels) or a locked item takes the game's way.
+- **Gear built during the wave** (`sync/gear_prebuild.gd`, P1 and P3 of the
+  [next-wave plan](proposals/next-wave-plan.md)). Every wave has a new `main.tscn` with empty
+  panels, so the first level-up state used to instance every player's gear at once (29 to 112 ms
+  of panels on a client late in a run, [I1](proposals/wave-start-and-panels.md)). On
+  `battle_entered` a client adds `GearPrebuild` to the panels: one second into the wave it walks
+  them once for the nodes that define `_input`, then builds each player's weapons and items rows
+  from its run, 1.5 ms per frame (at least one element), as `set_elements` builds them, each
+  element added where the game's sort puts it (`UpgradesGear.sorted_order`). A row's start (its
+  entries and that sort, in GDScript) is one step that is not split and grows with the entries
+  (the slowest prebuild frame headless, 4.6 ms for 164 entries), so it gets a frame of its own
+  once the budget is spent. It stops when the panels show; the state then builds the rest. A row that is
+  not empty or holds a locked item is left alone. Done, it logs one line (elements, frames,
+  slowest frame). It calls `InventoryContainer.set_data` and `Inventory._spawn_element`
+  itself: a mod's extension of `PlayerGearContainer.set_items_data` / `set_weapons_data` does not
+  run for the first build of a wave on a client (it runs again on any later change of that gear).
+  - **Fast path** (`UpgradesGear._in_place`). When a row shows the run's entries (same order of
+    addition, what each shows field by field, name, count) in the order the sort leaves them,
+    `sync_inventory` only points each element at the new object and sets its marks (no co-op row
+    shows banned or mutation marks). The order is checked by running the row's sorter on the
+    same order of the same items: by tier (the level-up and shop rows), by name, or by time of
+    addition, reversed or not. Only the game's own `sort_inventory_button.gd` is followed (no
+    base script: an extension through the Mod Loader keeps the path). Any other sorter (one
+    that reads kills or other run data, a mod's) or listener takes the full way, which sorts.
+    The check takes a few ms for a long row (about 4 ms for 251 entries headless before the
+    fields were compared directly), mostly the sort.
+  - **Log lines.** At the own level-up panel's start, "Own level-up panel runs here" and
+    InputSync's two lines about the local device are written at the start of the next frame
+    (`InputSync.info_later`, `set_local_device(..., later)`): each Mod Loader line opens the log
+    file, 2 to 3 ms on Windows. Every other screen logs them at once, as before.
+  - `gear_rebuild_tests.gd` (suite `battle_loopback`) checks, for both players' panels, that the
+    first state after a prebuild shows what the same state shows on empty rows (each element's
+    run object, what it shows, count, marks, position, neighbours, the rows' order of addition),
+    with the gear unchanged, changed after the prebuild, changed while it ran, panels shown
+    before it was done, a weapon of the next tier and a cursed copy of an item in the same place
+    (rows not in place), an element out of its sorted place, and under the by-name and reversed
+    tier sorts. Each player has 40 cursed copies of one item, which every sort finds equal: a
+    stable sort instead of the game's fails these checks. Also: unchanged rows take the fast
+    path and keep every element; every node that defines `_input` before the first state is
+    collected and on after the own panel's start. Measured headless with 246 elements: the
+    first state's panels 12 to 18 ms instead of 65 to 108 ms, the input walk 6 to 15 ms against
+    0, the prebuild 31 to 53 frames of at most 2 to 3 ms (326 elements with the copies: 17 ms
+    instead of 87, 46 frames, at most 4.6 ms, a row's start).
 
 **Guard.** On every container the four decision signals lose `UpgradesUI`'s handlers
 (`choose_button_pressed`, `item_take / discard / ban_button_pressed`), the reroll button loses
@@ -2154,7 +3689,7 @@ the host's copy, the host's state, a client's copy of another player's popup and
 with the host's roll, the cursor going back into the copy, and the own popup's report; also a
 copy left dimmed, a client that leaves, the cursor after a closing state, and gear changing under
 another player's cursor; also a report with the gear page and its popup, Godot's focus kept,
-`ShopSync._deactivate` and `FocusSync.reapply` with a body pending. `upgrades_change_tests.gd`
+`ShopPanels._deactivate` and `FocusSync.reapply` with a body pending. `upgrades_change_tests.gd`
 checks a crate weapon popup on the host's copy, in the panels' state, and on a client's copy
 through `UpgradesSync.apply`; `upgrades_popup_tests.gd` (suite `upgrades_popup`) Godot's focus and
 a client that leaves there. brotato:trade's `together` and `together_crate` suites check its lists
@@ -2249,6 +3784,82 @@ scripts fail to parse when the shop loads.
 - The wheel scrolls the innermost `ScrollContainer` under the pointer in the own panel only (see
   [Scroll positions](#scroll-positions-wheel-and-right-stick)).
 
+### The host's mouse
+
+`ui/mouse_owner.gd`, called from the `FocusEmulator` extension's `_input`. Up to game 1.2.0.4 every
+`FocusEmulator` with a cursor marked mouse events handled and `InputService` hid the pointer in a
+co-op run, so the mouse did nothing on a co-op screen. Since 1.2.0.6 the pointer shows when the
+mouse moves, the emulators let mouse motion through to the GUI, and they hold back a click only
+over the panel of a player whose type is a gamepad (`FocusEmulator._input` with
+`CoopService.is_player_using_gamepad`): in local co-op the keyboard player's mouse works its own
+panel. On the host a remote player's type there is the one its client reports
+(`get_player_input_type`, for the key hints). Measured on 1.2.0.6 without this (suites `selection`,
+`local_shop`, `battle_loopback`):
+
+- Character selection: a click on a character gives it Godot's focus, and every `FocusEmulator`
+  whose base holds it moves its cursor there (`_on_focus_changed`): the grid is every player's
+  base, so a remote keyboard player's cursor jumped to the host's click (a pad player's emulator
+  holds the click back).
+- Weapon selection: a click on a remote keyboard player's grid moved that player's cursor.
+- End of run: pointing at a remote player's panel reached its controls (pad or keyboard), and a
+  click on a remote keyboard player's panel pressed its buttons.
+- Shop and level-up: each panel has a plain `Control` over all of its content that stops the mouse,
+  so the game keeps the mouse from every panel there, the host's own too. Only an item popup lies
+  above it (a child of that `Control`).
+
+- On the host (not puppeting, co-op run) the emulator of a remote player (virtual device) marks
+  mouse motion and button presses handled while the pointer is over one of its focus bases or its
+  shown item popup (the panel's `item_popup`, `PopupManager._item_popups`). A popup or base of one
+  of this machine's players at that point wins: the shared character grid, the end of run's
+  buttons, the host's own popup reaching over a remote panel. Releases pass, so a press that began
+  on the host's own panel ends; the wheel is `WheelScroll`'s.
+- On a selection screen only the players' grids count as a player's panel
+  (`BaseSelection._get_inventory_containers`). Slot 1's emulator also has the run options (the Co-op
+  row), Back and the DLC bar as focus bases; they are screen controls, and when a remote player
+  holds slot 1 (the host's own pad dropped) the host's mouse still reaches them.
+- The GUI drops its hover when the pointer goes over a remote panel. It gets no motion there, so it
+  would keep hovering the host's control the pointer came from (no `mouse_exited`: its hover look,
+  the item popup it shows) until the pointer left the remote panel. After a motion it marks handled
+  the emulator feeds the tree one motion at a point over no control (`SceneTree.input_event`,
+  deferred: `Viewport.input` would skip the GUI, the tree still holds the event as handled; not
+  `Input.parse_input_event`, which would move the pointer's position the game reads). Once per
+  visit: `InputService` notes where the last mouse event that reached the GUI was. A drag (a
+  button held) keeps its control.
+- Where a base is shared that cannot hold the click back (the character grid), the cursor is kept
+  instead: `InputService`'s extension notes the frame and position of every mouse event that goes
+  on to the GUI (its `_input` is the last before the GUI), and a remote player's emulator ignores
+  Godot's focus changes in that frame and the next (a click or hover may grab the focus deferred)
+  when the control that took the focus is under that position. Its own moves come through
+  `_handle_input`, or through Godot's focus where the game hands a cursor on itself (a carousel
+  arrow's page change, `ItemPopup.focus`, `Inventory.focus_element`): those are anywhere but under
+  the pointer, so they go through while the host's mouse moves.
+- The mouse permission follows the device, not the type the hints show: `get_player_input_type`
+  stays the reported type (carousel arrows or trigger glyphs, key glyphs), and a remote player never
+  owns the host's mouse whatever it reports. A local player's type is its own device, so the game's
+  rule applies to the host's players unchanged. `ItemDescription._owns_mouse_wheel` (the wheel from
+  anywhere for a mouse player's description) reads the reported type too, but on a co-op screen
+  the emulators come after the panels and `WheelScroll` takes the wheel first, and the pause menu's
+  details belong to the host's own player.
+- The mod's own UI is not under a remote panel's emulator: the host's pause menu hides the shop's
+  content (`BaseShop.on_paused`) and pauses the level-up screen with its emulators, the lobby frame
+  is on the title screen, and on a client the lobby popup's input guard is the root's last child
+  and takes the mouse before any emulator.
+- Clients are unchanged: `LocalPanel`, the selection screens' glass and `EndRunMouse` run before
+  the emulators, and the client's `InputService` already showed the pointer on mouse input. On the
+  selection screens the pointer now also shows when it moves (the emulators no longer swallow the
+  motion), and the glass still takes it.
+
+`host_mouse_tests.gd` points at and clicks remote panels with real mouse events on the host's shop
+(an item's buy and lock buttons, reroll), level-up panels, character and weapon selection and end
+of run, with the client reporting a keyboard and a pad, and checks that the host's own panel still
+gets the mouse where the game lets it, and leaves it when the pointer goes on to a remote panel.
+On the shop and level-up panels the game's full-panel `Control` keeps the mouse away by itself, so
+those checks guard the game's behaviour (labelled so). The shop's remote item popup, open with its
+buttons, is pointed at and clicked in place and moved over the host's own panel (the popup wins).
+With a remote player in slot 1 the host's mouse reaches Back and the run options (character
+selection) and Back (weapon selection). At the end of run a remote keyboard player pages back with
+the left arrow while the host's mouse moves, and its cursor goes on to the right arrow.
+
 ### Cursors
 
 `sync/focus_sync.gd`, `ui/focus_targets.gd`. Section `cursors` mirrors every `FocusEmulator` of the
@@ -2292,7 +3903,7 @@ has a mod that adds a control.
 - **Applying.** `apply_state` skips `local_emulators` and returns false until every cursor resolves
   to a visible control, so the stream retries for up to 10 s. A newer body for the next scene
   replaces one still waiting.
-- **Re-applying.** A client's gear refresh of another player (`ShopSync._apply_body`,
+- **Re-applying.** A client's gear refresh of another player (`ShopPanels._apply_body`,
   `UpgradesSync.apply`) can leave that player's cursor on the element at its place, when its own
   element was freed or now shows another item, and opening a copy of a popup takes it to Cancel.
   Both then re-apply the last cursors body (`FocusSync.reapply`, which leaves a body still pending
@@ -2322,12 +3933,14 @@ both orders and with a cursor on the item that comes in: `shop_gear_change_tests
 
 **Mirroring.** A panel is scrolled where it is driven, so the positions travel both ways. This
 covers the co-op shop (`CoopShopPlayerContainer`), the level-up / crate panels
-(`UpgradesUIPlayerContainer`) and the selection screens (the player's panel).
+(`UpgradesUIPlayerContainer`), the selection screens (the player's panel) and the end of run
+(`CoopEndRun.player_containers` and `item_popups`: a player's item popup is the scene's child).
 
 - A panel's positions are every `ScrollContainer` below it that shows and has more content than room
   (`WheelScroll.can_scroll`), as `[target, scroll_vertical]`, at most 16 per player. The target is a
   cursor target by the player's anchors, or relative to the player's panel on the selection
-  screens, which have no anchors.
+  screens, which have no anchors, or to the scene at the end of run (the copy still takes it only
+  below one of that player's panels).
 - Client to host: `PANEL_SCROLL = {scene, scrolls}`, reliable, on change, checked every 0.1 s, for
   the own panel only. The host takes it for the sender's player on the same scene.
 - Host to clients: section `scrolls`, `{scene, players: [[player, [[target, value]]]]}`. The key is
@@ -2343,8 +3956,9 @@ the pointer in the mouse player's own panel and marks the event handled. The mou
 keyboard player (`KEYBOARD_REMAPPED_DEVICE_ID`) on the host and in local co-op, and `you` on a
 client's copy. The panels are the shop's, the level-up panels', the selection screens' and the end
 of run's (`CoopEndRun.player_containers`). A client's own shop or level-up panel scrolls in
-`LocalPanel`. On the host the game
-hides the pointer in co-op, so the wheel scrolls where the hidden pointer is.
+`LocalPanel`. Up to game 1.2.0.4 the host's pointer was hidden in co-op, so the wheel scrolled
+where the hidden pointer was; since 1.2.0.6 it shows when the mouse moves (see
+[The host's mouse](#the-hosts-mouse)).
 
 - The pause menu has no player panels: its emulator lets nothing through in co-op (online and
   local), so the wheel does there what it does in a solo run. An open `Popup` in the menu (the
@@ -2413,7 +4027,8 @@ gets the keyboard focus loses it in the same frame. On the co-op resume screen t
 the shop by itself) and its `_input` is off (cancel loads the title screen).
 
 **Mouse at the end of run** (`sync/end_run_mouse.gd`). A node added as the copy's last child (after
-`FocusEmulator1..4`, so its `_input` runs first) is the mouse for looking, as on the host:
+`FocusEmulator1..4`, so its `_input` runs first) is the mouse for looking. (The host's mouse
+reaches only the host's own panels: [The host's mouse](#the-hosts-mouse).)
 
 - Every mouse event but the wheel is marked handled, so the copy's own controls never get one:
   restart, new run, exit, the inventories' sort buttons. Nothing is sent and no cursor moves.
@@ -2428,8 +4043,9 @@ the shop by itself) and its `_input` is off (cancel loads the title screen).
   took away closes. A page turned here stays until the host's page of that panel changes
   (`MenuPuppet._apply_pages` applies a page only when it differs from the last one received). A
   key or pad press brings the own panel back to the host's page, where its cursor moves.
-- The wheel goes on to the emulators (`WheelScroll`, the own panel). The end of run has no
-  scroll mirror, so it stays local.
+- The wheel goes on to the emulators (`WheelScroll`, the own panel). The own panel's positions go
+  to the host (`PANEL_SCROLL`) and the other panels follow the host's, item popups included (see
+  [Scroll positions](#scroll-positions-wheel-and-right-stick)).
 - Nothing is handled while the lobby popup is open (`InputSync.local_input_blocked`).
 - The script is loaded when the copy is ready, not preloaded: compiling its game classes at mod
   init broke the shop hints' scripts (`coop_ban_shop_hint.gd` parse errors).
@@ -3032,7 +4648,7 @@ objects in the [Overview](#1-overview)). A real session crashed this way on the 
 (see [Measurements](#12-measurements-and-session-findings)). Three measures:
 
 - **Take the cursor off first.** Before a gear rebuild (the game's way in
-  `ShopSync._refresh_gear` and `UpgradesGear.rebuild_gear`) or `_refresh_weapons_inventory`, the
+  `ShopPanels._refresh_gear` and `UpgradesGear.rebuild_gear`) or `_refresh_weapons_inventory`, the
   cursor is taken off the element, also the element a focused popup was opened from. The gear
   updated in place (shop and level-up panels) frees only the elements nothing shows any more: the
   cursor stays on a kept one and is taken off a freed one; in the shop a popup opened from a kept
@@ -3053,7 +4669,14 @@ objects in the [Overview](#1-overview)). A real session crashed this way on the 
   and shop) drops them between the weapons and the items too: the items' sort inherits its row's
   neighbours at once,
   and the items row names the first weapon element (`gear_rebuild_tests.gd`, a client's first
-  weapon goes).
+  weapon goes). The game's own `update_inventory` does the same (`set_weapons_data`, then
+  `set_items_data`, whose sort sets the items' neighbours before the relink), so the override
+  first drops every row neighbour that names a gear element (`UpgradesGear.unlink_gear`). A
+  host logged both messages ten times at a level-up late in a run (most likely the client's
+  combine or recycle with its pad on the gear page). The stale path only fails when the freed first weapon was
+  named `@InventoryElement@<n>` (the sort can put any element first): a plain `InventoryElement`
+  names the rebuilt row's first-added element, which is why `gear_links` did not catch it
+  (`gear_rebuild_tests.gd`, the game's rebuild, renames it).
 - **Safety net** (`extensions/ui/focus_emulator.gd`, online or not). A control freed while it holds
   the cursor is dropped before the game's code touches it (`_input`, `_process`, the
   `focused_control` and `player_index` setters, `_clear_focused_control`). Existence is looked up by
@@ -3140,7 +4763,7 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 [Overview](#1-overview)).
 
 | Line | Source | When | What it tells |
-|---|---|---|---|
+|---|---|---|---|---|
 | "Route: ...", "Send rate: ..." | `Transport` | startup | which route and send rate apply |
 | path changes | `net/link_watch.gd` | once a second per member, on change | "connecting", "direct", "relayed via fra (peer's POP dfra)", "closed: ..." (data center codes). The peer's IP address is not logged. |
 | "Slow answer from ..." | `Session` | a `PONG` later than 150 ms, at most one a second per peer | network time, each game's frame time, the scene, and Steam's numbers (`getSessionConnectionInfo`: ping, send queue time, pending and unacked bytes, send rate, quality), the path |
@@ -3148,13 +4771,54 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 | "Reliable burst to ..." | `net/traffic.gd` | one message above 32 KB or more than 64 KB queued after a send, at most one per peer in 5 s | which message filled the queue |
 | snapshot / input gap | `sync/stream_gaps.gd` | a stream stops for 200 ms or more, at most one line per 5 s per stream | see below |
 | "Input from ...: N missing input(s) filled in ..." | `InputSync` | after a client's gap, at most one per 5 s per client | inputs filled in from redundancy, steps caught up, steps dropped and how many of them moved |
-| "Shop state held ...", "Shop 40: 28 states ..." | state stream, `RunParts.Sender` | when the screen closes | see [State stream](#5-state-stream-and-run-state) |
+| "Pad N: name, GUID ..., SDL mapping, axes x y", "No pads connected" | `sync/pad_sticks.gd` | client: once per pad and lobby session, at its first sample (and after a reconnect) | the local pads: index, name, GUID, whether Godot knows an SDL mapping (otherwise raw axes), the stick's values then; pads 8 and up are marked as not read |
+| "Pad N (...) axis x at -1.00 before it ever rested: ignored ...", "Pad N axis x rests now ..." | `sync/pad_sticks.gd` | client: once per pad and axis until it reconnects | a stick axis held at an end by itself (wheel, pedals, drift) that is not sent as a menu direction |
+| "Client input on: released [...]" | `InputSync` | client: entering client mode with menu directions still pressed | directions the game's menu echo left pressed, see [Remote input](#remote-input) |
+| "Shop state held ...", "Shop 40: 28 states ..." | state stream, `RunSender` | when the screen closes | see [State stream](#5-state-stream-and-run-state) |
 | "... run state changed without a change of its fingerprint ..." | `RunCache` | a safety net hit | a gap in the fingerprint, with the paths |
 | "nan at p1.effects.stat_luck sent as 0 ..." | `sync/finite_json.gd` | host: a NaN or infinite number in a sent text, at most once a minute per path, 3 lines and a summary per print | which value of the run state the game made non-finite, see [Run state serialization](#run-state-serialization) |
-| "Run part p1 [...] is not readable: ..." | `RunParts.Store` | client: once per stored part | a part whose JSON does not parse; the run state stays as it was |
+| "Run part p1 [...] is not readable: ..." | `RunStore` | client: once per stored part | a part whose JSON does not parse; the run state stays as it was |
 | "Client X entered ...", "Client X frames ...", "Client X corrections ..." | `sync/client_report.gd` | see below | a client's timings in the host's log |
 | "Wave N damage: total ..." | `DamageMeter` | once per wave, at the wave's last measurement, on the machine that runs the wave | the meter's totals against the health the enemies lost, per player rows, biggest hit and kills, see [Damage meter](#damage-meter) |
 | "Sending the scene ...", "The scene ... cannot go to clients: why", "The scene ... is too big for clients ...", "Loaded the host's scene ...", "The host's scene ... is loaded here already", "Rejected the host's scene ...: why", "The host's scenes reached a session's limit ..." | `sync/runtime_scenes.gd` | host and client: once per scene path and session, the limit once per session | a scene another mod made in memory, its size, why the host did not send it, and why a client did not take it, see [Scenes made at run time](#scenes-made-at-run-time) |
+
+### Host report
+
+`sync/host_report.gd`, one per `BattleHost`, writes the host's own telemetry into its log
+(`einfluffles-BrotatoTogether:HostReport`). Nothing goes over the wire. Its hooks in
+`BattleHost`: `watch` in `_watch_fx` (main's ready), `begin` before `_build_snapshot`,
+`capture_fx` around `FxHost.capture`, `snapshot` after `var2bytes` and before the send, and
+`battle_end` in `_end_battle`.
+
+- **Every 10 s of battle** (300 snapshots, paused time not counted) one line: build time average
+  and worst (`_build_snapshot` plus `var2bytes`), of which the FX capture; bytes per snapshot
+  average and largest, with the packets of 1200 B they take; entities average and largest; FX
+  nodes live average and most, spawned and described in the window (`FxHost.counters`); the
+  battle's templates and types so far. At the battle's end the rest of the window gets a line too.
+- **At the battle's end** one line with the code-made visual nodes clients did not get, the 5
+  largest by reason and mod id: `FxHost.counters.dropped` (`cap`, `parent`, `describe`, `size`,
+  `templates`) and the report's own `class <name>`.
+- **`class <name>`.** `FxHost` filters classes outside `FxRules.CLASSES` before counting, so the
+  report counts them itself, from main's ready on: code-made visual nodes (`CanvasItem`s that are
+  not `NOT_VISUAL`: collision shapes and areas, 2D audio players, `Position2D`, `RayCast2D`, paths,
+  visibility notifiers and the like) entering `main`, `_gpe_container` or a player, through
+  `child_entered_tree`, and the code-made nodes they hold as they enter (a hazard's particles and
+  light). A script can rename its node's class: one that is no engine class is `class other`.
+  Not counted: nodes added later to a code-made node already in the tree, nodes under entities,
+  and the other containers (`_effects`, `_explosions`, gold, consumables, entities, births, fire
+  puddles). A tree-wide `node_added` would cost every node entering the tree, and those pooled
+  containers are filled many times a snapshot in a busy wave. Acid and petrol puddles are pooled
+  into `_gpe_container`, a few a second.
+- **Baseline.** `parent` also counts the game's own code-made nodes anywhere in the tree, so every
+  vanilla battle ends with a line like "24 parent (unknown), 2 parent
+  (einfluffles-BrotatoTogether)". Subtract it when reading a real log.
+- **Nothing personal.** Numbers, engine class names, fixed reasons and mod ids. A mod id is the
+  folder of `res://mods-unpacked/<id>/` of the node's script or texture, else of the nearest
+  code-made node above it in the walked subtree (`FxHost` takes the nearest scripted ancestor's),
+  with letters, digits, `_`, `.` and `-` only, else `other`; a node without one is `unknown`.
+- **Cost**, measured headless by the suite `host_report` (CPU time, a stub capture): about 4.5 us
+  per snapshot; per node entering a watched parent up to 0.5 us for a scene's node, 0.5 to 1 us
+  for one made in code of a mirrored class, 3 to 5 us for a counted one.
 
 **Traffic.** `Session.send_reliable` notes every message with its encoded size, per peer. Steam's
 queue is asked after every message of 4 KB or more, and after smaller ones at most once per 250 ms
@@ -3189,12 +4853,26 @@ calls holds a whole frame.
   took 50 ms or more, and shows a file name that is not plain as "?". When the frame has a mark,
   mirror work or a fresh puppet, the line ends with the rest: what none of them holds (the game's
   own work, deferred layout, freed nodes).
+- **Stages of the worst frame** (`worst_stages`, optional: a client of an older build sends none
+  and the host leaves the clause out, so no protocol change). Where the frame went: `scripts`,
+  every node's `_process` (from the report's, first, to its child `Tail`'s at priority 1000,
+  last); `deferred`, from there to `VisualServer`'s `frame_pre_draw` (deferred calls such as
+  container layout and the game's `Inventory.__set_focus_neighbours`, freed nodes, viewport
+  updates); `draw`, `frame_pre_draw` to `frame_post_draw` (with the wait for vsync); `physics`,
+  from the tree's `physics_frame` to the `Tail`'s `_physics_process` (the scripts' physics, not
+  the physics servers). The host adds `other`, what none of the four holds (input, physics
+  servers, the OS), and two parts of the mod's own work wherever they run, when 0.5 ms or more:
+  `popups` (`PopupView.apply` in the shop and on the level-up panels) and `cursors`
+  (`FocusSync.apply_state`, `reapply` too). For example "; stages: scripts 41, deferred 18, draw
+  16, physics 0, other 21; cursors 2". It came after a 3-player session's late shop frames had 14
+  to 20 ms of rest that no mark held.
 - **Scene change.** The longest frame within 3 s of a change of `current_scene`, with the mod's
   share from timing marks (`ClientReport.mark(label, usec)`: run parse, deserialize, apply, puppet
   setup, level-up panels, shop panels). The host's line ends with the rest, the game's part.
   "level-up panels" is `UpgradesSync.apply` after the run (gear, stats, the panel shown), "shop
-  panels" `ShopSync._apply_body` after `RunStateCodec.apply` (gear rows, stats, shop items, locks,
-  popups; also the first state of a shop just entered); run parse and deserialize
+  panels" `ShopPanels._apply_body` after `RunStateCodec.apply` (gear rows, stats, shop items, locks,
+  popups; also the first state of a shop just entered) and each waiting panel's turn in the frame it
+  runs in ([Spread over frames](#shop)); run parse and deserialize
   cover every section's run (`Store.timed_state`). The node registers itself with
   `Engine.set_meta`, because Godot 3 has no static variables.
 - **Corrections.** In `_predict_own`, a new error longer than one step at the player's speed is
@@ -3212,7 +4890,7 @@ runs with 2 / 4 players and 250 items each. The date and commit are when the num
 later changes may have moved it.
 
 | What | Value | Date, commit | Source |
-|---|---|---|---|
+|---|---|---|---|---|
 | Snapshot size with envelope: 45 entities and 8 events / 136 and 11 / 300 and 44 | 452 / 968 / 2184 B | 2026-11-15, 82a0d7e | `snapshot_tests.gd`, `looks_tests.gd` |
 | The same with the damage numbers' seq (4 / 6 / 30 damage events); on main the same day | 460 / 980 / 2220 B; 452 / 972 / 2188 B | 2026-11-22, 5bc2d0e | `snapshot_tests.gd` |
 | Late endless wave (400 enemies, 200 projectiles, 50 gold, 2 players): host per snapshot, client per frame, snapshot size | 3.7 ms, 1.4 ms, 2.7 KB | 2026-11-15, c25808e | `cleanup_tests.gd` |
@@ -3240,6 +4918,7 @@ later changes may have moved it.
 | The same for a reroll (weapons pointed at new objects only), of which shop panels | 15 to 17 / 17 to 23 ms, 5.5 to 6.5 / 5.7 to 9.4 ms | 2026-11-22, d5db093 | `shop_gear_change_tests.gd` |
 | Host, a client's crate item to its answer sent (late 2 / 4): applying the intent, the stream's check (serializing the run) | 29 / 37 ms: 5.7 / 5.4, 23 / 31 ms | 2026-11-21, 0d1ccb3 | `upgrades_change_tests.gd` |
 | Effect custom args per serialization (late 2 / 4) | 2.4 / 3.0 ms | 2026-11-17, cc3f561 | recorded with the commit |
+| Run state replay, PoC 1's saves (endless wave 40 to 41, 2 players, Kozmik-CosmicPotato, both DLCs), per sequence after its first state: bytes, host ms, client ms (parse, deserialize); Docker, then the game's engine with the three Cosmic mods | wave to wave 162.7 KB, 90.5, 128.1 (56.0, 72.4); shop 223.7 KB, 116.5, 170.7 (68.1, 102.3); level-up 87.1 KB, 42.0, 91.6 (18.6, 73.0); engine: 162.7 / 224.8 / 87.1 KB, host 114.3 / 158.0 / 58.6, client 117.6 / 148.1 / 81.0 ms; exact on all 30 states | 2026-11-30, R0 | `tools/run-state-replay.sh`, `.ps1` |
 | Battle scene change on a client, small two-player run | 284 ms stall, of which the mod 4.8 ms | 2026-11-17, f12aab4 | `client_report_tests.gd` |
 | Damage meter, one measurement (late run, 4 players, 6 weapons each) | 0.45 ms | 2026-11-16, 677a2bf | `damage_meter_tests.gd` |
 | Damage board update, 4 players with 3 sources each | 968 B | 2026-11-18, 3f5da8f | recorded with the commit |
@@ -3247,6 +4926,9 @@ later changes may have moved it.
 | The same with 400 enemies alive | 420, 2.7 KB (3 packets), 79 KB/s, 1.4 ms client mirror, 0.66 ms parse; the host's game itself takes 300 to 370 ms a frame | 2026-11-21, e6f9bc2 | `late_load_tests.gd` |
 | The same with the damage numbers carried over and sent twice: 180 / 400 enemies, per client; events per snapshot (median) and snapshot size (median) with 400; the commit before in the same container | 43.2 / 80.3 KB/s, 24 events, 2808 B; 43.5 / 78.7 KB/s, 14 events, 2700 B | 2026-11-22, 5bc2d0e | `late_load_tests.gd` |
 | The same with 180 enemies in a real window on the dev machine: host frames, client frames (mean / max) | 4.3 / 16 ms, 2.8 / 6.7 ms | 2026-11-21, e6f9bc2 | `tools\check-window.ps1 -Suites late_load` |
+| The 400-enemy crowd again, in the harness that replaced the 180 case: snapshot size, headless / game engine | 2671 to 2688 B / 2716 to 2734 B (3 packets) | 2026-11-30, c5d1e57 | `late_load_tests.gd` |
+| Late endless mix of the 2026-11-29 sessions, 420 / 800 / 1300 entities, on the game's engine (`BrotatoLocal.exe`, a window): resting share, projectile share; snapshot size (mean) and packets; host build per snapshot (mean / p95); client mirror per frame (mean / p95); client parse per snapshot | 16 / 8 / 5 %, 43 / 70 / 81 %; 2.6 / 5.0 / 8.1 KB, 3.0 / 5.0 / 7.1; 3.3 / 4.2, 5.6 / 6.7, 8.9 / 10.5 ms; 1.1 / 1.8, 1.8 / 3.6, 3.2 / 7.5 ms; 0.6 / 1.3 / 1.9 ms | 2026-11-30, c5d1e57 | `late_load_tests.gd`, second of two runs (the first within about 2 %) |
+| The same headless (the suite alone): snapshot size and packets; host build (mean / p95); client mirror (mean / p95); parse; snapshots a second | 2.6 / 5.1 / 8.3 KB, 3.0 / 5.0 / 7.2; 4.0 / 4.5, 7.3 / 8.5, 11.2 / 12.5 ms; 1.9 / 3.1, 3.0 / 5.6, 4.8 / 9.5 ms; 0.8 / 1.4 / 2.3 ms; 26 / 13 / 12 | 2026-11-30, c5d1e57 | `late_load_tests.gd` |
 
 The purchase is not small on the wire in the test runs because every test player carries nearly
 the same 250 items, so a whole run compresses across players while one `g` part alone does not. What
@@ -3262,10 +4944,29 @@ packet loses a snapshot, which the render delay rides out. The replay's first fr
 whole crowd at once (150 to 760 ms headless), as only a client that joins mid-wave sees. With 400
 enemies it is the host's game itself that slows down.
 
+The late endless waves of real sessions are not 400 enemies: clients counted window peaks of up to
+1199 and 1275 entities (2026-11-29, two players, wave 41) and 1009 to 1171 (three players, waves 42
+to 48), but the game caps enemies (`EntitySpawner`: 151 for two players in wave 41, 170 to 177 for
+three in waves 42 to 48) and gold (`MAX_GOLDS`, 50). The rest is projectiles,
+mostly the players' (the damage meter's biggest hits came from projectile items and turrets). So
+`late_load_tests.gd` also plays that mix at 420, 800 and 1300 entities: enemies at the cap, gold at
+the cap, 6 turrets and 14 landmines (a guess: not logged), and synthetic projectiles for the rest,
+three quarters the players', flying straight and pooled after a lifetime of 0.3 to 3 s. They move
+by one snapshot interval per snapshot, so the share of new projectiles in a snapshot is that of a
+host at 30 snapshots a second even when the headless host is slower. The bytes grow with the
+projectiles, as nearly all of them move: at 1300 entities a snapshot is 8 KB in 7 packets and the
+host builds it in 9 ms on the game's engine. The client mirror there (3.3 ms per frame on average)
+is consistent with what the real clients reported in windows that peaked at 1009 to 1199 entities
+(2.3 to 3.7 ms on average), though those peaks are 10 s window peaks, not a sustained load, so
+the real cost per entity is probably higher. Not every late run has that many: a third run
+(two players, waves 38 to 45) peaked at 136 to 220 entities. The game's own bullets fly faster
+and shorter (about 0.13 to 0.35 s for a pistol) than the synthetic ones, so the id churn here is a
+lower bound.
+
 ### Findings from real sessions
 
 | Date | Session | Finding | Consequence |
-|---|---|---|---|
+|---|---|---|---|---|
 | 2026-11-16 | two players, wired lines, direct route, Steam ping 15 to 18 ms | 22 snapshot stalls of 0.5 to 3.3 s in 10 minutes, all within a second of a 12 s beat. Network stalls of 300 to 500 ms every 20 to 50 s. | relay-only route by default; the 600 ms stall limit (prediction and input timeout ride out the shorter stalls) |
 | 2026-11-16 | the same two players, relayed via fra, 8 waves | no network stall; the relay POP changing mid-session caused none | confirms the relay default |
 | 2026-11-16 | three players, 43 waves, Steam send rate 262144 B/s | in the shop at wave 42, 251211 B of reliable run state pending for each of two clients, send queue 954 ms, pings of about 1 s; backlogs of 20 to 250 KB in the shop and 55 to 76 s into battles | send rate 512 KB/s, run state in parts, backpressure, the traffic log |
@@ -3284,9 +4985,18 @@ slow-answer lines' `rate` should read 524288 B/s).
 
 ## 13. Known gaps
 
-As of 2026-11-26, protocol 35.
+As of 2026-11-30, protocol 36.
 
 **Not mirrored in a battle**
+
+- Of the visual nodes other mods make in code: changes to nodes that exist already (Phoenix
+  Core's player flash, enemy tints), HUD overlays, shader parameters, `_draw`, and the rest
+  [Code-made visual nodes](#code-made-visual-nodes-fx-mirror) lists. The FX section's rate is not
+  measured with the real Kozmik bundle yet.
+- A `TYPE_DEF` for a battle whose `BATTLE_START` a client holds queued (another battle's scene
+  still loading) is dropped (older than the FX mirror): a type defined after the start was sent
+  stays unresolved for that battle, an entity type and an FX node's texture alike. Templates
+  (`FX_TEMPLATE`) are kept with the queued start.
 
 - A scene another mod made in memory that the host cannot describe, that a client's rules
   reject or that is over the limits ([Scenes made at run time](#scenes-made-at-run-time)), and the

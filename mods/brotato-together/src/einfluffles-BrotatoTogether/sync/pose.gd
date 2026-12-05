@@ -11,9 +11,14 @@ extends Reference
 # - bosses and elites (Boss), the scapegoat and the dino egg pets: their health as a fraction, for
 #   the life bar over them; the scapegoat also its healing particles while players revive it
 # - dig sites (DigSite): progress as a fraction, and whether one is dug (particles, sound)
+# - the Poacher's hunting areas (PoacherZone): their scale, which relocate() pops from 0
 # - the builder's turret: sprite size and height (BuilderTurret.set_size) and level texture, which
 #   set_data and the wave's end take from the owner's structure range
 # - the Ammosaurus pet's weapon (sync/pet_weapons.gd): aim and attack motion, like a player's
+# - the Hungry Hungry Dinosaur pet (game 1.2.0.6): the fruits it ate (up to its full size), which
+#   its _update_size grows its sprite, shadow and hitbox by. Sparse: sent for GROWTH_REPEAT
+#   snapshots after it changes (also under a new net id), then every GROWTH_REFRESH snapshots,
+#   staggered by net id; a puppet keeps its size in between. The only part of its scene.
 # Optional group, sent after the base values only while active (the value count tells the client):
 # - PIVOTS: boss pivots added at runtime (eel, tyrannosaurus, brachiosaurus `pivots_scene`)
 # - JUMP: JumpAttackBehavior's landing warning (position) and ground shadow (height, size)
@@ -33,6 +38,7 @@ enum Kind {
 	SIZE,
 	TEXTURE,
 	WEAPON,
+	GROWTH,
 }
 enum Group { NONE, PIVOTS, JUMP, WARNING_LINE }
 
@@ -57,8 +63,14 @@ const FOOT_BITS := [
 	["Sprite2", "flip_h"],
 ]
 const WEAPON_VALUES: int = Snapshot.WEAPON_STRIDE  # a pet weapon's, as a player weapon's
+const GROWTH_META := "brotato_together_growth"
+const GROWTH_REPEAT := 4  # snapshots a dinosaur's growth is sent for after it changes
+const GROWTH_REFRESH := 30  # snapshots between resends (1 s at 30 Hz), for a lost one
+const GROWTH_KEEP := 64  # host: dinosaurs remembered at most (a few per wave)
 
 var _layouts := {}  # scene path -> layout Dictionary (see _derive)
+# Host: net id -> [fruits sent, snapshot count of their last change, the node's instance id].
+var _grown := {}
 
 
 func layout(entity: Node) -> Dictionary:
@@ -72,11 +84,14 @@ func layout_of(scene_path: String) -> Dictionary:
 
 
 # Host: current values, or empty when the scene has no parts or some base part is gone (the game
-# frees a unit's pivots when it dies and does not restore them on pool reuse).
-func capture(entity: Node) -> PoolRealArray:
+# frees a unit's pivots when it dies and does not restore them on pool reuse), or its sparse part
+# (GROWTH) is not due in this snapshot. net_id, count: the entity's and the snapshot's (-1: due).
+func capture(entity: Node, net_id := -1, count := -1) -> PoolRealArray:
 	var lay := layout(entity)
 	var values := []  # an Array, not a pool array: _read appends to it
 	if not _read(entity, lay.parts, values):
+		return PoolRealArray()
+	if lay.growth and not _growth_due(entity, values[0], net_id, count):
 		return PoolRealArray()
 	if lay.group != Group.NONE and _group_active(entity, lay):
 		var extra := []
@@ -154,6 +169,7 @@ static func _derive(scene_path: String) -> Dictionary:
 		"pivots_scene": null,
 		"pivot_names": [],  # direct Pivot children (restored on reused puppets)
 		"stampede": false,
+		"growth": false,  # the parts are GROWTH alone (sparse)
 	}
 	if scene_path == "" or not ResourceLoader.exists(scene_path):
 		return lay
@@ -195,6 +211,8 @@ static func _derive(scene_path: String) -> Dictionary:
 	if pristine is DigSite:
 		parts.append([NodePath("."), Kind.DIG_PROGRESS])
 		parts.append([NodePath("."), Kind.DIG_STATE])
+	if pristine is PoacherZone:
+		parts.append([NodePath("."), Kind.SCALE])
 	if pristine is BuilderTurret:
 		var sprite := NodePath("Animation/Sprite")
 		parts.append([sprite, Kind.SIZE])
@@ -203,6 +221,9 @@ static func _derive(scene_path: String) -> Dictionary:
 	if pristine is Ammosaurus:  # its _weapon, as Snapshot.pack_weapons packs a player's
 		for k in WEAPON_VALUES:
 			parts.append([NodePath("."), Kind.WEAPON, k])
+	if pristine is HungryHungryDinosaur and pristine.has_method("_update_size") and parts.empty():
+		parts.append([NodePath("."), Kind.GROWTH])
+		lay.growth = true
 	_derive_group(pristine, lay)
 	pristine.free()
 	if parts.size() > MAX_VALUES:
@@ -347,7 +368,23 @@ static func _read(entity: Node, parts: Array, values: Array) -> bool:
 				if not is_instance_valid(weapon) or weapon.sprite == null:
 					return false
 				values.append(_weapon_value(weapon, part[2]))
+			Kind.GROWTH:  # past fruits_for_max_size it grows no more
+				values.append(min(node._get_fruits_eaten(), max(node.fruits_for_max_size, 1)))
 	return true
+
+
+# Whether a dinosaur's growth goes out in this snapshot (see the top of this file).
+func _growth_due(entity: Node, fruits: float, net_id: int, count: int) -> bool:
+	if net_id < 0:
+		return true
+	var last = _grown.get(net_id)
+	var instance := entity.get_instance_id()
+	if last == null or last[0] != fruits or last[2] != instance or count < last[1]:
+		if last == null and _grown.size() >= GROWTH_KEEP:
+			_grown.clear()
+		_grown[net_id] = [fruits, count, instance]
+		return true
+	return count - last[1] < GROWTH_REPEAT or (count + net_id) % GROWTH_REFRESH == 0
 
 
 # Rotation, sprite x, sprite y, sprite rotation: the order of Snapshot.pack_weapons.
@@ -406,6 +443,22 @@ static func _write(
 				_show_dig_state(node, int(to))
 			Kind.WEAPON:
 				_show_weapon(node.get("_weapon"), part[2], from, to, t)
+			Kind.GROWTH:
+				_show_growth(node, int(to))
+
+
+# The dinosaur's own _update_size for the host's fruits, through a stand-in of the effect it reads
+# them from (a puppet never gets its PetEffect: update_data is the host's).
+static func _show_growth(pet: Node, fruits: int) -> void:
+	if pet.has_meta(GROWTH_META) and pet.get_meta(GROWTH_META) == fruits:
+		return
+	pet.set_meta(GROWTH_META, fruits)
+	var effect = pet._effect
+	if not effect is HungryHungryDinosaurEffect:
+		effect = HungryHungryDinosaurEffect.new()
+		pet._effect = effect
+	effect.fruits_eaten = fruits
+	pet._update_size()
 
 
 # One of the scene's textures by index; another value (-1: none of them) leaves the puppet's own.

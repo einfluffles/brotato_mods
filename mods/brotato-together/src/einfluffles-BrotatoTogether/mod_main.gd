@@ -98,6 +98,7 @@ func _ready() -> void:
 	transport = _add("net/steam_transport.gd", "Transport")
 	if not transport.setup("%s/p%s" % [MOD_ID, Protocol.VERSION]):
 		ModLoaderLog.error("Steam transport unavailable; brotato:together disabled", LOG_NAME)
+	_add("sync/scene_keep.gd", "SceneKeep").setup(transport)
 
 	session = _add("session/session.gd", "Session")
 	session.setup(transport)
@@ -136,10 +137,9 @@ func _ready() -> void:
 
 	# One Sender (host) and one Store (client) for BATTLE_START, the shop and the level-up panels:
 	# a run part a peer has from one of them is not sent again by another.
-	var run_parts := _load_script("sync/run_parts.gd")
-	var run_sender = run_parts.Sender.new()
-	run_sender.setup(session)
-	var run_store = run_parts.Store.new()
+	var run_sender = _load_script("sync/run_sender.gd").new()
+	run_sender.setup(session, state_stream)
+	var run_store = _load_script("sync/run_store.gd").new()
 	run_store.setup(session)
 	battle_host.run_sender = run_sender
 	battle_client.run_store = run_store
@@ -212,6 +212,20 @@ func _ready() -> void:
 	battle_client.connect("battle_left", self, "_on_client_battle_left")
 	transport.connect("lobby_left", self, "_on_lobby_left")
 	ModLoaderLog.info("Ready", LOG_NAME)
+
+
+# The closing game frees this node with the tree, while GDScript still runs. Godot frees the
+# Engine singleton, and its metadata with it, only after GDScript is gone (Main::cleanup): a
+# script object whose last reference is in an Engine meta of this mod (the client's menu grids
+# with the host's ItemParentData, the borrowed DLC's caches) would be freed then, and its
+# GDScriptInstance reaches the null language: signal 11 after everything else. Freed here
+# instead. The game saves nothing on its way out, so no flag is needed afterwards. PREDELETE
+# rather than _exit_tree: closing_tests.gd takes this node out of the tree and back.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for key in Engine.get_meta_list():
+			if key.begins_with("brotato_together_") or key.begins_with("bt_"):
+				Engine.remove_meta(key)
 
 
 func _load_script(path: String) -> Script:

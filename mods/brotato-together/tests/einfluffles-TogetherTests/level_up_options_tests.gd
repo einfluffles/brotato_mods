@@ -16,7 +16,7 @@ const UpgradeOptions := preload(
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
 )
-const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const VirtualDevices := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/virtual_devices.gd"
 )
@@ -118,7 +118,7 @@ func _level_ups(b: int, you: int):
 	var saved_you: int = client._you
 	var saved_store = _sync.run_store
 	client._you = you
-	_sync.run_store = RunParts.Store.new()
+	_sync.run_store = RunStore.new()
 	_sync._guarded_ui = null
 	_sync._reported_popups = {}  # the host's, which would close the copy every frame here
 	_unshow(baby_c)

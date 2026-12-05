@@ -227,7 +227,7 @@ func _test_wiring(together: Node) -> void:
 		heavy == [StateStream.RUN_SHOP, StateStream.UPGRADES],
 		"shop and upgrades are the heavy sections: %s" % [heavy]
 	)
-	t._check(Protocol.Msg.STATE == Protocol.Msg.size() - 1, "STATE is the last message")
+	t._check(Protocol.Msg.STATE == Protocol.Msg.size() - 2, "STATE is the last message but RUN_NEED")
 
 
 func _test_changes() -> void:

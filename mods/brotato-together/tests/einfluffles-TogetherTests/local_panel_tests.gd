@@ -19,14 +19,18 @@ const CursorTargetTests := preload(
 const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
-const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const GearRebuildTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/gear_rebuild_tests.gd"
 )
 const WheelScrollTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/wheel_scroll_tests.gd"
 )
+const HostMouseTests := preload("res://mods-unpacked/einfluffles-TogetherTests/host_mouse_tests.gd")
 const MECA_DLC := "primal_dread"
 const PISTOL := "weapon_pistol_1"
 const BIT_ACCEPT := 1
@@ -34,6 +38,7 @@ const BIT_ACCEPT := 1
 var _t: Node = null
 var _gear = GearRebuildTests.new()  # kept alive across its yields
 var _wheel = null
+var _host_mouse = null
 
 
 # Before the host's battle scene loads (UpgradesUI reads the effect in _ready): player p's
@@ -80,6 +85,9 @@ func host_part(t: Node, together: Node, ui: Node, host_panels: Array, msg: Dicti
 	yield(
 		_wheel.check_sync("level-up, host", scroller, scene, container, other, [0, 1]), "completed"
 	)
+	_host_mouse = HostMouseTests.new(t)
+	# The game keeps the mouse from every level-up panel (a full-panel Control): no control check.
+	yield(_host_mouse.check("level-up, host", ui, 0, 1, [], false), "completed")
 	for emulator in emulators:
 		emulator.set_process_input(false)
 	CoopService.connected_players = players
@@ -254,10 +262,14 @@ func _host_meca(t: Node, panels: Node, ui: Node, battle_id: int) -> void:
 		"battle_id": battle_id, "seq": seq, "kind": "weapon_meca_roll", "id": weapon.my_id, "weapon": 0
 	}
 	RunData.players_data[1].meca_parts = cost + 1
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
 		t._check(not panels.host_apply_intent(ui, 1, roll), "meca roll without the DLC dropped")
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
+	if MecaDlc.has_stats():  # game 1.2.0.5 on: the DLC on, its evolution stat turned off
+		ProgressData.get("active_dlc_stats").erase(MecaDlc.STAT)
+		t._check(not panels.host_apply_intent(ui, 1, roll), "meca roll without evolution dropped")
+		ProgressData.get("active_dlc_stats").push_back(MecaDlc.STAT)
 	RunData.players_data[1].meca_parts = 0
 	t._check(not panels.host_apply_intent(ui, 1, roll), "meca roll without parts dropped")
 	RunData.players_data[1].meca_parts = cost + 1
@@ -328,7 +340,7 @@ func _host_meca(t: Node, panels: Node, ui: Node, battle_id: int) -> void:
 	again.seq = panels._seqs[1]
 	t._check(not panels.host_apply_intent(ui, 1, again), "a pick without a remembered roll dropped")
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	RunData.players_data[1].meca_parts = 0
 	t._check(RunData.remove_weapon_by_index(0, 1) >= 0, "meca weapon removed again")
 
@@ -463,11 +475,14 @@ func client_part(t: Node, together: Node, main: Node, msg: Dictionary):
 	)
 	t._check(focus_sync.local_emulators.empty(), "own emulator mirrored again")
 
-	# No emulator swallows the mouse now (the own one is parked, the other has no cursor). The
-	# counter sits in the other panel, so it comes after LocalPanel in _input order.
+	# The counter sits right before LocalPanel, so in _input order it comes after LocalPanel and
+	# before the FocusEmulators: since game 1.2.0.6 the emulator of a player on a pad holds back a
+	# click over its panel, cursor or not (FocusEmulator._input), as the game does in local co-op.
 	other.focus_emulator.focused_control = null
 	var counter := MouseCounter.new()
-	other.add_child(counter)
+	var local_panel: Node = panels._local_panel
+	local_panel.get_parent().add_child(counter)
+	local_panel.get_parent().move_child(counter, local_panel.get_index())
 	yield(_click(other._discard_button), "completed")
 	t._check(counter.events == 0, "a click on another player's panel ends at LocalPanel")
 	# Control: while the lobby popup is open the mouse is not LocalPanel's, so the click arrives.
@@ -563,7 +578,7 @@ func _client_weapons(t: Node, together: Node, main: Node, msg: Dictionary):
 	own.focus_emulator.focused_control = list.get_element(2)
 	RunData.players_data[1].weapons.remove(2)
 	var answer: Dictionary = msg.duplicate(true)
-	answer.run = bytes2var(var2bytes(RunParts.pack_all(RunStateCodec.serialize())), false)
+	answer.run = bytes2var(var2bytes(RunPipeline.pack_all(RunStateCodec.serialize())), false)
 	answer.seqs[1] += 1
 	panels.apply(main, answer)
 	yield(t.get_tree(), "idle_frame")
@@ -652,9 +667,9 @@ func _client_meca(main: Node, msg: Dictionary, panels: Node, own: Node, weapons:
 		return
 	var popup = own.item_popup
 	var list = own.crate_weapons_container
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
 	var parts: int = RunData.get_player_meca_parts(1)
 	RunData.players_data[1].meca_parts = 5
 	yield(_click(list.get_element(0)), "completed")
@@ -731,7 +746,7 @@ func _client_meca(main: Node, msg: Dictionary, panels: Node, own: Node, weapons:
 	t._check(panels.last_intent.get("meca") == 0, "the first option picked by index")
 	panels.last_intent = {}  # nothing of the wave may be kept (cleanup_tests.gd)
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	RunData.players_data[1].meca_parts = parts
 
 

@@ -479,7 +479,7 @@ func _check_fire_puddle(client: Node, fire) -> void:
 	if fire == null:
 		return
 	var pooled := false
-	for pool in client._puppet_pool.values():
+	for pool in client._mirror._puppet_pool.values():
 		pooled = pooled or fire in pool
 	_t._check(
 		(fire._is_dying and fire.is_inside_tree()) or pooled,
@@ -505,7 +505,7 @@ func _check_blast_fire(client: Node, puppet_main: Node, puppets: Dictionary, val
 	var local := 0
 	for container in [puppet_main._fire_puddles_container, puppet_main._gpe_container]:
 		for child in container.get_children():
-			if Puddles.is_puddle(child) and not child.has_meta(client.PUPPET_TYPE_META):
+			if Puddles.is_puddle(child) and not child.has_meta(client._mirror.PUPPET_TYPE_META):
 				local += 1
 	_t._check(local == 0, "no local puddles on the client (%d)" % local)
 

@@ -47,6 +47,7 @@ const ShopPopupViewTests := preload(
 const WheelScrollTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/wheel_scroll_tests.gd"
 )
+const HostMouseTests := preload("res://mods-unpacked/einfluffles-TogetherTests/host_mouse_tests.gd")
 
 var _t: Node = null
 var _sync: Node = null
@@ -57,6 +58,7 @@ var _meca = ShopMecaTests.new()  # kept alive across its yields
 var _locks = ShopLockTests.new()
 var _texts = ShopTextTests.new()
 var _wheel = null
+var _host_mouse = null
 var _mods = ShopModIntentTests.new()
 var _gear = ShopGearTests.new()
 var _popups = ShopPopupMouseTests.new()
@@ -121,6 +123,8 @@ func _host_part(together: Node):
 		"completed"
 	)
 	yield(_menu.host(self, _shop, "host shop"), "completed")
+	_host_mouse = HostMouseTests.new(_t)
+	yield(_host_mouse.shop("shop, host", _shop, 0, REMOTE), "completed")
 	CoopService.connected_players = players
 	yield(_menu.host(self, _shop, "host shop, controllers only"), "completed")
 	_host_rejections()
@@ -856,9 +860,11 @@ func _capture(name: String) -> void:
 	_states[name] = body
 
 
-# Through the client's stream, like a state from the host.
+# Through the client's stream, like a state from the host, every panel in its frame (the spread
+# over frames: shop_panel_spread.gd).
 func _receive(body: Dictionary) -> void:
 	ShopStreamTests.deliver(_sync.state_stream, ShopStreamTests.StateStream.RUN_SHOP, body)
+	_sync.panels.flush()
 
 
 func _intent(kind: String, slot := -1, id := "", arg := -1, seq_offset := 0) -> Dictionary:

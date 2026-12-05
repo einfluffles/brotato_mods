@@ -6,6 +6,9 @@ extends Reference
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const REPEAT := 3  # snapshots an angle is sent for after it changes
 const REFRESH := 15  # snapshots between resends, staggered by net id
+# With the position budget engaged (sync/snapshot_budget.gd) a projectile is captured only in the
+# snapshots that send its position: a changed angle goes out with its next position, and REPEAT
+# and REFRESH count snapshots, not sends, so such an angle may go out once.
 
 # Host: net id -> [angle as on the wire, snapshot count of its last change]
 var _last := {}
@@ -23,6 +26,13 @@ func capture(node: Node2D, net_id: int, index: int, snapshot_count: int) -> void
 	_next[net_id] = [angle, changed_at]
 	if snapshot_count - changed_at < REPEAT or (snapshot_count + net_id) % REFRESH == 0:
 		_sent[index] = rotation
+
+
+# Host: not captured this snapshot (its position is not sent, BattleHost): its last angle stands.
+func keep(net_id: int) -> void:
+	var last = _last.get(net_id)
+	if last != null:
+		_next[net_id] = last
 
 
 func end_snapshot() -> Dictionary:

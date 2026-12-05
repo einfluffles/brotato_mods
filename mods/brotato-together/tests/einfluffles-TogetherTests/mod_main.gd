@@ -49,6 +49,10 @@ const PoseMirrorTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/pose_mirror_tests.gd"
 )
 const PetLifeTests := preload("res://mods-unpacked/einfluffles-TogetherTests/pet_life_tests.gd")
+const FxMirrorTests := preload("res://mods-unpacked/einfluffles-TogetherTests/fx_mirror_tests.gd")
+const FxMirrorFixTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/fx_mirror_fix_tests.gd"
+)
 const BulletHellTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/bullet_hell_tests.gd"
 )
@@ -161,13 +165,19 @@ const RuntimeScenesTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/runtime_scenes_tests.gd"
 )
 const SHARDS_PATH := "res://mods-unpacked/einfluffles-TogetherTests/shards.txt"
-# Suite name -> _suite_<name>(together). Selected suites always run in this order.
+# Suite name -> _suite_<name>(together), or else _coop_suite(name). Selected suites always run in
+# this order.
 const SUITES := [
 	"core",
 	"battle_loopback",
 	"input_ack",
 	"pose_mirror",
 	"pet_life",
+	"fx_mirror",
+	"fx_rules",
+	"fx_host_perf",
+	"fx_client_perf",
+	"fx_template_path",
 	"anim_mirror",
 	"runtime_parts",
 	"battle_perf",
@@ -225,6 +235,14 @@ const SUITES := [
 	"non_finite",
 	"l10n",
 	"runtime_scenes",
+	"run_oracle",
+	"run_diff",
+	"run_gear_ids",
+	"run_part_codec",
+	"run_delta",
+	"run_apply",
+	"host_report",
+	"snapshot_budget",
 ]
 const FAKE_PEER := 4242
 const WATCHDOG_SEC := 120.0
@@ -258,7 +276,8 @@ func _run() -> void:
 	var together := get_node("/root/ModLoader/einfluffles-BrotatoTogether")
 	for suite in _selected_suites():
 		var started := OS.get_ticks_msec()
-		var state = call("_suite_%s" % suite, together)
+		var method: String = "_suite_%s" % suite
+		var state = call(method, together) if has_method(method) else _coop_suite(suite, together)
 		if state is GDScriptFunctionState:
 			yield(state, "completed")
 		_suite = null
@@ -341,6 +360,16 @@ func coop_run(wave := 0) -> void:
 		RunData.current_wave = wave
 
 
+# A suite without a _suite_<name> of its own: <name>_tests.gd's run(together) in a co-op run.
+# run() may yield or not.
+func _coop_suite(suite: String, together: Node):
+	coop_run(3)
+	_suite = load("res://mods-unpacked/einfluffles-TogetherTests/%s_tests.gd" % suite).new(self)
+	var state = _suite.run(together)
+	if state is GDScriptFunctionState:
+		yield(state, "completed")
+
+
 func _suite_battle_loopback(together: Node):
 	coop_run(3)
 	_suite = BattleLoopbackTests.new(self)
@@ -362,6 +391,14 @@ func _suite_pose_mirror(together: Node):
 func _suite_pet_life(together: Node):
 	coop_run(3)
 	_suite = PetLifeTests.new(self)
+	yield(_suite.run(together), "completed")
+
+
+func _suite_fx_mirror(together: Node):
+	coop_run(3)
+	_suite = FxMirrorTests.new(self)
+	yield(_suite.run(together), "completed")
+	_suite = FxMirrorFixTests.new(self)
 	yield(_suite.run(together), "completed")
 
 
@@ -958,5 +995,6 @@ func _on_watchdog() -> void:
 
 
 func _finish() -> void:
+	_check(not Engine.has_meta("bt_run_apply_mismatches"), "no partial run state differed (RunApply)")
 	print("MOD-TESTS: %s" % ("PASS" if _failures.empty() else "FAIL %s" % [_failures]))
 	get_tree().quit(0 if _failures.empty() else 1)

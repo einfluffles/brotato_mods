@@ -682,11 +682,13 @@ func _capture(name: String) -> void:
 	_states[name] = body
 
 
-# Through the client's stream, like a state from the host.
+# Through the client's stream, like a state from the host, every panel in its frame
+# (brotato:together spreads other players' panels over frames: ShopPanels).
 func _receive(body: Dictionary) -> void:
 	var stream: Node = _sync.state_stream
 	var revision: int = stream._revs.get(_section, 0)
 	stream.receive(bytes2var(var2bytes([_section, revision, body]), false))
+	_sync.panels.flush()
 
 
 func _intent(kind: String, slot: int, id: String, to: int, seq_offset := 0) -> Dictionary:

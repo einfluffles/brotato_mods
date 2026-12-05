@@ -3,6 +3,7 @@ extends Reference
 # local shop suite (local_shop_tests.gd; s: that suite).
 
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
 )
@@ -21,11 +22,11 @@ func host(s):
 	var weapon = RunData.get_player_weapons(REMOTE)[0]
 	var id: String = weapon.my_id
 	var cost: int = dlc.get_meca_upgrade_cost(weapon)
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	RunData.players_data[REMOTE].meca_parts = cost
 	if not was_active:
 		s._t._check(not s._apply("meca_roll", 0, id), "shop meca roll without the DLC dropped")
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
 	RunData.players_data[REMOTE].meca_parts = 0
 	s._t._check(not s._apply("meca_roll", 0, id), "shop meca roll without parts dropped")
 	RunData.players_data[REMOTE].meca_parts = cost
@@ -74,7 +75,7 @@ func host(s):
 	RunData.remove_weapon_by_index(0, REMOTE)
 	RunData.add_weapon(s._t._find_by_id(ItemService.weapons, "weapon_pistol_2"), REMOTE)
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 
 
 func client(s, shop: Node, emulator: Node, before: String):
@@ -83,9 +84,9 @@ func client(s, shop: Node, emulator: Node, before: String):
 	if ItemService.get_dlc_data_by_id(MECA_DLC) == null:
 		print("  info: no %s data, client shop meca upgrade not tested" % MECA_DLC)
 		return
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
 	var parts: int = RunData.get_player_meca_parts(0)
 	RunData.players_data[0].meca_parts = 5
 	var popup = shop._get_item_popup(0)
@@ -133,5 +134,5 @@ func client(s, shop: Node, emulator: Node, before: String):
 		"nothing upgraded or paid in the client's shop"
 	)
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	RunData.players_data[0].meca_parts = parts

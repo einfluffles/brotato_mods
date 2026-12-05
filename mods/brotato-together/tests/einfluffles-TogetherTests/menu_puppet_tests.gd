@@ -26,6 +26,7 @@ const CoopSelectionTests := preload(
 const EndRunMouseTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/end_run_mouse_tests.gd"
 )
+const HostMouseTests := preload("res://mods-unpacked/einfluffles-TogetherTests/host_mouse_tests.gd")
 const CHARACTERS := "character_selection"
 const WEAPONS := "weapon_selection"
 const DIFFICULTY := "difficulty_selection"
@@ -33,6 +34,7 @@ const END_RUN := "coop_end_run"
 const END_RUN_SCENE := "res://ui/menus/run/coop_end_run.tscn"
 
 var t: Node = null
+var _host_mouse = null  # kept alive across its yields
 var _menus: Node = null
 var _menu_sync: Node = null
 var _focus_sync: Node = null
@@ -118,8 +120,25 @@ func _host_part():
 	CoopService.connection_progress = [0.5]
 	_capture(CHARACTERS)
 	t._check(_sent[CHARACTERS].state.get("join") == [0.5], "host: join progress in the state")
+	# Both players here are remote, which no real host has: its own player is not in, so the state
+	# says remote holds wait for it (host_first_tests.gd). The copy checks the usual hints.
+	t._check(
+		_sent[CHARACTERS].state.get("host_first") == true,
+		"host: no player of its own in, the state says remote holds wait for it"
+	)
+	_sent[CHARACTERS].state.erase("host_first")
 	CoopService.connection_progress = []
 	CoopService.listening_for_inputs = false
+	# The shared grid: the host's mouse on a character moves no other player's cursor.
+	_host_mouse = HostMouseTests.new(t)
+	var grid_targets := [elements[0], free[1], free[-1]]
+	yield(_host_mouse.check("character selection, host", scene, 0, 1, grid_targets), "completed")
+	var options := HostMouseTests.find_button(
+		scene._run_options_panel, Utils.get_focus_emulator(1, scene)
+	)
+	var screen_controls := [scene._back_button, options]
+	yield(_host_mouse.check_slot_one("character selection", scene, screen_controls), "completed")
+	Utils.get_focus_emulator(0, scene).focused_control = free[0]
 
 	var character = free[0].item
 	for p in 2:
@@ -139,6 +158,9 @@ func _host_part():
 	scene._has_player_selected[0] = true
 	_host["weapon"] = weapon.item.my_id
 	_capture(WEAPONS)
+	var remote_weapons := [MenuSync._elements_of(grids[1])[0]]
+	yield(_host_mouse.check("weapon selection, host", scene, 0, 1, remote_weapons), "completed")
+	yield(_host_mouse.check_slot_one("weapon selection", scene, [scene._back_button]), "completed")
 	var weapons_sent: Dictionary = _sent[WEAPONS].state
 	t._check(
 		weapons_sent.grids.inventories.size() == 2 and weapons_sent.selected == [true, false],
@@ -173,6 +195,8 @@ func _host_part():
 	_host["items"] = RunData.get_player_items(0).size()
 	_capture(END_RUN)
 	t._check(_sent[END_RUN].state.get("pages") == [0, 1], "host: end-of-run pages in the state")
+	yield(_host_mouse.check("end of run, host", scene, 0, 1), "completed")
+	yield(_host_mouse.check_page_back("end of run, host", scene, 0, 1), "completed")
 	RunData.run_won = false
 
 
