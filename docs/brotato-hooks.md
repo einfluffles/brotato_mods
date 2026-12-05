@@ -401,3 +401,47 @@ same shop or the same upgrades. **brotato:together** applies all of these on the
 - `available_dlc_ids` and `active_update_data` are not saved. `save()` writes the unlock lists,
   `difficulties_unlocked`, the stats, the run and `deactivated_update_data`
   (`ProgressData._set_loader_properties`).
+
+## 16. Endless mode (after wave 20)
+
+Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), game 1.2.0.6).
+
+- No player-side code checks `RunData.is_endless_run`. Every limit compares `RunData.current_wave`
+  with `RunData.nb_of_waves` (always 20; only a save state writes it). `current_wave` is a plain
+  `int` without setget and moves on when the shop is left (`base_shop.gd`), so it is N during
+  wave N and the shop after it.
+- `RunData.get_endless_factor(p_wave = -1)`: 0 up to wave 20, then
+  `w * (w + 1) / 200 * (2 + max(0, (wave - 35) * 0.2))` with `w = wave - 20`. It scales enemies,
+  prices and i-frames, and divides a few player-side chances (below).
+- **Harvesting:** `main.gd :: _on_HarvestingTimer_timeout`, once at the end of a wave for all
+  players. After wave 20 it removes `ceil(h * RunData.ENDLESS_HARVESTING_DECREASE / 100)` (20%);
+  up to wave 20 it adds `ceil(h * harvesting_growth / 100)` (5% base, Crown +8, Farmer +3) and
+  Crown's tracked value. The payout (`manage_harvesting`) has no wave limit.
+- **Piggy Bank:** `main.gd :: _on_EntitySpawner_players_spawned`, at the start of a wave.
+  `gain_pct_gold_start_wave` pays only up to wave 20; after it a negative sum (Entrepreneur) is
+  forced to -100%.
+- **Shop pool:** `item_service.gd :: _get_rand_item_for_wave` (every item roll, per player). From
+  wave 20 on (`current_wave < nb_of_waves` is false) it drops `banned_items_for_endless` (Piggy
+  Bank, Crown) and lifts the character's own item bans. The player's ban tokens apply always.
+- **Drops:** `main.gd :: spawn_loot`, per enemy death on the host. Material chance
+  `max(0.5, 1 - 0.015 * wave)` from wave 5, for the whole run (no endless switch).
+  `item_service.gd :: get_consumable_to_drop` divides the consumable chance by
+  `1 + endless_factor` after wave 20 and gives a Boss a legendary crate only up to wave 20.
+  `main.gd :: spawn_consumables` guarantees a crate for always-drop units (elites, bosses,
+  looters) only up to wave 20.
+- **Health-% damage:** `enemy.gd :: init_current_stats` sets `_health_bonus_endless_divisor =
+  max(1, factor * 0.2)` per spawn; `get_damage_value` (per hit) divides Chainsaw, Giant Belt and
+  Greek Fire damage by it.
+- **Other:** charm chance `/ max(1, factor / 2)` (`charm_enemy_effect_behavior.gd`); DLC2
+  mutation fruit chance falls every 10 waves (`dlc_2_data.gd :: get_mutation_fruit_base_chance`);
+  DLC1 cursed and DLC2 mutated item modifiers stop growing at wave 21.
+- **Hook, wave swap:** set `RunData.current_wave = RunData.nb_of_waves` around a super call and
+  restore it (`spawn_loot`, `spawn_consumables`, `spawn_mutation_fruit`). Their wave reads come
+  before any `yield`. Do not swap around `RunData.add_stat`: it emits `stat_added`.
+- **Hook, health-% divisor:** connect `EntitySpawner.enemy_respawned` (emitted for new and pooled
+  enemies) and reset `enemy._health_bonus_endless_divisor`. Extending `enemy.gd` would not reach
+  subclasses compiled before the extension.
+- **Hook, pool:** swap `ItemService.banned_items_for_endless` around a super call of
+  `_get_rand_item_for_wave` (no `yield`).
+- None of `main.gd`, `item_service.gd` and `charm_enemy_effect_behavior.gd` defines `duplicate()`;
+  `DLCData` does (section 6).
