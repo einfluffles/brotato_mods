@@ -7,3 +7,6 @@ economy
 pool
 together_economy +brotato-together
 loot
+ui
+together_ui +brotato-together
+l10n

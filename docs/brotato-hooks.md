@@ -484,3 +484,20 @@ Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), g
   scene comes from the `EffectBehaviorService` autoload: autoloads after `ModLoader` load their
   scenes after the extensions are installed (proved by the `loot` suite). Client puppets never run
   `Enemy.init`, so they carry no effect behaviours.
+- **brotato:endless++:** `extensions/singletons/text.gd` (the `Text` autoload) swaps the key in
+  `Text.text`: `INFO_POS_STAT_HARVESTING_LIMITED` (the Harvesting stat's tooltip, from
+  `ItemService.get_stat_description_text`) for its own `BEN_INFO_POS_STAT_HARVESTING` without the
+  wave limit, and Piggy Bank's `EFFECT_GAIN_PCT_GOLD_START_WAVE_LIMITED` (from `Effect.get_text`)
+  for the game's `EFFECT_GAIN_PCT_GOLD_START_WAVE`, while the rule will act (endless run, switch
+  on). `keys_needing_percent` and `keys_needing_operator` are looked up by `key.to_lower()`, so a
+  new key needs its own entry. Hooking the lookup avoids extending `Effect` (`duplicate()`).
+- **brotato:endless++:** the UI. `extensions/ui/run_options_panel.gd` adds the Endless++ button
+  below `_endless_button` (in co-op only FocusEmulator1 has the run options as a focus base).
+  `extensions/ui/shop.gd` (solo) puts it in the title row next to `%Title` and the read-only line
+  as a child of `%Title`, below it: the stats column has about 23 px left in the wave-20 shop.
+  `extensions/ui/coop_shop_player_container.gd` puts both into `carousel` above `_endless_button`
+  (player 1's panel, through `update_endless_button`). `extensions/ui/ingame_main_menu.gd` adds the
+  line below the buttons in `init` (endless runs). The list is a `PopupMenu`: in co-op the button
+  sets `FocusEmulator.focused_control` back to itself after `popup()`, as the game does for
+  `OptionButton`, and the emulator drives the modal list. Esc is `ui_cancel` and `ui_pause`; the
+  shop pauses on its release, so the button swallows the release after closing the list.

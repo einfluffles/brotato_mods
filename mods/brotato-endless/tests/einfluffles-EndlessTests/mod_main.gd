@@ -2,7 +2,9 @@ extends Node
 # Headless tests of brotato:endless++, run by tools/check.sh (suites and shards: see there).
 
 const DIR := "res://mods-unpacked/einfluffles-EndlessTests/"
-const SUITES := ["settings", "together", "economy", "pool", "together_economy", "loot"]
+const SUITES := [
+	"settings", "together", "economy", "pool", "together_economy", "loot", "ui", "together_ui", "l10n"
+]
 const WATCHDOG_SEC := 120.0
 const TOGETHER := "/root/ModLoader/einfluffles-BrotatoTogether"
 const FIRST_DEVICE := 1  # device 0 is the keyboard to CoopService
@@ -71,6 +73,67 @@ func open_shop():
 	get_tree().change_scene(RunData.get_shop_scene_path())
 	yield(frames(3), "completed")
 	return get_tree().current_scene
+
+
+func open_scene(path: String):
+	get_tree().change_scene(path)
+	yield(frames(3), "completed")
+	return get_tree().current_scene
+
+
+# A press and release of action_<device> of a co-op player, as a pad gives it to the emulators.
+func tap(action: String, player: int):
+	var device: int = CoopService.get_remapped_player_device(player)
+	for pressed in [true, false]:
+		var event := InputEventAction.new()
+		event.action = "%s_%s" % [action, device]
+		event.pressed = pressed
+		event.strength = 1.0 if pressed else 0.0
+		event.device = device
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		yield(get_tree(), "idle_frame")
+	yield(get_tree(), "idle_frame")
+
+
+func key(scancode: int):
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.scancode = scancode
+		event.physical_scancode = scancode
+		event.pressed = pressed
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		yield(get_tree(), "idle_frame")
+	yield(get_tree(), "idle_frame")
+
+
+func click(control: Control):
+	var at: Vector2 = control.get_global_transform_with_canvas().xform(control.rect_size / 2.0)
+	at = control.get_viewport().get_final_transform().xform(at)
+	for step in ["move", "down", "up"]:
+		var event: InputEventMouse = InputEventMouseMotion.new()
+		if step != "move":
+			event = InputEventMouseButton.new()
+			event.button_index = BUTTON_LEFT
+			event.pressed = step == "down"
+		event.position = at
+		event.global_position = at
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		yield(frames(2), "completed")
+
+
+# A picture of the screen into $ENDLESS_SHOTS (a run with a window, never headless).
+func shot(name: String):
+	yield(frames(3), "completed")
+	var folder := OS.get_environment("ENDLESS_SHOTS")
+	if folder == "":
+		return
+	var image := get_viewport().get_texture().get_data()
+	image.flip_y()
+	var path := folder.plus_file(name + ".png")
+	info("screenshot %s: %s" % [path, "saved" if image.save_png(path) == OK else "failed"])
 
 
 func same(a, b) -> bool:

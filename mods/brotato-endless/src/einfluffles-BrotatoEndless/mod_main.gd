@@ -12,6 +12,11 @@ const EXTENSIONS := [
 	"extensions/singletons/item_service.gd",
 	"extensions/main_loot.gd",
 	"extensions/effect_behaviors/charm_enemy_effect_behavior.gd",
+	"extensions/singletons/text.gd",
+	"extensions/ui/run_options_panel.gd",
+	"extensions/ui/shop.gd",
+	"extensions/ui/coop_shop_player_container.gd",
+	"extensions/ui/ingame_main_menu.gd",
 ]
 const L10n := preload("res://mods-unpacked/einfluffles-BrotatoEndless/l10n.gd")
 

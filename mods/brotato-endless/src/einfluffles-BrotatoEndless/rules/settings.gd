@@ -52,6 +52,18 @@ static func run_rules() -> Dictionary:
 	return rules_of(run.einfluffles_endless_on)
 
 
+# What the panel shows: the run's rules once it has started, before that this machine's choice.
+static func shown() -> Dictionary:
+	var run = RunData
+	return run_rules() if run.einfluffles_endless_started else chosen()
+
+
+# The rule will act in this run (an endless run, its switch on), whatever the wave: the game's
+# texts about the wave-20 limit then do not apply.
+static func will_act(rule: int) -> bool:
+	return RunData.is_endless_run and is_on(rule)
+
+
 # Wave swaps (phase 3): RunData.current_wave reads nb_of_waves until the matching end_wave_swap.
 # Nested swaps keep the first one's real wave, which is_active and real_wave go by. swap false:
 # the real wave until the matching end, for a hook whose own rule is off inside another's swap.

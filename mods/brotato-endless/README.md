@@ -26,6 +26,15 @@ endless run, once the game's own limit would start.
 | Drops | Material, consumable and mutation fruit chances stay at wave 20's. |
 | Crates and % damage | Elites, bosses and looters drop crates as up to wave 20; health-% damage and charm chance are not divided. |
 
+## How to play
+
+- **Character selection:** Run options → **Endless++** opens the list; pick a rule to switch it.
+  The choice is remembered for the next run.
+- **Wave-20 shop:** **Endless++** is in the title row (solo) or above the Endless button (co-op);
+  it changes the rules of this run before you pick Endless. Later it is fixed.
+- The shops from wave 20 on and the pause menu of an endless run show the rules in force.
+- Only player 1 changes the rules; online, the host's player 1, and every client follows.
+
 ## Tests
 
 `tools/check.sh mods/brotato-endless` runs the headless suites of

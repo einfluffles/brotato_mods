@@ -5,6 +5,13 @@ release PR in UTC ([Releasing](../../docs/releasing.md)). The mod has no Worksho
 
 ## Unreleased
 
+- Endless++ in the run options of character selection and in the wave-20 shop: a list of the four
+  rules as switches. Only player 1 (the host's player 1 online) changes them; keyboard, mouse and
+  gamepad work. From the wave-20 shop on, the shop shows the run's rules ("Endless++: ..."), and
+  so does the pause menu of an endless run.
+- The Harvesting tooltip and Piggy Bank's text drop the wave-20 limit while the rule acts.
+- Texts in all 13 languages of the game.
+
 - Harvesting keeps growing after wave 20 as up to wave 20 (Crown and Farmer included, no decay)
   when the `harvesting` rule is on; Crown stays in the shop from wave 20.
 - Piggy Bank keeps paying after wave 20 when the `piggy_bank` rule is on, and stays in the shop
