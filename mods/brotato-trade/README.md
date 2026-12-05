@@ -166,8 +166,6 @@ placeholders as English, every character in the game's fonts, and the widths.
 
 As of 2026-12-05:
 
-- The automated tests check an online crate trade on the host and on a client's side of panels
-  set up by hand, not between two running games.
 - Online, a cursor on a *Trade* button is shown only to players who have the mod too.
 
 ## How it works
