@@ -143,7 +143,10 @@ func _shop_change():
 	Settings._write_run(HOST_RULES)
 	RunStateCodec.apply(state)
 	_t.check(_t.same(Settings.run_rules(), CHANGED), "which a client's run takes")
-	_t.info("brotato:together counted the forced refresh as %d miss(es)" % (cache.missed - missed))
+	if cache.has_method("force_change"):
+		_t.check(cache.missed == missed, "not counted as a miss (force_change)")
+	else:
+		_t.info("older brotato:together: the refresh counted as %d miss(es)" % (cache.missed - missed))
 	cache.clear()
 
 

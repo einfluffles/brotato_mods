@@ -21,7 +21,8 @@ static func is_host() -> bool:
 
 
 # Host: the shop's run state goes out at brotato:together's next check, although its fingerprint
-# does not see the rules. Returns whether that was asked for.
+# does not see the rules. force_change (newer brotato:together) does not log that as a miss.
+# Returns whether that was asked for.
 static func refresh_run_state() -> bool:
 	if not is_host():
 		return false
@@ -30,7 +31,10 @@ static func refresh_run_state() -> bool:
 	if not cache is Object or not cache.has_method("force"):
 		ModLoaderLog.warning("brotato:together has no run cache to refresh", LOG_NAME)
 		return false
-	cache.force()
+	if cache.has_method("force_change"):
+		cache.force_change()
+	else:
+		cache.force()
 	return true
 
 
