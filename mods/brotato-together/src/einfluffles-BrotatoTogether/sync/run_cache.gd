@@ -39,6 +39,7 @@ var _screen_id := 0  # instance id of the screen parts belong to (0: none)
 var _fingerprint := []
 var _checked_msec := 0
 var _force_frame := -1  # a check from this idle frame on, whatever the fingerprint says
+var _force_expected := false  # that check expects a change: not a miss
 
 
 func _init(screen_label := "run") -> void:
@@ -51,6 +52,13 @@ func force(frames_ahead := 0) -> void:
 	_force_frame = int(max(_force_frame, Engine.get_idle_frames() + frames_ahead))
 
 
+# force for a change the fingerprint cannot see, made on purpose (another mod's run state
+# field): what it finds is sent without counting a miss.
+func force_change(frames_ahead := 0) -> void:
+	force(frames_ahead)
+	_force_expected = true
+
+
 func clear() -> void:
 	if _screen_id == 0 and parts.empty():
 		return
@@ -58,6 +66,7 @@ func clear() -> void:
 	_screen_id = 0
 	_fingerprint = []
 	_force_frame = -1
+	_force_expected = false
 
 
 # Returns whether parts changed. screen: the node the run state is shown on (another one starts
@@ -75,13 +84,16 @@ func refresh(screen: Object, save_args := [], extra := []) -> bool:
 	if not same_screen:
 		clear()
 		_screen_id = screen.get_instance_id()
+	var expected := false
 	if forced:
 		_force_frame = -1
+		expected = _force_expected
+		_force_expected = false
 	_fingerprint = fingerprint
 	_checked_msec = now
 	var data := RunStateCodec.serialize(save_args)
 	serialized += 1
-	return update(data, unchanged)
+	return update(data, unchanged and not expected)
 
 
 # The part loop of refresh for a serialized run state (RunStateCodec.serialize), through the

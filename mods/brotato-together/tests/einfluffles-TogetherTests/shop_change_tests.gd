@@ -100,6 +100,7 @@ func _small_run():
 	yield(_test_dismantle(), "completed")
 	yield(_test_meca(), "completed")
 	_test_safety_net()
+	_test_forced_change()
 	_test_shown_text()
 	yield(_test_intent(), "completed")
 	_test_peer_ready()
@@ -295,6 +296,36 @@ func _test_safety_net() -> void:
 	_stream.step(1.0)
 	_run = _run_of(_take())
 	_cache.missed = 0
+
+
+func _test_forced_change() -> void:
+	var serialized: int = _cache.serialized
+	var missed: int = _cache.missed
+	_cache._checked_msec = OS.get_ticks_msec()
+	RunData.add_stat(Keys.stat_max_hp_hash, 1, 0)
+	_cache.force_change()
+	_stream.step(1.0)
+	var sent := _take()
+	_t._check(
+		(
+			sent.size() == 1
+			and _run_of(sent) != _run
+			and _cache.serialized == serialized + 1
+			and _cache.missed == missed
+		),
+		"shop change: force_change sends a change the fingerprint misses, without a miss"
+	)
+	_run = _run_of(sent)
+	RunData.remove_stat(Keys.stat_max_hp_hash, 1, 0)
+	_cache.force()
+	_stream.step(1.0)
+	sent = _take()
+	_t._check(
+		sent.size() == 1 and _cache.missed == missed + 1,
+		"shop change: a plain force still counts what it finds as a miss"
+	)
+	_run = _run_of(sent)
+	_cache.missed = missed
 
 
 # Effect.get_text adds the effect's custom args the first time a description is shown, and the
