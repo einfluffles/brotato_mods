@@ -457,7 +457,8 @@ Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), g
   every player; no super) and `main.gd :: _on_EntitySpawner_players_spawned` (while `piggy_bank`
   acts: each player's gold before super, then the game's payout for a positive
   `gain_pct_gold_start_wave` after it). Other mods may extend `main.gd` next to it: the Mod Loader
-  chains the extensions.
+  chains the extensions. Extensions in one chain must not declare the same member or constant: the
+  later one fails to parse ("already exists in a parent class") and the Mod Loader skips it.
 - **brotato:endless++:** `extensions/singletons/item_service.gd` overrides
   `_get_rand_item_for_wave` and swaps `banned_items_for_endless` for a copy without Crown and/or
   Piggy Bank around super. The extension of the `ItemService` autoload takes effect (the `pool`
@@ -466,3 +467,20 @@ Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), g
   `EntitySpawner.players_spawned` before `BattleClient._freeze`, so the game's Piggy Bank payout
   runs there too (the host's gold comes with the snapshots); `_freeze` disconnects the
   `HarvestingTimer` callback. Both hooks run the game's code unchanged on a client.
+- **brotato:endless++:** `extensions/main_loot.gd` (`extends "res://main.gd"`) swaps the wave in
+  `spawn_loot` (rule `drops`: materials, and the mutation fruit, which only `spawn_loot` calls) and
+  in `spawn_consumables` (always-drop units by `crates_and_percent_damage`, the others by `drops`;
+  a unit whose rule is off inside the other rule's swap gets the real wave back through
+  `begin_wave_swap(false)` of `rules/settings.gd`). Every wave read of both comes before their
+  first `yield`.
+- **brotato:endless++:** the health-% divisor is reset in an extension of main's own
+  `_on_EntitySpawner_enemy_respawned` (main.tscn connects it; the spawner emits
+  `enemy_respawned` for new and pooled enemies and bosses after `init_current_stats`). No extra
+  connection, no `enemy.gd` extension. A brotato:together client never emits it: its puppets are
+  instanced by `sync/entity_mirror.gd`, not by `EntitySpawner.spawn_entity`.
+- **brotato:endless++:** `extensions/effect_behaviors/charm_enemy_effect_behavior.gd` swaps the
+  wave in `on_hurt` and `on_taken_damage`; `charm()` gets the real wave back (it rescales the
+  enemy's damage with `RunData.current_wave`). The extension applies although the behaviour's
+  scene comes from the `EffectBehaviorService` autoload: autoloads after `ModLoader` load their
+  scenes after the extensions are installed (proved by the `loot` suite). Client puppets never run
+  `Enemy.init`, so they carry no effect behaviours.

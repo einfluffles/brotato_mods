@@ -10,6 +10,8 @@ const EXTENSIONS := [
 	"extensions/ui/difficulty_selection.gd",
 	"extensions/main_economy.gd",
 	"extensions/singletons/item_service.gd",
+	"extensions/main_loot.gd",
+	"extensions/effect_behaviors/charm_enemy_effect_behavior.gd",
 ]
 const L10n := preload("res://mods-unpacked/einfluffles-BrotatoEndless/l10n.gd")
 

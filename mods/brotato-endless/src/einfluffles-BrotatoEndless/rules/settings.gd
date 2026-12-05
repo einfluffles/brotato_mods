@@ -53,22 +53,38 @@ static func run_rules() -> Dictionary:
 
 
 # Wave swaps (phase 3): RunData.current_wave reads nb_of_waves until the matching end_wave_swap.
-# Nested swaps keep the first one's real wave, which is_active and real_wave go by.
-static func begin_wave_swap() -> void:
+# Nested swaps keep the first one's real wave, which is_active and real_wave go by. swap false:
+# the real wave until the matching end, for a hook whose own rule is off inside another's swap.
+static func begin_wave_swap(swap := true) -> void:
 	var run = RunData
-	if run.einfluffles_endless_swaps == 0:
+	var depth: int = run.einfluffles_endless_swaps
+	if depth == 0:
 		run.einfluffles_endless_real_wave = run.current_wave
-	run.einfluffles_endless_swaps += 1
-	run.current_wave = run.nb_of_waves
+	var bit := 1 << depth
+	if swap:
+		run.einfluffles_endless_swap_bits |= bit
+	else:
+		run.einfluffles_endless_swap_bits &= ~bit
+	run.einfluffles_endless_swaps = depth + 1
+	run.current_wave = run.nb_of_waves if swap else run.einfluffles_endless_real_wave
 
 
+# Back to what the enclosing level had.
 static func end_wave_swap() -> void:
 	var run = RunData
-	if run.einfluffles_endless_swaps <= 0:
+	var depth: int = run.einfluffles_endless_swaps - 1
+	if depth < 0:
 		return
-	run.einfluffles_endless_swaps -= 1
-	if run.einfluffles_endless_swaps == 0:
+	run.einfluffles_endless_swaps = depth
+	if depth > 0 and run.einfluffles_endless_swap_bits & (1 << (depth - 1)) != 0:
+		run.current_wave = run.nb_of_waves
+	else:
 		run.current_wave = run.einfluffles_endless_real_wave
+
+
+static func is_wave_swapped() -> bool:
+	var run = RunData
+	return run.einfluffles_endless_swaps > 0
 
 
 static func real_wave() -> int:

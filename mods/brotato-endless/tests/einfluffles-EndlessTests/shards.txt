@@ -6,3 +6,4 @@ together +brotato-together
 economy
 pool
 together_economy +brotato-together
+loot

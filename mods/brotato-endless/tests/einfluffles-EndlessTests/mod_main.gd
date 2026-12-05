@@ -2,7 +2,7 @@ extends Node
 # Headless tests of brotato:endless++, run by tools/check.sh (suites and shards: see there).
 
 const DIR := "res://mods-unpacked/einfluffles-EndlessTests/"
-const SUITES := ["settings", "together", "economy", "pool", "together_economy"]
+const SUITES := ["settings", "together", "economy", "pool", "together_economy", "loot"]
 const WATCHDOG_SEC := 120.0
 const TOGETHER := "/root/ModLoader/einfluffles-BrotatoTogether"
 const FIRST_DEVICE := 1  # device 0 is the keyboard to CoopService
@@ -11,6 +11,10 @@ const LAST_RULES := "user://einfluffles-BrotatoEndless/last_rules.json"
 var _failures := []
 var _suite = null  # the running suite's object, kept alive across its yields
 var _last_rules = null  # the remembered choice before the tests (null: none)
+
+
+func _init() -> void:
+	ModLoaderMod.install_script_extension(DIR + "extensions/utils.gd")
 
 
 func _ready() -> void:

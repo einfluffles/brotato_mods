@@ -10,6 +10,7 @@ var einfluffles_endless_on: Array = EndlessSettings.switches(null)  # by rule in
 var einfluffles_endless_started := false  # started, resumed or restarted since the last reset
 var einfluffles_endless_swaps := 0  # EndlessSettings.begin_wave_swap's in progress
 var einfluffles_endless_real_wave := 0  # current_wave before the first of them
+var einfluffles_endless_swap_bits := 0  # bit n: level n swapped (else the real wave)
 
 
 # A restart keeps the run's rules, as it keeps is_endless_run.
