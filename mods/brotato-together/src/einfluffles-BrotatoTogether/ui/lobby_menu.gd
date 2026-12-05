@@ -11,6 +11,7 @@ const DlcBorrow := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sess
 const LobbyPage := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/lobby_page.gd")
 const LobbyFrame := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/lobby_frame.gd")
 const LobbyPopup := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/lobby_popup.gd")
+const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
 const CoopMode := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/coop_mode.gd"
 )
@@ -284,12 +285,26 @@ func _poll_pause(scene: Node) -> void:
 	if _popup.is_open():
 		_pause_armed = false
 	elif down and not _pause_down:
-		_pause_armed = true
+		# Esc is also the client's ui_cancel (sync/input_sync.gd sends both), a pad's Start is not.
+		_pause_armed = not (Input.is_action_pressed("ui_cancel") and cancel_takes_pick(scene))
 	elif _pause_down and not down:
 		if _pause_armed and popup_on_pause(scene):
 			_popup.open()
 		_pause_armed = false
 	_pause_down = down
+
+
+# A selection screen where this client's player has a pick: Esc is also that player's cancel,
+# which the host turns into a deselect (BaseSelection._input). That press opens nothing.
+static func cancel_takes_pick(scene: Node) -> bool:
+	var own := SharedScroll.own_player()
+	if scene == null or own < 0:
+		return false
+	var selected = scene.get("_has_player_selected")
+	if selected is Array and own < selected.size() and selected[own] == true:
+		return true
+	var picked = scene.get("_picked_elements")  # WeaponSelection: a partial pick
+	return picked is Array and own < picked.size() and picked[own] is Array and not picked[own].empty()
 
 
 # Not on its own title screen: that is this game's menu, with the lobby in its frame.

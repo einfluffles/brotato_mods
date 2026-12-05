@@ -36,6 +36,10 @@ upload; three of them are marked where the upload may have differed.
   and down in character selection), also with an untouched wheel, pedals or second controller
   plugged in.
 - Online co-op: the game no longer crashes when it closes after an online session.
+- Online co-op: on the character and weapon selection, a client's Esc first takes back its pick.
+  The next Esc (or Start on a gamepad) opens the lobby page.
+- Co-op: on the selection screens, pressing accept on your pick takes it back, like cancel (a
+  quick double press keeps it).
 - Online co-op: the host and all clients need this update.
 
 ## 2026-11-29 19:32 UTC

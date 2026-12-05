@@ -17,6 +17,7 @@ const LocalAim := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/
 const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
 const PadSticks := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pad_sticks.gd")
+const StateStream := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:InputSync"
 # host: without INPUT for this long a remote player lets go of its buttons, aim and stick. Equal
 # to the client's prediction limit and longer than a full backlog takes to drain.
@@ -414,6 +415,16 @@ func steam_id_of(device: int) -> int:
 		if devices[steam_id] == device:
 			return steam_id
 	return -1
+
+
+# How much later than the host a remote player sees a menu change on its copy: its round trip
+# (0 until measured) plus the menu state's check interval (MenuSync). 0 for a local device.
+func menu_lag_msec(device: int) -> int:
+	if not VirtualDevices.is_virtual(device) or session == null:
+		return 0
+	var peer = session.peers.get(steam_id_of(device))
+	var rtt: int = peer.rtt_ms if peer != null and peer.rtt_ms > 0 else 0
+	return rtt + int(StateStream.DEFAULT_INTERVAL * 1000)
 
 
 func _on_peer_removed(steam_id: int) -> void:

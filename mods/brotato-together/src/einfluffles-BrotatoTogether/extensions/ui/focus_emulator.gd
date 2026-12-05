@@ -10,8 +10,13 @@ extends "res://ui/menus/global/focus_emulator.gd"
 const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
 const WheelScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/wheel_scroll.gd")
 const MouseOwner := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/mouse_owner.gd")
+const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:FocusEmulator"
 const WARN_INTERVAL_MSEC := 10000
+const INPUT_SYNC := "/root/ModLoader/einfluffles-BrotatoTogether/InputSync"
+# Accept presses closer together count as one on a pick (_handle_input). A double tap is well
+# under it; a reaction to the pick showing (about 250 ms to see and press) is not.
+const ACCEPT_BURST_MSEC := 300
 
 var freed_drops := 0  # controls dropped because they were freed
 # Instance id of focused_control, 0 without one: a freed control cannot be asked anything, and
@@ -19,6 +24,7 @@ var freed_drops := 0  # controls dropped because they were freed
 var _cursor_id := 0
 var _warned_msec := -WARN_INTERVAL_MSEC
 var _unwarned := 0  # drops since the last warning that did not log one
+var _accept_msec := -1000000  # this player's last accept press
 
 
 func _ensure_control_visible(control: Control) -> void:
@@ -45,12 +51,20 @@ func _process(_delta: float) -> void:
 	_drop_freed_control()
 
 
-# A player who locked in on a selection screen keeps the cursor on the pick until cancel undoes
-# it or the screen moves on (the game lets it wander, and accept there replaced the character).
+# A player who locked in on a selection screen keeps the cursor on the pick until cancel or
+# accept again undoes it, or the screen moves on (the game lets it wander, and accept there
+# replaced the character). A client's copy leaves that to the host. An accept right after the
+# one before (accept_window_msec) is spent: a double tap keeps the pick.
 func _handle_input(event: InputEvent) -> bool:
+	var accept: bool = Utils.is_maybe_action_pressed(event, "ui_accept_%s" % _device)
+	var burst: bool = accept and OS.get_ticks_msec() - _accept_msec < accept_window_msec()
+	if accept:
+		_accept_msec = OS.get_ticks_msec()
 	if not _locked_in():
 		return ._handle_input(event)
-	if Utils.is_maybe_action_pressed(event, "ui_accept_%s" % _device):
+	if accept:
+		if not burst and not Puppet.is_active():
+			get_parent()._clear_selected_element(player_index)
 		return true
 	for action in _ui_move_action_names():
 		if event.is_action("%s_%s" % [action, _device]):
@@ -63,6 +77,13 @@ func _handle_input(event: InputEvent) -> bool:
 func _on_focus_changed(control: Control) -> void:
 	if not _locked_in() and not MouseOwner.keeps_cursor(player_index, control):
 		._on_focus_changed(control)
+
+
+# A remote player sees its pick later still (InputSync.menu_lag_msec): a second press before it
+# showed is no reaction to it either.
+func accept_window_msec() -> int:
+	var input_sync = get_node_or_null(INPUT_SYNC)
+	return ACCEPT_BURST_MSEC + (input_sync.menu_lag_msec(_device) if input_sync != null else 0)
 
 
 func _locked_in() -> bool:

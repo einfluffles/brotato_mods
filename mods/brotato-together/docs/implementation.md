@@ -4069,10 +4069,15 @@ reaches only the host's own panels: [The host's mouse](#the-hosts-mouse).)
 
 **Locked in.** The game lets a co-op player's cursor wander after the pick, and accept on another
 character replaces the pick. The `FocusEmulator` extension
-(`_locked_in`) spends a selected player's moves and accepts, and ignores the Godot focus for it,
-on every `BaseSelection` screen (character, weapon, difficulty) while `_has_player_selected` holds:
-until cancel clears it or the screen moves on. On a client's copy the flags are the host's, so its
-cursors stay too. A player who leaves character selection takes the pick along: the game keeps
+(`_locked_in`) spends a selected player's moves, and ignores the Godot focus for it, on every
+`BaseSelection` screen (character, weapon, difficulty) while `_has_player_selected` holds: until
+cancel clears it or the screen moves on. Accept there takes the pick back like cancel
+(`_clear_selected_element`; on weapon selection the last weapon), on the host only. Not an accept
+less than `accept_window_msec` after that player's previous one: 300 ms (about the quickest
+reaction to the pick showing), for a remote player plus its round trip and the menu state's check
+interval (`InputSync.menu_lag_msec`, the time until its copy shows the pick). A double tap, or a
+second press before the pick showed, is spent and keeps the pick. On a client's
+copy the flags are the host's, so its cursors stay too. A player who leaves character selection takes the pick along: the game keeps
 `_has_player_selected` and `_player_characters` per slot, so the next player in that slot (a
 rejoin, a player moving up) would start locked in on the old character. The `CharacterSelection`
 extension's `_on_connected_players_updated` clears every slot from the first one whose device
@@ -4225,7 +4230,11 @@ step (`Puppet.is_active`). Suite `selection` checks it (`resume_leave_tests.gd`)
 `ui/lobby_popup.gd` shows the same page in a panel on the dimmed screen, for a client on a screen
 without a pause menu (`popup_on_pause`: the waiting screen and mirrored selection screens, not the
 title screen). `LobbyMenu._poll_pause` opens it when the client's own `ui_pause` comes up, read from
-the action state because of the input order.
+the action state because of the input order. On a selection screen Esc is also the player's
+cancel (`ui_cancel`, sent along): an Esc press while the client's own player has a pick
+(`cancel_takes_pick`: `_has_player_selected`, or weapon selection's partial `_picked_elements`, as
+mirrored) only takes the pick back on the host and opens nothing; the next press opens the popup.
+A pad's Start is `ui_pause` only: it opens the popup and leaves the pick.
 
 - **Input guard** (`ui/menu_input_guard.gd`). While the popup is open, a guard node kept as the
   root's last child sees key and pad events first, marks them handled and `Input.action_release`s

@@ -12,6 +12,7 @@ const SoundRelay := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/session/sound_relay.gd"
 )
 const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
+const LobbyMenu := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/lobby_menu.gd")
 const CoopSelection := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/coop_selection.gd"
 )
@@ -31,6 +32,7 @@ var _menus: Node = null
 var _menu_sync: Node = null
 var _input_sync: Node = null
 var _scroll_sync: Node = null
+var _lobby: Node = null
 var _wheel = null  # kept alive across its yields
 # [players, elements the copy builds its grid from] at each connected_players_updated. Not the
 # grid itself: Godot 3 calls the handlers of a signal in no fixed order.
@@ -43,6 +45,7 @@ func run(test_mod: Node, together: Node):
 	_menu_sync = together.menu_sync
 	_input_sync = together.input_sync
 	_scroll_sync = together.scroll_sync
+	_lobby = together.pause_control.lobby_menu
 	_wheel = WheelScrollTests.new(t)
 	_menu_sync.set_process(false)
 	var players: Array = CoopService.connected_players.duplicate(true)
@@ -185,6 +188,7 @@ func _host_characters():
 	yield(_frames(2), "completed")
 	yield(_locked_cursor(scene), "completed")
 	yield(_pick_leaves(scene), "completed")
+	yield(_accept_toggles(scene, MenuSync._elements_of(scene._get_inventories()[0])[1]), "completed")
 	var state := _capture(scene, 1)
 	state["join"] = []  # the host lets players join: the empty slots show the hint
 	state.erase("host_first")  # as if its own player were in (_client_first_player: not yet)
@@ -261,6 +265,38 @@ func _pick_leaves(scene: Node):
 	yield(_frames(3), "completed")
 
 
+# Accept on a pick locks P1 in, accept again takes it back (extensions/ui/focus_emulator.gd), as
+# cancel does. Not a second press right after the pick (a double tap, a remote player who has not
+# seen its pick yet): that one is spent.
+func _accept_toggles(scene: Node, pick: Control):
+	var device: int = VirtualDevices.FIRST
+	var kind: String = scene.filename.get_file().get_basename()
+	var weapons: bool = scene.has_method("_remove_last_pick")
+	var picks: int = scene._get_required_pick_count(0) if weapons else 1
+	var emulator = Utils.get_focus_emulator(0, scene)
+	emulator.focused_control = pick
+	yield(_frames(1), "completed")
+	for _i in picks:
+		yield(_nav(device, "ui_accept"), "completed")
+	t._check(scene._has_player_selected[0], "%s: accept locks P1 in" % kind)
+	yield(_nav(device, "ui_accept"), "completed")
+	t._check(scene._has_player_selected[0], "%s: a quick second accept keeps the pick" % kind)
+	t._check(
+		emulator.accept_window_msec() > emulator.ACCEPT_BURST_MSEC
+		and _input_sync.menu_lag_msec(0) == 0,
+		"%s: a remote player's accept window adds its menu lag, a local one's does not" % kind
+	)
+	emulator._accept_msec -= emulator.accept_window_msec()  # the player waits
+	yield(_nav(device, "ui_accept"), "completed")
+	t._check(not scene._has_player_selected[0], "%s: a later accept takes the pick back" % kind)
+	yield(_nav(device, "ui_accept"), "completed")
+	t._check(scene._has_player_selected[0], "%s: and accept locks in again" % kind)
+	scene._clear_selected_element(0)
+	if weapons:
+		while scene._remove_last_pick(0):
+			pass
+
+
 static func _lock_in(scene: Node, player: int, pick: Control) -> void:
 	Utils.get_focus_emulator(player, scene).focused_control = pick
 	scene._player_characters[player] = pick.item
@@ -306,6 +342,44 @@ func _client_characters(host: Dictionary):
 		) and label.get_global_rect().end.y <= hint.get_global_rect().position.y
 	t._check(shown, "slot label: the copy's empty slots show the label and the join hint")
 	t._check(apart, "slot label: above the hint on the client's copy, not over it")
+	yield(_client_cancel(scene, host.state.duplicate(true)), "completed")
+
+
+# The client's Esc is its pause and its player's cancel: while its player has a pick, the press
+# only takes the pick back on the host (ui/lobby_menu.gd); the next one opens the lobby popup.
+# A pad's Start is only its pause (B is its cancel): it opens the popup and leaves the pick.
+func _client_cancel(scene: Node, state: Dictionary):
+	for picked in [true, false]:
+		state["selected"] = [false, picked]
+		t._check(_menus.show(state), "client cancel: state with the own pick %s" % picked)
+		yield(_frames(2), "completed")
+		t._check(
+			LobbyMenu.cancel_takes_pick(scene) == picked,
+			"client cancel: the copy knows whether cancel takes the own pick (%s)" % picked
+		)
+		for actions in [["ui_cancel", "ui_pause"], ["ui_pause"]]:
+			var esc: bool = actions.has("ui_cancel")
+			var arms: bool = not (esc and picked)
+			_lobby._pause_down = false
+			for action in actions:
+				Input.action_press(action)
+			_lobby._poll_pause(scene)
+			t._check(
+				_lobby._pause_armed == arms,
+				"client cancel: %s with the own pick %s %s the lobby popup"
+				% ["Esc" if esc else "Start", picked, "arms" if arms else "does not arm"]
+			)
+			for action in actions:
+				Input.action_release(action)
+			_lobby._pause_armed = false
+			_lobby._pause_down = false
+	var other: Dictionary = state.duplicate(true)
+	other["selected"] = [true, false]
+	t._check(_menus.show(other), "client cancel: another player's pick")
+	yield(_frames(2), "completed")
+	t._check(
+		not LobbyMenu.cancel_takes_pick(scene), "client cancel: another player's pick is not ours"
+	)
 
 
 # The client joins while nobody has joined on the host: its copy starts without players and
@@ -398,6 +472,7 @@ func _host_weapons():
 		released.get("character_shown") == [false, false] and panel.item_data == weapon,
 		"show character: released, the host's panel shows the weapon again"
 	)
+	yield(_accept_toggles(scene, _last(scene._get_inventories()[0])), "completed")
 	return {"held": held, "released": released, "weapon": weapon.my_id}
 
 

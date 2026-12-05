@@ -85,8 +85,8 @@ static func _hold() -> Dictionary:
 	return {"cmd": "press", "key": "Enter", "hold_ms": JOIN_HOLD_MSEC}
 
 
-# Accept on every game, screen by screen (character, weapon, difficulty), until the host's scene
-# is `target`. Each new screen is a step of its own.
+# Accept screen by screen (character, weapon, difficulty) until the host's scene is `target`, on
+# the games whose player has not picked yet (unpicked). Each new screen is a step of its own.
 func select_until(r, target: String, suffix := "", max_presses := 12):
 	var seen := "character_selection"
 	for _i in max_presses:
@@ -97,9 +97,26 @@ func select_until(r, target: String, suffix := "", max_presses := 12):
 			seen = state.scene
 			yield(r.step(seen + suffix), "completed")
 			yield(r.on(clients(r), {"cmd": "wait_for", "scene": seen}), "completed")
-		yield(r.on("all", {"cmd": "press", "key": "Enter"}), "completed")
+		var pickers := unpicked(r, state)
+		if not pickers.empty():
+			yield(r.on(pickers, {"cmd": "press", "key": "Enter"}), "completed")
 		yield(r.pause(1.5), "completed")
 	yield(r.on("all", {"cmd": "wait_for", "scene": target}), "completed")
+
+
+# The games whose player has no pick yet on the host's selection screen (player index = join
+# order), every game on other screens. Accept on a pick takes it back (extensions/ui/
+# focus_emulator.gd): pressing every game would put a character with two weapon picks out of
+# step with the others, never all picked at once.
+static func unpicked(r, state: Dictionary) -> Array:
+	var selected: Array = state.get("selection", {}).get("selected", [])
+	if selected.empty():
+		return r.peers.duplicate()
+	var names := []
+	for p in r.peers.size():
+		if p >= selected.size() or not selected[p]:
+			names.append(r.peers[p])
+	return names
 
 
 # From the start of the wave to the shop: XP and gold for every player (a level-up at the end
