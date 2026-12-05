@@ -17,8 +17,11 @@ Workshop with steamcmd on the maintainer's PC. GitHub holds no Steam credentials
 3. **Local check** on the merge commit: `git switch main && git pull`, then
    `tools/local-check.sh mods/<mod>`. It refuses a dirty tree and a HEAD that is not pushed, runs
    gdlint, `tools/check.sh` and `tools/check.sh -p` (the mods from the zips players get), and on
-   success sets the commit status `local-check` on that commit. From Git Bash on Windows, without
-   podman or docker there, lint and tests run in WSL. `-n` runs everything but setting the status.
+   success sets the commit status `local-check` on that commit. For brotato:together it also
+   runs the pair tests (`tools/check-pair.sh`); a failure there is named in the status's
+   description and does not block yet ([Testing](testing.md#pair-tests)). From Git Bash on
+   Windows, without podman or docker there, lint and tests run in WSL. `-n` runs everything but
+   setting the status.
 4. **Tag** the merge commit `<mod>/<YYYY-MM-DD-HHMM>` with the time of the changelog heading and
    push it: `git tag brotato-together/2026-11-21-1305 && git push origin brotato-together/2026-11-21-1305`
    (the release PR's description has the exact commands). The workflow *Release*

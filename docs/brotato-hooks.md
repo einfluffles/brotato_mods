@@ -56,8 +56,10 @@ starts with the mod's name and names the file.
   pushed (`manual_aim_on_mouse_press`). Solo keyboard players aim at the mouse
   (`weapon.gd :: _physics_process`, `get_global_mouse_position()`). The result is cached per
   frame (`_manual_aim_cache`).
-- Mouse aim and movement are effectively off in co-op: `InputService` hides the mouse when the
-  player count is above 1.
+- Mouse aim and movement are off in co-op (`is_manual_aim` and `get_movement` ask the mouse only
+  outside a co-op run). Up to game 1.2.0.4 `InputService` hid the mouse in a co-op run with more
+  than one player; since 1.2.0.6 it shows the pointer there on mouse input and hides it on key
+  or pad input.
 - `InputService` and `Utils` are autoloads that come after `ModLoader`, so script extensions
   apply to them. Godot 3 calls `_input` and `_process` of every script level (multilevel calls):
   an extension can add to them, not replace them.
@@ -131,9 +133,10 @@ starts with the mod's name and names the file.
   disconnects) reaches `main.gd :: _on_game_lost_focus` (connected in `_ready`) and
   `coop_shop.gd` (only while paused, to hand the menu to player 0). The default is
   `settings.pause_on_focus_lost = true`.
-- The pause menu's `FocusEmulator` marks every event that is not its owner's UI action as
-  handled, as on any co-op screen. Code that polls `Input` (movement, `main._check_for_pause`)
-  is not affected by that.
+- The pause menu's `FocusEmulator` marks every key or pad event that is not its owner's UI
+  action as handled, as on any co-op screen. Since game 1.2.0.6 mouse motion and the wheel pass,
+  and a click is held back only over the focus base of a gamepad player. Code that polls
+  `Input` (movement, `main._check_for_pause`) is not affected by that.
 - The confirm pages (`MenuRestart`, `MenuEndRun`, `MenuConfirm`) and the codex go back on the
   plain `ui_cancel`, and Esc is `ui_pause` and `ui_cancel` at once. Without the tree paused, the
   same key press reaches a page, the pause menu and `main`'s polling.

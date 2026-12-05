@@ -5,6 +5,10 @@ reviewed and in the stack. Tracking issue:
 [#201](https://github.com/einfluffles/brotato_mods/issues/201). Nothing of the stack below is
 merged yet; every merge needs the maintainer's explicit OK.
 
+Update 2026-12-05: the stack is merged and shipped with the release of 2026-12-05 15:47 UTC
+(protocol 41), F2 (Panel and StyleBoxFlat) included. The status below is that of 2026-12-01,
+kept as history. How the code works now: [implementation notes](../implementation.md).
+
 Documents that belong to this plan:
 
 - This plan: status, workstreams, protocol strategy, conflict map, briefs, validation.

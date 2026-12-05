@@ -2,7 +2,7 @@
 
 How the mod works, for a developer who is new to it. The game hooks it builds on are listed in
 [`docs/brotato-hooks.md`](../../../docs/brotato-hooks.md). This document describes the code as of
-2026-11-30 (protocol 36, mod version 0.2.1). File paths are relative to
+2026-12-05 (protocol 41, mod version 0.2.1). File paths are relative to
 `src/einfluffles-BrotatoTogether/`, test suites live in `tests/einfluffles-TogetherTests/`.
 
 Contents: [Overview](#1-overview), [Glossary](#2-glossary), [Session](#3-session),
@@ -28,14 +28,14 @@ All messages are `var2bytes([msg_type, body])` and are decoded without objects (
 which lists every message with its fields).
 
 | Flow | Messages | Delivery | Content |
-|---|---|---|---|---|
+|---|---|---|---|
 | Handshake and session | `HELLO`, `WELCOME`, `PING`, `PONG`, `KICK` | reliable (PING / PONG unreliable) | compatibility check, DLC list, round-trip time |
 | Battle world, host to client | `BATTLE_START`, `TYPE_DEF`, `SCENE`, `FX_TEMPLATE`, `BATTLE_END` (reliable), `SNAPSHOT` (unreliable, 30 per second) | mixed | run state, type table, scenes another mod made in memory, templates of code-made visual nodes, then positions, stats, those nodes' values and one-shot events |
 | Player input, client to host | `INPUT` | unreliable, every physics frame | movement, aim, buttons |
 | Screen state, host to client | `STATE` | reliable, ordered | shop, level-up panels, menus, pause, cursors and more, in sections (see [State stream](#5-state-stream-and-run-state)) |
 | Decisions, client to host | `SHOP_INTENT`, `UPGRADE_INTENT` | reliable | a press on the client's own panel that changes the run |
 | Presence, client to host | `SHOP_FOCUS`, `UPGRADE_FOCUS`, `PANEL_SCROLL` | reliable | where the client's cursor, page and scroll positions are (cosmetic) |
-| Other | `UI_SOUNDS`, `SHOP_TEXT`, `PROGRESS` (host to client), `CLIENT_REPORT` (client to host) | reliable | menu sounds, a reroll's stat text, what the run earns, client timings for the host's log |
+| Other | `UI_SOUNDS`, `SHOP_TEXT`, `PROGRESS` (host to client), `CLIENT_REPORT`, `RUN_NEED` (client to host) | reliable | menu sounds, a reroll's stat text, what the run earns, client timings for the host's log, run parts a client needs whole |
 
 ### Module map
 
@@ -722,8 +722,9 @@ polls every emulator by steam id), so a test runs the same every time.
 
 Not there yet, or simplified:
 
-- Gamepads are not routed per window yet: play with keyboard and mouse. The director presses keys
-  only (no mouse, no pad).
+- Gamepad routing per window (`-Joypad`) is not checked with a real pad's input yet
+  ([Play locally](../../../docs/testing.md#play-locally)). The director presses keys only (no
+  mouse, no pad).
 - Steam's real ordering races between lobby updates and messages are not injected: both take the
   same base latency.
 - Nagle (`SEND_NO_NAGLE`) is not modelled. A stall holds messages, not lobby traffic. A long stall
@@ -983,7 +984,7 @@ deserializer, one function per stage, so that each later change replaces one sta
 `RunParts.Store._raw`; the split changed no byte and no behaviour.
 
 | Side | Stage | Today | Caller |
-|---|---|---|---|---|
+|---|---|---|---|
 | host | `split(data)` | `RunParts.split` | `RunCache.update`, `pack_all` |
 | host | `compact(key, part)` | `g<N>` and `s` entries by id (`RunGearIds.compact_part`), only for a part whose hash changed | `RunCache.update`, `pack_all`, `RunSender._form` |
 | host | `shape(part)` | `RunPartCodec.key_shape`: a player's effects and active_sets with String keys | `RunCache.update`, `pack_all`, `RunSender._form` |
@@ -1014,7 +1015,7 @@ both screen sequences on a fixture run with both DLCs, a cursed item, a mutated 
 Measured on the user's saves (endless wave 40 to 41, 2 players, Kozmik-CosmicPotato and both
 DLCs), Docker, stock Godot 3.6: see [Measurements](#12-measurements-and-session-findings).
 
-The stages that come next each have a section below; until their code lands they are empty.
+The stages that came next each have a section below.
 
 #### Patches
 
@@ -1062,7 +1063,7 @@ for others when they insert fewer values than one splice between the common star
 Else lists of equal size are patched element by element (one changed item gets a deep patch), and
 others get that one splice. The game removes an item from the middle of a player's list and
 appends another at the end when an item is consumed on a reroll (`replaced_by`,
-`base_shop.gd` 475), mutates at the end of a wave, hatches a dino egg or duplicates an item on a
+`base_shop.gd` 484), mutates at the end of a wave, hatches a dino egg or duplicates an item on a
 buy: until protocol 37 the list kept its size, every later element differed by one place, and the
 whole gear part went again (about 11 KB and 11 ms on a client late in a run, and about 35 ms on the
 host for the diff it threw away). Now that is `["m", [[i, 1, []], [size - 1, 0, [new item]]]]`.
@@ -1445,7 +1446,7 @@ encoded: the host diffs (`STRICT`) the values a client decodes from the entries'
 (`RunPipeline.value_of`: decoded once per entry when a patch first needs it, then kept). The
 serialized run shares containers with the game's own data, and the game changes some of them in
 place later: `RunData.get_state()` copies `elites_spawn` shallowly, and an elite camp's roll sets
-`elites_spawn[index][2]` (`run_data.gd` 1230). A kept copy of what was encoded would change with
+`elites_spawn[index][2]` (`run_data.gd` 1289). A kept copy of what was encoded would change with
 it, and a later patch made from it would be wrong (refused by the client and sent whole). Decoding
 a late gear part as sent (213 KB) takes 1.4 ms (a deep copy 0.85 ms, `JSON.parse` of its text about
 3 ms before), once per version. `hash()` of a part as encoded and of its decoded copy are equal on
@@ -1791,8 +1792,9 @@ client 22.1 ms); without the weapons' damage 1.18 ms (the full way 2.88 ms).
 What the reroll keeps above the plan's 1 ms: the game's own deserialize of the four new offers,
 about 0.2 ms each (`ItemParentData._deserialize_effect_array` looks each effect up by walking
 `ItemService.effects`), and the decode of the whole `s` part (0.3 ms). A new id costs its base
-check once per session (about 0.5 ms, R2). A weapon bought, a pet item or a set changed still
-deserializes the player (about 5 ms late in a run).
+check once per session (about 0.5 ms, R2). A pet item (its effect is an object) still
+deserializes the player (about 5 ms late in a run); a weapon bought or a set changed did too
+until SF2.
 
 ## 6. Battle
 
@@ -2124,8 +2126,9 @@ scene, and the client rebuilds the scene by rules that let no code arrive from t
   clients: why", "The scene P is too big for clients (...)". Client: "Loaded the host's scene P
   (N B)", "The host's scene P (N B) is loaded here already", "Rejected the host's scene P (N B):
   why", "The host's scenes reached a session's limit (...)".
-- **Protocol 35.** `SCENE` goes before `STATE`, which stays the last message, so `STATE`'s number
-  moved and a build of protocol 34 (the mod-list check alone) would misread it.
+- **Protocol 35.** `SCENE` goes before `STATE`, then the last message, so `STATE`'s number
+  moved and a build of protocol 34 (the mod-list check alone) would misread it. (`FX_TEMPLATE`,
+  protocol 36, sits before `STATE` too; `RUN_NEED`, protocol 37, comes after it.)
 
 ### Code-made visual nodes (FX mirror)
 
@@ -2344,10 +2347,11 @@ node in every snapshot cost most of the rest. `FxHost.capture` now:
   the ones its class hides in some states (usage 0: `CPUParticles2D`'s emission shape values) and
   a `Control`'s theme overrides (listed always, stored once set), without the values snapshots
   carry, the transforms and what only names the node. Inline resources go by content, read by the
-  names of their class for `CanvasItemMaterial`, `Curve`, `Gradient` and `SpriteFrames`, by their
-  own property list for any other class or one with a script (a `ShaderMaterial` lists its
-  shader's parameters); one used twice goes by its first index and one inside itself gives no
-  signature, as `describe_node` encodes them; a resource with a file goes by its path. A node
+  names of their class for `CanvasItemMaterial`, `Curve`, `Gradient`, `SpriteFrames` and
+  `StyleBoxFlat`, by their own property list for any other class or one with a script (a
+  `ShaderMaterial` lists its shader's parameters); one used twice goes by its first index and
+  one inside itself gives no signature, as `describe_node` encodes them; a resource with a file
+  goes by its path. A node
   script with `_get_property_list` gives its own stored names, one with `_get` has all its values
   read deep. Where the names are not the class's alone (an own property list, or a script), the
   signature holds the names too, so equal values under other names (another theme colour,
@@ -2537,7 +2541,7 @@ The builder's turret is the only structure whose looks come from data: puppets n
 (about twice the host's size). The client keeps the facing flag's sign of `scale.x`. Like every
 posed entity it sends its position in every snapshot, plus the 3 values (12 bytes). Other structures (the engineer's turrets, garden, wandering bot,
 landmine, dart trap) look the same for any data; a cursed one's particles come with its type and
-its outline with the [looks](#flags-poses-and-animations).
+its outline with the [looks](#lasting-looks).
 
 **The Hungry Hungry Dinosaur's growth** (game 1.2.0.6). The pet grows with every fruit it eats, for
 the rest of the run (the count is on its copy's effect, see [Partial apply on a
@@ -2676,7 +2680,7 @@ first (`remove_all`, as the game's `_return_to_pool` does): the fade left in it 
 tween at alpha 0, so after 2 s a magma boots trail showed one puddle at a time, and acid and
 petrol puddles went invisible the same way (suite `puddle_reuse`). Damage, slow and ignition stay with
 the host's puddles. The host's scan takes only `AcidPuddle`, `PetrolPuddle` and `FirePuddle`, so
-holes, dig sites and poacher zones in the same container are left alone.
+holes and poacher zones in the same container are left alone (up to game 1.2.0.4 dig sites too).
 The client's explosion puppet never runs `start_explosion`, so the fire puddle an explosion leaves
 (arsonist) comes from the host only.
 
@@ -2944,7 +2948,7 @@ there the next time one is left out (a motion kept from before would draw it a s
 - Protocol: the format is unchanged and either client parses either host. A new client with an
   old host moves as before. An old client with an engaged host shows an entity frozen between its
   positions and then jumping (up to 8 snapshots) in very large waves: the client must tell the two
-  hosts apart to show them right, so the release with the budget bumps `Protocol.VERSION`.
+  hosts apart to show them right, so the budget came with a new `Protocol.VERSION` (39).
 - The host report's 10 s line adds, while the budget was engaged: in how many snapshots, positions
   sent and forced (sent whatever the budget) on average, and the oldest position in snapshots.
 
@@ -3637,6 +3641,7 @@ and while choosing there is no cancel.
   `_on_ButtonWithIcon_*` on the popup, which has no such methods: every focus, hover or press of
   an option logged "Method not found". `extensions/ui/coop_item_popup.gd` defines them empty (the
   buttons' own scene does the work), since the choice now shows on every machine.
+
 ### Open popups
 
 `sync/popup_view.gd`, used by the shop and the level-up / crate panels. A player's open menu is
@@ -4522,7 +4527,7 @@ their texture's edge (margins of 0 to 5 px of 96).
 copy of the "life bars on bosses" button). It is this machine's. Off: the rows are gone, the
 carousels' last page is the one before (`carousel.max_index`), the solo tab is hidden. Stored by
 `session/settings.gd` in the Mod Loader's config (`config_schema` in `manifest.json`, default on;
-`user://mod_configs/einfluffles-BrotatoTogether/settings.json`, because the loader's "default"
+`user://configs/einfluffles-BrotatoTogether/settings.json`, because the loader's "default"
 config cannot be written). It governs the panels of this machine's players only
 (`DamageMeter.shown_for`: on the host the slots on a local device, on a client its own slot): the
 panel of a player on another machine keeps the damage page, so a host with the meter off neither
@@ -4763,7 +4768,7 @@ All of this is for the log only. Every line has a rate limit (log memory, see
 [Overview](#1-overview)).
 
 | Line | Source | When | What it tells |
-|---|---|---|---|---|
+|---|---|---|---|
 | "Route: ...", "Send rate: ..." | `Transport` | startup | which route and send rate apply |
 | path changes | `net/link_watch.gd` | once a second per member, on change | "connecting", "direct", "relayed via fra (peer's POP dfra)", "closed: ..." (data center codes). The peer's IP address is not logged. |
 | "Slow answer from ..." | `Session` | a `PONG` later than 150 ms, at most one a second per peer | network time, each game's frame time, the scene, and Steam's numbers (`getSessionConnectionInfo`: ping, send queue time, pending and unacked bytes, send rate, quality), the path |
@@ -4890,7 +4895,7 @@ runs with 2 / 4 players and 250 items each. The date and commit are when the num
 later changes may have moved it.
 
 | What | Value | Date, commit | Source |
-|---|---|---|---|---|
+|---|---|---|---|
 | Snapshot size with envelope: 45 entities and 8 events / 136 and 11 / 300 and 44 | 452 / 968 / 2184 B | 2026-11-15, 82a0d7e | `snapshot_tests.gd`, `looks_tests.gd` |
 | The same with the damage numbers' seq (4 / 6 / 30 damage events); on main the same day | 460 / 980 / 2220 B; 452 / 972 / 2188 B | 2026-11-22, 5bc2d0e | `snapshot_tests.gd` |
 | Late endless wave (400 enemies, 200 projectiles, 50 gold, 2 players): host per snapshot, client per frame, snapshot size | 3.7 ms, 1.4 ms, 2.7 KB | 2026-11-15, c25808e | `cleanup_tests.gd` |
@@ -4966,7 +4971,7 @@ lower bound.
 ### Findings from real sessions
 
 | Date | Session | Finding | Consequence |
-|---|---|---|---|---|
+|---|---|---|---|
 | 2026-11-16 | two players, wired lines, direct route, Steam ping 15 to 18 ms | 22 snapshot stalls of 0.5 to 3.3 s in 10 minutes, all within a second of a 12 s beat. Network stalls of 300 to 500 ms every 20 to 50 s. | relay-only route by default; the 600 ms stall limit (prediction and input timeout ride out the shorter stalls) |
 | 2026-11-16 | the same two players, relayed via fra, 8 waves | no network stall; the relay POP changing mid-session caused none | confirms the relay default |
 | 2026-11-16 | three players, 43 waves, Steam send rate 262144 B/s | in the shop at wave 42, 251211 B of reliable run state pending for each of two clients, send queue 954 ms, pings of about 1 s; backlogs of 20 to 250 KB in the shop and 55 to 76 s into battles | send rate 512 KB/s, run state in parts, backpressure, the traffic log |
@@ -4985,7 +4990,7 @@ slow-answer lines' `rate` should read 524288 B/s).
 
 ## 13. Known gaps
 
-As of 2026-11-30, protocol 36.
+As of 2026-12-05, protocol 41.
 
 **Not mirrored in a battle**
 
@@ -5037,8 +5042,9 @@ As of 2026-11-30, protocol 36.
 - A client's next level-up page waits for the host's answer: a round trip plus the host's check
   (about 30 ms late in a run, mostly serializing the run). It cannot be shown ahead: the host rolls
   the options (`ItemService.get_upgrades`) from the player's stats after the decision.
-- New panels on a client still instance every gear element (the inventory is empty, the game's
-  way): one longer frame at the wave's end.
+- New panels on a client still instance at once the gear elements the prebuild did not get to
+  (panels shown before it was done, a row with a locked item; see
+  [Level-up and crate panels](#level-up-and-crate-panels)): one longer frame then.
 - A key tap shorter than a physics frame is lost while a panel is up (held state is polled).
 
 **Selection screens and end of run**

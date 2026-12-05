@@ -69,8 +69,9 @@ every packaged run, as in the Windows game:
   only, so the Mod Loader takes `--mods-path` instead.
 - `tools/check-pair.sh` runs packaged by default (`-u`: folders), see [Pair tests](#pair-tests).
 - `tools/local-check.sh` runs `tools/check.sh` and then `tools/check.sh -p` for the release check.
-  The memory fill makes allocations slower; the one check that compares timings of two code paths
-  (a crate item's state against before issue #110, `upgrades_change`) is an info line under it.
+  The memory fill makes allocations slower; `upgrades_change`'s check that compares timings of
+  two code paths (a crate item's state against before issue #110) is an info line under it, and
+  `shop_gear_change`, which compares two timings as well, runs without it (`!plain`, above).
   Checks of a cost (that one without the fill, the damage meter's measurement in a late run) take
   the main thread's CPU time (`/proc/thread-self/schedstat`, `_cpu_usec` in the together tests;
   the wall clock where that is missing), the fastest of several samples: other work on the
@@ -311,7 +312,7 @@ other build of `version_mismatch_build`, the DLCs of `dlc_borrow`) apply unless 
 is given; `-Run` and the others work as for any start.
 
 Which build refuses whom: the lobby carries brotato:together's tag (mod id and protocol, for
-example `einfluffles-BrotatoTogether/p35`), and a client that finds another tag than its own leaves
+example `einfluffles-BrotatoTogether/p41`), and a client that finds another tag than its own leaves
 the lobby at once (`BT_ERR_LOBBY_VERSION`). So two builds with different protocols never get as
 far as `HELLO`: the codes of `WELCOME` (protocol, game, mod version, other mods; Join
 compatibility in the implementation notes) are reached only by builds that share the tag, for
