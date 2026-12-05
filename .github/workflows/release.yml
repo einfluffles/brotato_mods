@@ -8,8 +8,7 @@ name: Release
 on:
   push:
     tags:
-      - "brotato-together/*"
-      - "brotato-trade/*"
+      - "brotato-*/*"  # <mod folder>/<stamp>; verify checks that mods/<mod folder> exists
 
 permissions: {}
 

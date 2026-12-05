@@ -1,0 +1,51 @@
+{
+	"name": "BrotatoEndless",
+	"namespace": "einfluffles",
+	"version_number": "0.1.0",
+	"description": "brotato:endless++: endless mode without the limits after wave 20 on harvesting, Piggy Bank, drops and crates.",
+	"website_url": "",
+	"dependencies": [],
+	"extra": {
+		"godot": {
+			"authors": ["einfluffles"],
+			"optional_dependencies": ["einfluffles-BrotatoTogether"],
+			"compatible_game_version": [],
+			"compatible_mod_loader_version": ["6.3.0"],
+			"incompatibilities": [],
+			"load_before": [],
+			"tags": ["Balance"],
+			"config_schema": {
+				"title": "brotato:endless++",
+				"type": "object",
+				"properties": {
+					"harvesting": {
+						"title": "Harvesting",
+						"description": "First-run default: harvesting keeps growing after wave 20 and Crown stays in the shop.",
+						"type": "boolean",
+						"default": true
+					},
+					"piggy_bank": {
+						"title": "Piggy Bank",
+						"description": "First-run default: Piggy Bank keeps paying after wave 20 and stays in the shop.",
+						"type": "boolean",
+						"default": true
+					},
+					"drops": {
+						"title": "Drops",
+						"description": "First-run default: material, consumable and mutation fruit chances stay at wave 20's.",
+						"type": "boolean",
+						"default": true
+					},
+					"crates_and_percent_damage": {
+						"title": "Crates and % damage",
+						"description": "First-run default: elites, bosses and looters drop crates as up to wave 20; health-% damage and charm chance are not divided.",
+						"type": "boolean",
+						"default": true
+					}
+				}
+			},
+			"description_rich": "",
+			"image": null
+		}
+	}
+}

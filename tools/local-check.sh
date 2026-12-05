@@ -57,6 +57,12 @@ in_env() {
   fi
 }
 
+# GitHub refuses a status description over 140 characters; release.yml finds the mods in it.
+status_prefix="lint, check.sh, check.sh -p passed: ${mods[*]}"
+pair_failed=" (pair tests FAILED, not blocking)"
+[ ${#status_prefix} -le $((140 - ${#pair_failed})) ] \
+  || { echo "too many mods for one commit status: check fewer at once" >&2; exit 2; }
+
 echo "local-check of $sha: ${mods[*]}"
 in_env tools/lint.sh
 in_env tools/check.sh -q "${mods[@]}"
@@ -69,13 +75,13 @@ if [[ " ${mods[*]} " == *" mods/brotato-together "* ]]; then
     echo "the pair tests failed" >&2
     exit 1
   else
-    pair=" (pair tests FAILED, not blocking yet)"
+    pair="$pair_failed"
     echo "the pair tests failed: informative for now, the check goes on" >&2
   fi
 fi
 
 [ "$(clean_head)" = "$sha" ] || { echo "HEAD moved while the checks ran: run again" >&2; exit 1; }
-description="gdlint + check.sh + check.sh -p passed: ${mods[*]}$pair"
+description="$status_prefix$pair"
 body="$(printf '{"state":"success","context":"local-check","description":"%s"}' "$description")"
 if [ "$dry" = 1 ]; then
   echo "dry run, would post to repos/$repo/statuses/$sha: $body"

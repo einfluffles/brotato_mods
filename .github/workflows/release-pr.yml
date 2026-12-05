@@ -11,6 +11,7 @@ on:
         type: choice
         required: true
         options:
+          - brotato-endless
           - brotato-together
           - brotato-trade
 
