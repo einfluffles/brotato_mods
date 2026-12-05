@@ -1,11 +1,15 @@
 extends Reference
 # The Poacher's hunting areas, run by suite dig_site (dig_site_tests.gd): the client shows the
 # host's areas where the host has them (not its own random ones), in the gameplay elements'
-# container, in their owner's colour, and follows one the host moves (its spawn pop too).
+# container, in their owner's colour, and follows one the host moves (its spawn pop too). Then
+# the poacher mark on a kill in an area (poacher_mark_tests.gd).
 
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
+const PoacherMarkTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/poacher_mark_tests.gd"
+)
 
 const OWNERS := 2  # one area for each of players 1 and 2
 const POP_SEC := 0.4  # PoacherZone.spawn_duration is 0.2 s
@@ -60,6 +64,8 @@ func run(together: Node):
 	yield(tree.create_timer(POP_SEC), "timeout")
 	var full: float = moved.scale.x
 	msgs.append(_snapshot(host))
+	var marks = PoacherMarkTests.new(t)
+	msgs.append(marks.host_kill(host, main, zones[owners.find(1)], msgs))
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
 	host._end_battle()
 
@@ -114,6 +120,7 @@ func run(together: Node):
 		is_equal_approx(cmoved.scale.x, full) and full > 0.9,
 		"and shows it popped back to full size (%.2f of %.2f)" % [cmoved.scale.x, full]
 	)
+	yield(marks.client_kill(client, msgs[3], cother, cmoved), "completed")
 	_leave(client, host)
 
 

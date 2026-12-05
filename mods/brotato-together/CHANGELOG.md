@@ -11,8 +11,9 @@ upload; three of them are marked where the upload may have differed.
 ## Unreleased
 
 - Online co-op: updated for game version 1.2.0.6. On clients, the Archaeologist's dig sites are
-  where the host has them again, the Poacher's hunting area is where the host has it and moves
-  with it, and the Hungry Hungry Dinosaur grows as it eats fruit.
+  where the host has them again, the Poacher's hunting area is where the host has it, moves with
+  it and flashes with its mark and sound on a kill, and the Hungry Hungry Dinosaur grows as it eats
+  fruit.
 - Online co-op (game 1.2.0.6): the host's mouse no longer moves other players' cursors, opens
   their item popups or presses their buttons (character and weapon selection, end of the run).
 - Online co-op (game 1.2.0.6): a client that played with the host's DLC no longer keeps some of

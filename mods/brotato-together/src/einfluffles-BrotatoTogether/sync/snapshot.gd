@@ -26,6 +26,7 @@ extends Reference
 #     [EVENT_GOLD_BOOST, position: Vector2, boost]
 #     [EVENT_STAT, player index, stat (Keys hash), value] (the icon and number over a player)
 #     [EVENT_WEAPON_ANIM, player index, weapon index, position (s)] (a whip's or flail's lash)
+#     [EVENT_POACHER_MARK, player index, position: Vector2] (a kill in a Poacher's hunting area)
 #   looks: {entity index: look bits} (sync/looks.gd; indices of the parsed entity order:
 #     Looks.resolve reads them before resolve() may drop entities)
 #   angles: the rotation of projectiles (sync/facing.gd); encode() takes {entity index: radians},
@@ -75,6 +76,7 @@ const EVENT_GOLD_BOOST := SnapshotEvents.EVENT_GOLD_BOOST
 const EVENT_STAT := SnapshotEvents.EVENT_STAT
 const EVENT_WEAPON_ANIM := SnapshotEvents.EVENT_WEAPON_ANIM
 const EVENT_HEAL := SnapshotEvents.EVENT_HEAL
+const EVENT_POACHER_MARK := SnapshotEvents.EVENT_POACHER_MARK
 const DAMAGE_CRIT := SnapshotEvents.DAMAGE_CRIT
 const DAMAGE_DODGE := SnapshotEvents.DAMAGE_DODGE
 const DAMAGE_PROTECTED := SnapshotEvents.DAMAGE_PROTECTED

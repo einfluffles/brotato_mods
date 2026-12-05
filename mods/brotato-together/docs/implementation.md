@@ -499,7 +499,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: player 1's area moves as a bonus kill in it moves it, `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: a bonus kill in player 1's area as `Enemy.die` signals it (the poacher mark at the kill and the area's flash, then the area moves), `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -526,7 +526,9 @@ there while the host's player has not joined, translated as drawn); on the co-op
 `resume_shown` (the saved player shown), `resume_gold` and `resume_progress`; in a wave
 `wave_left`, `upgrades` (the level-up or crate panels are shown) and `dig_sites`
 (`[x, y, dug_up, container]` of every dig site in one of main's containers), `poacher_zones`
-(`[x, y, owner, container]` of every Poacher hunting area, the same way) and `panels`
+(`[x, y, owner, container]` of every Poacher hunting area, the same way), `poacher_marks`
+(`[x, y, areas flashing, container]` of every poacher mark shown since the game started, noted
+as it enters the tree: it lives 1 s, the flash a quarter of that) and `panels`
 (`[x, y, w, h, colours, mouse_filter, container]` of every `Panel` in a node of one of main's
 containers). A client's copy of a
 screen is the game's own scene, so its state reads the same way.
@@ -2702,8 +2704,12 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   host's are static snapshot entities (`BattleScene.poacher_zones`), the owner in the type key
   (`#poacher:<player>`: `set_owner_player` colours the area in co-op), the relocation's pop as a
   `SCALE` pose value. The puppet goes into `_gpe_container`, watches no bodies and has no lifetime
-  timer. Before, a client showed its own area in another place that never moved. Not mirrored:
-  the poacher mark and its sound on a kill in an area, and the area's flash (both host only).
+  timer. Before, a client showed its own area in another place that never moved. Every kill in an
+  area (`RunData.poacher_enemy_killed_in_zone`, also `Enemy.die` on the host only, before the
+  bonus) shows the poacher mark at the kill and flashes each of the owner's areas
+  (`_on_poacher_enemy_killed_in_zone`): one `EVENT_POACHER_MARK` (see
+  [Events and one-shot feedback](#events-and-one-shot-feedback)). The mark is a scene instance,
+  which the FX mirror leaves alone. Before, a client showed neither, nor played the mark's sound.
 - **Single holes** (`BrachiosaurusFoot._stomp` calls `GPESpawner.spawn_single_hole_at_position`) are
   static snapshot entities (`BattleScene.spawned_holes`). The client's puppet goes into
   `_gpe_container` and keeps its body.
@@ -2756,6 +2762,7 @@ instance per battle on each side and keeps no node references.
 | `EVENT_GOLD_BOOST` `[position, boost]` | hooks `picked_up` of mirrored gold and reads `boosted` in its handler | shows the "x2" text of `FloatingTextManager.on_gold_picked_up` |
 | `EVENT_STAT` `[player, stat hash, value]` | connected to `RunData.stat_added` / `stat_removed` (removed: the negative value), at most 16 per snapshot | calls its own `FloatingTextManager.on_stat_added` with empty sound lists. The stat is `Keys.generate_hash`'s `String.hash()`, the same on every machine. |
 | `EVENT_WEAPON_ANIM` `[player, weapon index, position]` | one event when a weapon's own `AnimationPlayer` starts its attack (whip and flail: "lash") | plays the puppet weapon's animation from that position, as a copy without the method track (`open_hitbox` / `close_hitbox`) |
+| `EVENT_POACHER_MARK` `[owner, position]` (6 B) | connected to `RunData.poacher_enemy_killed_in_zone` (every kill in a Poacher's hunting area), at most 16 per snapshot | `BattleScene.show_poacher_mark`: the game's `poacher_mark.tscn` at the kill in `_gpe_container` (its own animation plays its sound, as on the host, and frees it; the sound is no `SoundManager` call, so no `EVENT_SOUND` goes with it), then the game's own flash (`PoacherZone._on_poacher_enemy_killed_in_zone`) on each of the owner's mirrored areas. The count, the bonus and the move stay the host's. |
 
 State events are repeated for 4 snapshots and in every 15th, ranked like animations and kept after
 a stall. An older copy that arrives late is ignored.

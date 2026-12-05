@@ -80,7 +80,8 @@ func scenario_join(r):
 # Poacher's hunting area (1 a wave from wave 2 on), moved once per wave as a bonus kill in it
 # moves it: the client shows the host's sites and areas where the host has them, in the same
 # container, and none it rolled itself (both are random on every machine, and the game moved dig
-# sites to main's own container in 1.2.0.5).
+# sites to main's own container in 1.2.0.5); and with each bonus kill the poacher mark at the kill
+# and the area's flash, as the host does.
 func scenario_dig_sites(r):
 	var wave_sec := 10
 	yield(lobby_step(r, wave_sec), "completed")
@@ -96,6 +97,7 @@ func scenario_dig_sites(r):
 			yield(r.pause(2.0), "completed")
 			if k == 1:
 				yield(r.on(H, {"cmd": "debug", "dig": true, "poach": true}), "completed")
+				yield(_poacher_marks_step(r, wave - 1), "completed")
 				continue
 			var host = yield(r.state(H), "completed")
 			var client = yield(r.state(C), "completed")
@@ -116,6 +118,37 @@ func scenario_dig_sites(r):
 			yield(r.pause(1.0), "completed")
 		yield(r.on("all", {"cmd": "wait_for", "scene": "coop_shop"}), "completed")
 		yield(r.pause(2.0), "completed")
+
+
+# The poacher marks both games showed so far (the menu driver's poacher_marks: [x, y, areas
+# flashing, container]), once the client caught up with the host: at least `count` (the debug
+# poach kills; every kill in the area shows one, so the wave's own kills add theirs), each with
+# the area flashing, the client's first ones where the host's were.
+func _poacher_marks_step(r, count: int):
+	var marks := []
+	var shown := []
+	for _i in 20:
+		var host = yield(r.state(H), "completed")
+		var client = yield(r.state(C), "completed")
+		marks = host.get("poacher_marks", [])
+		shown = client.get("poacher_marks", [])
+		if marks.size() >= count and shown.size() >= marks.size():
+			break
+		yield(r.pause(0.25), "completed")
+	var flashing := true
+	for mark in marks:
+		flashing = flashing and int(mark[2]) == 1
+	r.check(
+		(
+			marks.size() >= count
+			and flashing
+			and shown.size() >= marks.size()
+			and same_places(marks, shown.slice(0, marks.size() - 1))
+		),
+		"the client shows the poacher marks and the area's flash as the host does (%s / %s)" % [
+			marks, shown
+		]
+	)
 
 
 # In wave 1 the host draws three area telegraphs as Kozmik does (a Panel with an inline

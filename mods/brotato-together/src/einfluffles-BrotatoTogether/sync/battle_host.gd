@@ -124,6 +124,7 @@ func setup(netplay_session: Node, remote_input: Node) -> void:
 	state_stream.register_provider(StateStream.PAUSE_BATTLE, self)
 	RunData.connect("stat_added", self, "_on_stat_changed", [1])
 	RunData.connect("stat_removed", self, "_on_stat_changed", [-1])
+	RunData.connect("poacher_enemy_killed_in_zone", self, "_on_poacher_kill")
 	_watch_entry()
 
 
@@ -231,6 +232,12 @@ func _start_battle(main: Node) -> void:
 func _on_stat_changed(stat, value, _db_mod, player_index, factor: int) -> void:
 	if is_in_battle() and typeof(stat) == TYPE_INT and typeof(player_index) == TYPE_INT:
 		_feedback.stat_changed(stat, factor * int(value), player_index)
+
+
+# A kill in a Poacher's hunting area: the game shows the poacher mark and flashes the area.
+func _on_poacher_kill(player_index, position) -> void:
+	if is_in_battle() and typeof(player_index) == TYPE_INT and typeof(position) == TYPE_VECTOR2:
+		_feedback.poacher_kill(player_index, position)
 
 
 func _on_battle_scene_exited(battle_id: int) -> void:

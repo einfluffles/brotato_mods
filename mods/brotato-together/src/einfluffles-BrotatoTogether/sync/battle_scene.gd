@@ -17,6 +17,9 @@ const OBSTACLES := 128
 const MOTION_MARGIN := 0.08  # Unit._physics_process's test_motion margin
 const WAVE_TIMER_TOLERANCE := 0.3  # s
 const POACHER_TAG := "poacher"  # a hunting area's type key: "<scene>#poacher:<owner>"
+# PoacherZoneSceneEffectBehavior.poacher_mark: a sprite rising over a kill in a hunting area, its
+# sound on its AnimationPlayer's audio track; freed when that animation ends.
+const POACHER_MARK := preload("res://entities/gpe/poacher_zone/poacher_mark.tscn")
 
 var _wave_weapons := {}  # player index -> instance ids of its weapons at wave start
 var _speeds := {}  # player index -> [speed (px/s, integer), snapshot count of the last change]
@@ -174,6 +177,24 @@ static func start_poacher_zone(zone: Node, player_index) -> void:
 	zone.modulate.a = 1.0
 	if typeof(player_index) == TYPE_INT and player_index >= 0:
 		zone.set_owner_player(player_index)
+
+
+# Client, for EVENT_POACHER_MARK: the visual part of
+# PoacherZoneSceneEffectBehavior._on_poacher_enemy_killed_in_zone, which the host runs for every
+# kill in an area (RunData.poacher_enemy_killed_in_zone, emitted by Enemy.die): the mark at the
+# kill and the flash of each of the owner's areas. The count towards the bonus, the bonus and the
+# move are the host's (the stat and the area's place and pop come with the snapshots).
+static func show_poacher_mark(main: Node, player_index: int, position: Vector2) -> Node:
+	var container = poacher_zone_container(main)
+	if not is_instance_valid(container):
+		return null
+	var mark: Node2D = POACHER_MARK.instance()
+	mark.global_position = position
+	container.add_child(mark)
+	for zone in poacher_zones(main):
+		if zone.player_index == player_index:
+			zone._on_poacher_enemy_killed_in_zone(player_index, position)
+	return mark
 
 
 func client_start(body: Dictionary) -> void:

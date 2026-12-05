@@ -26,6 +26,7 @@ const LOBBY_FRAME := "BrotatoTogetherLobbyFrame"  # ui/lobby_frame.gd's NODE_NAM
 const POLL_SEC := 0.1
 const WAIT_SEC := 30.0  # default timeout of the commands that wait
 const POACH_KILLS := 100000  # debug poacher_zones: kills in an area its bonus takes
+const POACH_OFFSET := Vector2(60, -30)  # debug poach: the kill, inside the area
 const RESERVED := ["id", "cmd", "timeout_sec"]
 const COMMANDS := [
 	"screenshot", "press", "button", "wait_for", "query", "host_lobby", "join", "invite", "leave",
@@ -684,8 +685,8 @@ func _debug_panels(command: Dictionary, applied: Dictionary) -> void:
 # debug's dig_sites (that many sites from the next wave on, the Archaeologist's periodic effect
 # on player 1), dig (player 1 on a site that is all but dug up), poacher_zones (that many of the
 # Poacher's hunting areas for player 1 from the next wave on, so many kills apart that no kill
-# moves one), poach (player 1's area moves as a bonus kill in it moves it) and go (every player's
-# Go in the co-op shop).
+# moves one), poach (a bonus kill in player 1's area, as Enemy.die signals it: the poacher mark at
+# the kill, the area's flash, then the area moves) and go (every player's Go in the co-op shop).
 func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
 	var scene := get_tree().current_scene
 	if command.has("dig_sites") and RunData.get_player_count() > 0:
@@ -708,7 +709,9 @@ func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
 	if command.has("poach") and scene != null:
 		for zone in BattleScene.poacher_zones(scene):
 			if zone.player_index == 0:
-				RunData.emit_signal("poacher_bonus_gained", 0, zone.global_position)
+				var kill_at: Vector2 = zone.global_position + POACH_OFFSET
+				RunData.emit_signal("poacher_enemy_killed_in_zone", 0, kill_at)
+				RunData.emit_signal("poacher_bonus_gained", 0, kill_at)
 				applied["poach"] = true
 				break
 	if command.has("go") and scene != null and scene.has_method("_on_GoButton_pressed"):

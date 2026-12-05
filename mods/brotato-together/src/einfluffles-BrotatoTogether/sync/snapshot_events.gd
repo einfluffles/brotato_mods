@@ -15,6 +15,7 @@ const EVENT_GOLD_BOOST := 6
 const EVENT_STAT := 7
 const EVENT_WEAPON_ANIM := 8
 const EVENT_HEAL := 9
+const EVENT_POACHER_MARK := 10
 const DAMAGE_CRIT := 1
 const DAMAGE_DODGE := 2
 const DAMAGE_PROTECTED := 4
@@ -103,7 +104,7 @@ static func _put_event(buf: StreamPeerBuffer, event: Array, seq: int) -> void:
 			buf.put_u16(int(clamp(round(event[4] * ANIM_TIME_SCALE), 0, 65535)))
 		EVENT_EXPLOSION, EVENT_BONUS_GOLD, EVENT_WAVE_END, EVENT_GOLD_BOOST:
 			_put_feedback_event(buf, event)
-		EVENT_STAT, EVENT_WEAPON_ANIM:
+		EVENT_STAT, EVENT_WEAPON_ANIM, EVENT_POACHER_MARK:
 			_put_feedback_event(buf, event)
 
 
@@ -114,8 +115,12 @@ static func _put_event(buf: StreamPeerBuffer, event: Array, seq: int) -> void:
 #   GOLD_BOOST: i16 x, i16 y, u8 boost
 #   STAT: u8 player index, u32 stat hash, zigzag varint value
 #   WEAPON_ANIM: u8 player index, u8 weapon index, u16 position (ms)
+#   POACHER_MARK: u8 player index (the hunting area's owner), i16 x, i16 y
 static func _put_feedback_event(buf: StreamPeerBuffer, event: Array) -> void:
 	match event[0]:
+		EVENT_POACHER_MARK:
+			buf.put_u8(int(clamp(event[1], 0, 255)))
+			_put_position(buf, event[2])
 		EVENT_WEAPON_ANIM:
 			buf.put_u8(int(clamp(event[1], 0, 255)))
 			buf.put_u8(int(clamp(event[2], 0, 255)))
@@ -218,13 +223,19 @@ static func _get_event(buf: StreamPeerBuffer, seq: int):
 			return [EVENT_ANIM, id, name, position, buf.get_u16() / ANIM_TIME_SCALE]
 		EVENT_EXPLOSION, EVENT_BONUS_GOLD, EVENT_WAVE_END, EVENT_GOLD_BOOST:
 			return _get_feedback_event(buf, kind)
-		EVENT_STAT, EVENT_WEAPON_ANIM:
+		EVENT_STAT, EVENT_WEAPON_ANIM, EVENT_POACHER_MARK:
 			return _get_feedback_event(buf, kind)
 	return null
 
 
 static func _get_feedback_event(buf: StreamPeerBuffer, kind: int):
 	match kind:
+		EVENT_POACHER_MARK:
+			if buf.get_available_bytes() < 5:
+				return null
+			var player := buf.get_u8()
+			var position := _get_position(buf)
+			return null if player >= MAX_PLAYERS else [EVENT_POACHER_MARK, player, position]
 		EVENT_WEAPON_ANIM:
 			if buf.get_available_bytes() < 4:
 				return null
