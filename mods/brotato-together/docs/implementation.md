@@ -4660,7 +4660,14 @@ objects in the [Overview](#1-overview)). A real session crashed this way on the 
   and shop) drops them between the weapons and the items too: the items' sort inherits its row's
   neighbours at once,
   and the items row names the first weapon element (`gear_rebuild_tests.gd`, a client's first
-  weapon goes).
+  weapon goes). The game's own `update_inventory` does the same (`set_weapons_data`, then
+  `set_items_data`, whose sort sets the items' neighbours before the relink), so the override
+  first drops every row neighbour that names a gear element (`UpgradesGear.unlink_gear`). A
+  host logged both messages ten times at a level-up late in a run (most likely the client's
+  combine or recycle with its pad on the gear page). The stale path only fails when the freed first weapon was
+  named `@InventoryElement@<n>` (the sort can put any element first): a plain `InventoryElement`
+  names the rebuilt row's first-added element, which is why `gear_links` did not catch it
+  (`gear_rebuild_tests.gd`, the game's rebuild, renames it).
 - **Safety net** (`extensions/ui/focus_emulator.gd`, online or not). A control freed while it holds
   the cursor is dropped before the game's code touches it (`_input`, `_process`, the
   `focused_control` and `player_index` setters, `_clear_focused_control`). Existence is looked up by

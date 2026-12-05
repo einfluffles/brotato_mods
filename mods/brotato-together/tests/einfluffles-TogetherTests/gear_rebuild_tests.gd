@@ -32,6 +32,8 @@ const SORT_BY_TIER := SortInventoryButton.SortingType.BYTIERS
 
 var _t: Node = null
 var _parts := {}  # key -> RunPipeline.entry of the last _with_run
+var _sorts := 0  # items sorts seen by _on_items_sort
+var _sort_dead := []  # margins of the items row naming a freed node when its sort ran
 
 
 func run(t: Node, panels: Node, main: Node, msg: Dictionary):
@@ -344,11 +346,66 @@ func _first_weapon_goes(panels: Node, main: Node, msg: Dictionary, own: Node):
 	)
 	yield(_frames(2), "completed")
 	_check_neighbours(own, "own panel after its first weapon went")
+	yield(_game_rebuild(own), "completed")
 	weapons = RunData.get_player_weapons_ref(0)
 	weapons.clear()
 	weapons.append_array(saved)
 	panels.apply(main, _with_run(msg))
 	yield(_frames(2), "completed")
+
+
+# The same on the game's own way, as the host takes a combine or recycle from the gear page
+# (UpgradesUI._after_weapons_changed: update_inventory). The weapons row is new before the items'
+# sort sets their neighbours from the row's (a host log, end of wave 25).
+func _game_rebuild(own: Node):
+	var weapons: Array = RunData.get_player_weapons_ref(0)
+	weapons.clear()
+	for id in ["weapon_knife_1", "weapon_smg_1"]:
+		weapons.append(_t._find_by_id(ItemService.weapons, id).duplicate())
+	own.update_inventory()
+	yield(_frames(2), "completed")
+	var gear = own.player_gear_container
+	var first = gear.weapons_container.get_element(0)
+	var row = gear.items_container._elements
+	# A path to a plain "InventoryElement" names the rebuilt row's first-added element too; one
+	# named @InventoryElement@<n> (the sort can put any element first) names nothing after it.
+	if first != null:
+		first.name = "WeaponElementGone"
+	own._set_focus_neighbours()  # as on a page change
+	_t._check(
+		first != null and row.get_node_or_null(row.focus_neighbour_bottom) == first,
+		"gear: (control) after the game's rebuild the items row leads down to the first weapon"
+	)
+	weapons.erase(first.item if first != null else null)
+	_sort_dead = []
+	_sorts = 0
+	row.connect("need_to_sort_inventory", self, "_on_items_sort", [row])
+	own.update_inventory()
+	row.disconnect("need_to_sort_inventory", self, "_on_items_sort")
+	_t._check(
+		first != null and first.is_queued_for_deletion() and weapons.size() == 1 and _sorts > 0,
+		"gear: (control) the game's rebuild freed the first weapon element and sorted the items"
+	)
+	_t._check(
+		_sort_dead.empty(),
+		"gear: the items' sort in the game's rebuild inherits no freed neighbour %s" % [_sort_dead]
+	)
+	yield(_frames(2), "completed")
+	_check_neighbours(own, "own panel after the game's rebuild")
+	_t._check(
+		row.get_node_or_null(row.focus_neighbour_bottom) == gear.weapons_container.get_element(0),
+		"gear: after the game's rebuild the items row leads down to the new first weapon"
+	)
+
+
+# need_to_sort_inventory of the items row, after the game's sorter ran: the neighbours its
+# elements inherited.
+func _on_items_sort(row: Node) -> void:
+	_sorts += 1
+	for margin in MARGINS:
+		var path: NodePath = row.get_focus_neighbour(margin)
+		if not path.is_empty() and row.get_node_or_null(path) == null:
+			_sort_dead.append(margin)
 
 
 static func _element_of(inventory: Node, id: String):

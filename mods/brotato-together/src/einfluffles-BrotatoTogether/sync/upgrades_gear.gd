@@ -373,6 +373,22 @@ static func relink_gear(container: Node) -> void:
 		container._set_focus_neighbours()
 
 
+# Before the game's update_inventory, which frees every gear element: a row's neighbour naming
+# one of them is dropped. On the gear page with trigger glyphs the items row leads down to the
+# first weapon element, and the items' sort (set_items_data, after the weapons are new) inherits
+# that path at once. relink_gear sets the links again afterwards.
+static func unlink_gear(container: Node) -> void:
+	var gear = container.player_gear_container
+	var rows := [gear.weapons_container._elements, gear.items_container._elements]
+	for inventory in [gear.weapons_container, gear.items_container]:
+		for control in [inventory, inventory._elements]:
+			for margin in [MARGIN_LEFT, MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM]:
+				var path: NodePath = control.get_focus_neighbour(margin)
+				var node = null if path.is_empty() else control.get_node_or_null(path)
+				if node != null and node.get_parent() in rows:
+					control.set_focus_neighbour(margin, NodePath(""))
+
+
 static func _drop_dead_rows(gear: Node) -> void:
 	for inventory in [gear.weapons_container, gear.items_container]:
 		_drop_dead_neighbours(inventory)
