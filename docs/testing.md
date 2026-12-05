@@ -31,6 +31,13 @@ when a mod of the repo did not load its translations (its `mod_main.gd` must log
   same length: the pause menu's back guard (`_past_back_guard` in the together tests), a client's
   render delay, which a stall makes longer (`own_pickups`' `_feed_until`). A SceneTreeTimer is no
   exact wall-clock wait either: its first step is the whole frame it was made in.
+- Each game process may run `GAME_TIMEOUT` seconds (480, in `tools/check.sh`).
+- A `shards.txt` line that ends in `!plain` runs without `PACKAGED_ENV` in a packaged check (see
+  [Mods from zips](#mods-from-zips)). Filling every allocation made the run state suites
+  (`run_apply`, `run_delta` and their lines) about six times slower: over 8 minutes for
+  `run_apply`, which takes about 80 s with folders or from zips without it. It also skews
+  `shop_gear_change`'s comparison of two timings. These suites read no files from the zips,
+  which is what `PACKAGED_ENV` is there to catch.
 - The scripts use podman, or docker when podman is missing (`CONTAINER=...` picks one).
 - Besides `src/` and `tests/`, a mod folder can have `dev/<dev_mod_id>/`: dev-only mods that
   `tools/check.sh` and `tools\check-window.ps1` mount for the tests too, and that are never

@@ -35,6 +35,9 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$ROOT/reference/project.godot" ] || { echo "reference/ missing: decompile the game first (docs/game-code.md)" >&2; exit 1; }
+# Seconds one game process (a line of shards.txt) may run. Packaged runs are slower: PACKAGED_ENV
+# fills every allocation, so a line that allocates a lot ends in !plain (shards.txt).
+GAME_TIMEOUT=480
 
 quiet=0
 packaged=0
@@ -53,12 +56,13 @@ shift $((OPTIND - 1))
 # shellcheck source=tools/game-env.sh
 . "$ROOT/tools/game-env.sh"
 
-# run_game <log> <suites> <mod folder...>: the folders mounted in mods-unpacked/, or (-p) their
-# zips in a folder of their own, mounted as /mods. mods-unpacked/ is a tmpfs per process: the Mod
-# Loader stops at a mod folder without a manifest, which another mod's check would leave behind.
+# run_game <log> <suites> <plain> <mod folder...>: the folders mounted in mods-unpacked/, or (-p)
+# their zips in a folder of their own, mounted as /mods, with PACKAGED_ENV unless plain is 1 (a
+# shards.txt line ending in !plain). mods-unpacked/ is a tmpfs per process: the Mod Loader stops at
+# a mod folder without a manifest, which another mod's check would leave behind.
 run_game() {
-  local log="$1" suites="$2" dir mounts=() args=()
-  shift 2
+  local log="$1" suites="$2" plain="$3" dir mounts=() args=()
+  shift 3
   if [ "$packaged" = 1 ]; then
     local zips="$log.zips"
     mkdir -p "$zips"
@@ -66,14 +70,14 @@ run_game() {
       cp "$(zip_of "$dir")" "$zips/$(basename "$dir").zip" || return 1
     done
     mounts=(-v "$zips:/mods:ro$label" -v "$pack/steam.tres:/proj/$STEAM_PROFILE:ro$label")
-    mounts+=("${PACKAGED_ENV[@]}")
+    [ "$plain" = 1 ] || mounts+=("${PACKAGED_ENV[@]}")
     args=(--mods-path=/mods)
   else
     for dir in "$@"; do mounts+=(-v "${dir%/}:/proj/mods-unpacked/$(basename "$dir"):ro$label"); done
   fi
   "$RUNTIME" run --rm "${run_as[@]}" -e HOME=/tmp -e MOD_TEST_SUITES="$suites" \
     -v "$GAME:/proj${label:+:${label#,}}" --tmpfs "$empty_mods" "${mounts[@]}" \
-    brotato-modtools timeout 240 godot3 --path /proj --no-window "${args[@]}" > "$log" 2>&1
+    brotato-modtools timeout "$GAME_TIMEOUT" godot3 --path /proj --no-window "${args[@]}" > "$log" 2>&1
 }
 
 # -p: a mod folder's zip, package.sh's for src/, one of zip_folders' for the others.
@@ -133,7 +137,10 @@ for folder in "${folders[@]}"; do
   dirs=()  # the folder's mods: src/, tests/, dev/
   shards=()
   extras=()  # per shard: the other mod folders its process loads, "+"-separated
+  plains=()  # per shard: 1 for a line ending in !plain (packaged: no PACKAGED_ENV)
   only_extra=""
+  only_named=0  # -s: named suites found in shards.txt, and of those in !plain lines
+  only_named_plain=0
   for dir in "$folder"/src/*/ "$folder"/tests/*/ "$folder"/dev/*/; do
     [ -d "$dir" ] || continue  # no dev/ (an unmatched glob stays as it is)
     dirs+=("${dir%/}")
@@ -141,13 +148,23 @@ for folder in "${folders[@]}"; do
     while IFS= read -r line; do
       line="$(echo "$line" | tr -d ' \t\r')"
       case "$line" in "" | "#"*) continue ;; esac
+      plain=0
+      case "$line" in *"!plain") plain=1; line="${line%"!plain"}" ;; esac
       suites="${line%%+*}"
       extra=""
       [ "$suites" = "$line" ] || extra="${line#*+}"
       if [ -z "$only_suites" ]; then
         shards+=("$suites")
         extras+=("$extra")
-      elif [ -n "$extra" ]; then
+        plains+=("$plain")
+        continue
+      fi
+      for suite in ${only_suites//,/ }; do
+        case ",$suites," in *",$suite,"*) ;; *) continue ;; esac
+        only_named=$((only_named + 1))
+        only_named_plain=$((only_named_plain + plain))
+      done
+      if [ -n "$extra" ]; then
         # -s: the named suites get the mods their shards ask for, each mod once (two suites
         # from one line, or two lines naming the same mod, must not mount it twice).
         for suite in ${only_suites//,/ }; do
@@ -162,6 +179,12 @@ for folder in "${folders[@]}"; do
   if [ ${#shards[@]} -eq 0 ]; then  # one process: the named suites, or everything
     shards=("$only_suites")
     extras=("$only_extra")
+    # Plain only if every named suite is in a !plain line.
+    if [ "$only_named" -gt 0 ] && [ "$only_named" = "$only_named_plain" ]; then
+      plains=(1)
+    else
+      plains=(0)
+    fi
   fi
   # Every extra mod is checked before the first process starts: none is left running behind.
   for extra in "${extras[@]}"; do
@@ -194,7 +217,7 @@ for folder in "${folders[@]}"; do
       if in_src "$dir"; then src_ids+=" $(basename "$dir")"; fi
     done
     translated+=("$src_ids")
-    run_game "$log" "${shards[$i]}" "${shard_dirs[@]}" &
+    run_game "$log" "${shards[$i]}" "${plains[$i]}" "${shard_dirs[@]}" &
     pids+=($!)
   done
   wait "${pids[@]}"

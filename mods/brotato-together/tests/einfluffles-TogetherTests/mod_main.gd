@@ -317,7 +317,7 @@ func _check_shards() -> void:
 	# the mod's l10n.gd says why).
 	var text := file.get_buffer(file.get_len()).get_string_from_utf8()
 	for raw_line in text.split("\n"):
-		var line: String = raw_line.strip_edges()
+		var line: String = raw_line.strip_edges().trim_suffix("!plain")  # no PACKAGED_ENV
 		if line == "" or line.begins_with("#"):
 			continue
 		for entry in line.split(",", false):

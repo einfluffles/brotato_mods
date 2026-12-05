@@ -41,6 +41,7 @@ const TOP_SCENES := 10
 var _t: Node
 var _marks := []
 var _loaded: PackedScene = null
+var _fill_fresh := []  # per battle: scene path -> instanced fresh before its fill was done
 
 
 func _init(test_mod: Node) -> void:
@@ -83,7 +84,9 @@ func run(together: Node):
 	client._warm = client.WarmPools.new()  # what earlier suites' battles needed does not count
 	var fresh_counts := []
 	var structures := false
-	var enemies := []  # per battle: enemies and explosions instanced during it
+	var enemies := []  # per battle: enemies and explosions instanced after its fill was done
+	var in_fill := []  # per battle: those instanced while it still filled
+	_fill_fresh = []
 	for round_index in ROUNDS:
 		var fresh: Array = yield(
 			_replay(client, report, start, all_types, recorded, round_index), "completed"
@@ -91,11 +94,17 @@ func run(together: Node):
 		fresh_counts.append(fresh.size())
 		for entry in fresh:
 			structures = structures or (round_index == 0 and "turret" in entry[0])
+		# A spawn before the fill made its node instances it fresh (WarmPools._step): on a slow
+		# machine (a loaded one, a packaged check's allocator) the fill takes longer.
 		var count := 0
+		var filling := 0
 		for path in client._warm.last_fresh:
 			if "/enemies/" in path or path == FeedbackMirror.EXPLOSION_SCENE:
-				count += client._warm.last_fresh[path]
+				var early: int = min(_fill_fresh[round_index].get(path, 0), client._warm.last_fresh[path])
+				count += client._warm.last_fresh[path] - early
+				filling += early
 		enemies.append(count)
+		in_fill.append(filling)
 	Puppet.set_active(false)
 	host.set_process(true)
 	RunData.invulnerable = false
@@ -105,8 +114,11 @@ func run(together: Node):
 	_t._check(
 		fresh_counts[-1] < fresh_counts[0] and enemies[-1] == 0,
 		(
-			"the second battle instances no enemies or explosions (%s), fewer puppets in all (%s)"
-			% [enemies, fresh_counts]
+			(
+				"the second battle instances no enemies or explosions once its fill is done (%s;"
+				+ " while filling %s), fewer puppets in all (%s)"
+			)
+			% [enemies, in_fill, fresh_counts]
 		)
 	)
 
@@ -353,6 +365,7 @@ func _replay(
 	var replay_start := OS.get_ticks_msec()
 	var next := 0
 	var last_usec := OS.get_ticks_usec()
+	var at_fill_end = null if client._warm.filling() else {}
 	while OS.get_ticks_msec() < replay_start + RECORD_MSEC + SETTLE_MSEC:
 		yield(tree, "idle_frame")
 		while next < snaps.size() and replay_start + snaps[next].t <= OS.get_ticks_msec():
@@ -362,6 +375,9 @@ func _replay(
 			next += 1
 		frames.append(_mirror_frame(client, report, replay_start, last_usec))
 		last_usec = OS.get_ticks_usec()
+		if at_fill_end == null and not client._warm.filling():
+			at_fill_end = _fresh_now(client)
+	_fill_fresh.append(at_fill_end if at_fill_end != null else {})  # never done: none count as early
 	var fresh: Array = report.fresh_log
 	client.set_process(true)
 	report.fresh_log = null
@@ -375,6 +391,15 @@ func _replay(
 	_print_frames(frames)
 	_print_scenes(fresh)
 	return fresh
+
+
+# Scene path -> instanced fresh so far in this battle: units (WarmPools) and explosions
+# (FeedbackMirror, which hands them to WarmPools when the battle ends).
+static func _fresh_now(client: Node) -> Dictionary:
+	var counts: Dictionary = client._warm._fresh.duplicate()
+	for path in client._feedback.fresh:
+		counts[path] = counts.get(path, 0) + client._feedback.fresh[path]
+	return counts
 
 
 # Both players: the structure items COPIES times, a rocket launcher, no damage taken.

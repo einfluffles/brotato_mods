@@ -1,15 +1,19 @@
 # One game process per line (tools/check.sh), each running the comma-separated suites of
 # mod_main.gd's SUITES (in SUITES order). Every suite is in exactly one line; the test mod
-# checks that. Grouped to even out run time.
+# checks that. Grouped to even out run time. A line ending in !plain runs without the packaged
+# check's allocator setting (tools/check.sh -p, PACKAGED_ENV): the run state suites read no files
+# from the zips and allocate so much that it makes them about six times slower, and it skews
+# shop_gear_change's comparison of two timings.
 cleanup_client,axolotl,own_pickups,input_hints,gear_links
 core,battle_loopback,shop_loopback,local_shop,pause_input,selection,run_parts,non_finite
 cleanup_host,menu_ux,live_menu,local_device,traffic,emulator,emulator_transport,emulator_wire,emulator_profiles,battle_start
 cleanup_misc,anim_mirror,runtime_parts,battle_perf,client_report,cursed_weapon,pet_weapon
 input_ack,pose_mirror,bullet_hell_left,bullet_hell_top,bullet_hell_bottom,dig_site,dead_player,hit_numbers
 feedback,looks,damage,battle_scene,state_stream,shop_change,cursor_key,focus_targets,upgrades_change,upgrades_popup,lobby_menu,network_stalls,progress
-shop_gear_change,wave_start,pet_life,fx_mirror,fx_rules,fx_template_path
+wave_start,pet_life,fx_mirror,fx_rules,fx_template_path
 fx_host_perf,fx_client_perf,late_load,runtime_scenes
 closing,director,damage_run,puddle_reuse,level_up_options
 l10n,snapshot_budget
-run_oracle,run_diff,run_gear_ids,run_part_codec,run_delta
-run_apply,host_report
+run_oracle,run_diff,run_gear_ids,run_part_codec,run_delta!plain
+run_apply,host_report!plain
+shop_gear_change!plain
