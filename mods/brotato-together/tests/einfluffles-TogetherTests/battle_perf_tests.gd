@@ -1,7 +1,7 @@
 extends Reference
 # Battle mirror robustness and performance: own-player prediction during pauses and stalls, reused
 # net ids of pooled nodes, the brachiosaurus foot on clients, recorded sounds, puppet pooling and
-# the puppets made while the battle scene loads.
+# the puppets made in the first frames of a battle (prints that fill's frames).
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
@@ -145,9 +145,12 @@ func test_battle(together: Node):
 	client._on_battle_start(start)
 	yield(client, "battle_entered")
 	client.set_process(false)
-	_check_warm_pools(client, unit_path)
+	_t._check(client._warm.filling(), "the puppets come after the frame that loads the battle")
+	yield(_filled(client._warm), "completed")
+	yield(_check_warm_pools(client, unit_path), "completed")
+	yield(_check_fill_frames(client, unit_path), "completed")
 	var foot_only := _single(ids.foot, foot_type, last.positions[Snapshot.index_of(last, ids.foot)])
-	client._apply_entities(foot_only, foot_only, 1.0)
+	client._mirror._apply_entities(foot_only, foot_only, 1.0)
 	_t._check(not client._entities.has(ids.foot), "foot waits for its boss puppet")
 	_check_client_ids(client, gold_type, bullet_type)
 	client.set_process(true)
@@ -175,19 +178,30 @@ func test_battle(together: Node):
 	var warm = client._warm
 	var used: int = warm._taken.get(unit_path, 0) + warm._fresh.get(unit_path, 0)
 	var needed := int(max(used, warm._prepared.get(unit_path, 0) / 2))
+	var cut = _slow_fill(client, unit_path)
+	for _i in 3:
+		yield(_t.get_tree(), "idle_frame")
+	var first: Node = cut._firsts.get(unit_path)
 	_check_puppet_pool(client, bullet_type)  # ends with the battle's state reset
+	yield(_t.get_tree(), "idle_frame")
+	yield(_t.get_tree(), "idle_frame")
+	_t._check(
+		cut.frames >= 1 and _stopped(cut) and first != null and not is_instance_valid(first),
+		"a fill stops when its battle ends (after %d frames), its spare instance freed" % cut.frames
+	)
 	_t._check(
 		warm.needed.get(unit_path) == needed and needed >= 1 and warm._prepared.empty(),
 		"what the battle used (%d %s) is what the next one makes" % [needed, unit_path.get_file()]
 	)
 	client.set_process(true)
+	yield(_check_restarts(client, start), "completed")
 	client._leave_battle()
 	Puppet.set_active(false)
 	host.set_process(true)
 
 
-# Enemies and explosions are made in the frame that loads the battle, not mid-wave.
-func _check_warm_pools(client: Node, unit_path: String) -> void:
+# Enemies and explosions are made in the first frames of the battle, not mid-wave.
+func _check_warm_pools(client: Node, unit_path: String):
 	var main: Node = client._main
 	var unit: PackedScene = load(unit_path)
 	var pool: Array = main._pool.get(unit.get_instance_id(), [])
@@ -219,14 +233,14 @@ func _check_warm_pools(client: Node, unit_path: String) -> void:
 		if client._types[k] == unit:
 			idx = k
 	var expected = pool[-1] if not pool.empty() else null
-	var taken: Node = client._spawn(idx)
+	var taken: Node = client._mirror._spawn(idx)
 	_t._check(
 		taken != null and taken == expected and taken.is_inside_tree() and taken.visible
 		and not taken.dead and client._warm._taken.get(unit_path) == 1
 		and not taken.has_meta(client._warm.PREPARED_META),
 		"a spawn takes a prepared puppet, no new one, and counts it as used"
 	)
-	client._despawn(taken)
+	client._mirror._despawn(taken)
 	_t._check(client._pose._layouts.has(unit_path), "its pose layout was derived while loading")
 	var manager: Node = main._effects_manager
 	var hits: Array = main._pool.get(manager.hit_particles.get_instance_id(), [])
@@ -242,6 +256,7 @@ func _check_warm_pools(client: Node, unit_path: String) -> void:
 	warm.needed[unit_path] = 1000
 	var before := pool.size()
 	warm.fill(client, main, {0: unit, 1: unit})
+	yield(_filled(warm), "completed")
 	_t._check(
 		pool.size() - before == warm.MAX_PER_TYPE and warm._prepared[unit_path] == warm.MAX_PER_TYPE,
 		(
@@ -357,21 +372,21 @@ func _check_client_ids(client: Node, gold_type: int, bullet_type: int) -> void:
 	var id := 60001
 	var a := _single(id, gold_type, Vector2(200, 300), 1000)
 	var b := _single(id, gold_type, Vector2(1800, 300), 1033)
-	client._apply_entities(a, a, 1.0)
+	client._mirror._apply_entities(a, a, 1.0)
 	var node = client._entities.get(id)
-	client._apply_entities(a, b, 0.5)
+	client._mirror._apply_entities(a, b, 0.5)
 	_t._check(
 		node != null and node.global_position == Vector2(1800, 300),
 		"implausible jump snaps instead of lerping (%s)" % [node.global_position if node else null]
 	)
 	var near := _single(id, gold_type, Vector2(1830, 300), 1066)
-	client._apply_entities(b, near, 0.5)
+	client._mirror._apply_entities(b, near, 0.5)
 	_t._check(
 		node != null and node.global_position == Vector2(1815, 300),
 		"plausible motion still interpolated"
 	)
 	var as_bullet := _single(id, bullet_type, Vector2(1830, 300), 1100)
-	client._apply_entities(near, as_bullet, 1.0)
+	client._mirror._apply_entities(near, as_bullet, 1.0)
 	var replaced = client._entities.get(id)
 	_t._check(
 		replaced != null and replaced != node and replaced is Projectile,
@@ -380,14 +395,206 @@ func _check_client_ids(client: Node, gold_type: int, bullet_type: int) -> void:
 
 
 func _check_puppet_pool(client: Node, bullet_type: int) -> void:
-	var bullet: Node = client._spawn(bullet_type)
-	client._despawn(bullet)
+	var bullet: Node = client._mirror._spawn(bullet_type)
+	client._mirror._despawn(bullet)
 	var pooled: bool = is_instance_valid(bullet) and not bullet.is_inside_tree()
-	var again: Node = client._spawn(bullet_type)
+	var again: Node = client._mirror._spawn(bullet_type)
 	_t._check(
 		pooled and again == bullet and bullet.is_inside_tree(),
 		"client reuses a pooled projectile puppet"
 	)
-	client._despawn(again)
+	client._mirror._despawn(again)
 	client._reset_battle_state()
 	_t._check(not is_instance_valid(bullet), "pooled puppets freed with the battle")
+
+
+func _filled(warm) -> void:
+	yield(_t.get_tree(), "idle_frame")
+	for _i in 4 * warm.MAX_FRAMES:
+		if not warm.filling():
+			return
+		yield(_t.get_tree(), "idle_frame")
+
+
+# One node per frame, of an enemy type it has not seen (so it holds a spare instance).
+func _slow_fill(client: Node, unit_path: String):
+	var warm = client.WarmPools.new()
+	warm.frame_usec = 0
+	warm.max_frames = 1000
+	warm.fill(client, client._main, {0: load(unit_path)})
+	return warm
+
+
+# The fill over frames makes what one frame did; what it costs per frame is printed. A spawn
+# before its scene's turn instances a fresh puppet and the fill makes one fewer. A fill cut short
+# by the end of its battle (remember) still halves its plan for the next one.
+func _check_fill_frames(client: Node, unit_path: String):
+	var main: Node = client._main
+	var sizes := _pool_sizes(main)
+	var needed := {}
+	var types := {}
+	for path in client._warm.needed:
+		if client._warm.needed[path] > 0:
+			needed[path] = client._warm.MAX_PER_TYPE
+			types[types.size()] = client._warm._scenes[path]
+	var runs := []  # one frame; over frames; every frame slow (the rest after the first)
+	for limits in [[1, 1000000], [client._warm.MAX_FRAMES, 1000000], [client._warm.MAX_FRAMES, 0]]:
+		var before := _pool_sizes(main)
+		var warm = client.WarmPools.new()
+		warm.needed = needed.duplicate()
+		warm.max_frames = limits[0]
+		warm.slow_usec = limits[1]
+		var started := OS.get_ticks_usec()
+		var count: int = warm.fill(client, main, types)
+		var plan_usec := OS.get_ticks_usec() - started
+		yield(_filled(warm), "completed")
+		runs.append(
+			[
+				count, warm.frames, warm.worst_frame_usec, warm.spent_usec, plan_usec,
+				_added(main, before), warm.hurried
+			]
+		)
+	print(
+		(
+			"  info: warm pools, %d nodes of %d scenes: one frame %.1f ms; over %d frames the"
+			+ " worst %.1f ms, %.1f in all; rushed after a slow frame: %d frames, the worst %.1f"
+			+ " ms; decided in the loading frame in %.1f ms"
+		)
+		% [
+			runs[1][0], needed.size(), runs[0][2] / 1000.0, runs[1][1], runs[1][2] / 1000.0,
+			runs[1][3] / 1000.0, runs[2][1], runs[2][2] / 1000.0, runs[1][4] / 1000.0
+		]
+	)
+	_t._check(
+		runs[0][1] == 1 and runs[1][1] > 1 and runs[1][1] <= client._warm.MAX_FRAMES
+		and runs[0][0] == runs[1][0] and runs[0][5].hash() == runs[1][5].hash()
+		and not runs[1][6],
+		(
+			"over %d frames the pools get what one frame made (%d nodes, %d pools)"
+			% [runs[1][1], runs[1][0], runs[1][5].size()]
+		)
+	)
+	_t._check(
+		runs[2][1] == 2 and runs[2][6] and runs[2][5].hash() == runs[0][5].hash(),
+		"after a slow frame the next one makes the rest (%d frames)" % runs[2][1]
+	)
+	var unit: PackedScene = load(unit_path)
+	var idx := -1
+	for k in client._types:
+		if client._types[k] == unit:
+			idx = k
+	var pool_id := unit.get_instance_id()
+	var kept: Array = main._pool[pool_id]
+	main._pool[pool_id] = []
+	var explosion: PackedScene = load(EXPLOSION)
+	var explosions: int = _pool_sizes(main).get(explosion.get_instance_id(), 0)
+	var saved = client._warm
+	var early = client.WarmPools.new()
+	early.needed = {unit_path: client._warm.ENEMIES, EXPLOSION: client._warm.EXPLOSIONS}
+	client._warm = early
+	early.fill(client, main, {0: unit, 1: explosion})
+	var spawned: Node = client._mirror._spawn(idx)
+	client._feedback.fresh[EXPLOSION] = 1  # as FeedbackMirror.explode counts one
+	var fresh_ok: bool = (
+		spawned != null and spawned.is_inside_tree() and not spawned.has_meta(early.PREPARED_META)
+		and early._fresh.get(unit_path) == 1
+	)
+	yield(_filled(early), "completed")
+	client._warm = saved
+	client._feedback.fresh.erase(EXPLOSION)
+	var made: int = main._pool[pool_id].size()
+	var exploded: int = main._pool[explosion.get_instance_id()].size() - explosions
+	_t._check(
+		fresh_ok and made == client._warm.ENEMIES - 1 and exploded == client._warm.EXPLOSIONS - 1,
+		(
+			"a spawn or explosion before the fill gets to its scene is fresh; the fill makes %d"
+			+ " units, %d explosions"
+		)
+		% [made, exploded]
+	)
+	client._mirror._despawn(spawned)
+	for node in main._pool[pool_id]:
+		node.free()
+	main._pool[pool_id] = kept
+	var cut = _slow_fill(client, unit_path)
+	var first: Node = cut._firsts.get(unit_path)
+	for _i in 3:
+		yield(_t.get_tree(), "idle_frame")
+	cut.remember()
+	_t._check(
+		cut.frames >= 1 and _stopped(cut) and first != null and not is_instance_valid(first)
+		and cut.needed.get(unit_path) == client._warm.ENEMIES / 2,
+		"remember() mid-fill stops it, frees its spare instance, halves its plan (%s)"
+		% [cut.needed.get(unit_path)]
+	)
+	cut = _slow_fill(client, unit_path)
+	first = cut._firsts.get(unit_path)
+	cut = null
+	_t._check(
+		first != null and not is_instance_valid(first), "a fill dropped mid-way frees its spare"
+	)
+	_restore_pools(main, sizes)
+
+
+func _stopped(warm) -> bool:
+	return (
+		not warm.filling() and warm._queue.empty() and warm._firsts.empty()
+		and not _t.get_tree().is_connected("idle_frame", warm, "_on_idle_frame")
+	)
+
+
+# A second BATTLE_START during a fill, then a scene that replaces the battle's without a
+# BATTLE_END: each stops the fill before it touches the old scene. One node per frame here.
+func _check_restarts(client: Node, start: Dictionary):
+	var tree := _t.get_tree()
+	var warm = client._warm
+	warm.frame_usec = 0
+	warm.max_frames = 1000
+	var second := start.duplicate()
+	second["battle_id"] = start.battle_id + 1
+	client._on_battle_start(second)
+	yield(client, "battle_entered")
+	yield(tree, "idle_frame")
+	var filling: bool = warm.filling()
+	var third := start.duplicate()
+	third["battle_id"] = start.battle_id + 2
+	client._on_battle_start(third)
+	_t._check(filling and _stopped(warm), "a second BATTLE_START stops the running fill")
+	yield(client, "battle_entered")
+	yield(tree, "idle_frame")
+	filling = warm.filling()
+	tree.change_scene(RunData.get_shop_scene_path())
+	for _i in 3:
+		yield(tree, "idle_frame")
+	_t._check(
+		filling and _stopped(warm) and not client.is_in_battle(),
+		"a scene that replaces the battle's without a BATTLE_END stops its fill"
+	)
+	warm.frame_usec = warm.FRAME_USEC
+	warm.max_frames = warm.MAX_FRAMES
+
+
+func _pool_sizes(main: Node) -> Dictionary:
+	var sizes := {}
+	for pool_id in main._pool:
+		sizes[pool_id] = main._pool[pool_id].size()
+	return sizes
+
+
+func _added(main: Node, before: Dictionary) -> Dictionary:
+	var added := {}
+	for pool_id in main._pool:
+		var count: int = main._pool[pool_id].size() - before.get(pool_id, 0)
+		if count != 0:
+			added[pool_id] = count
+	return added
+
+
+# Frees what the checks added to main's pools.
+func _restore_pools(main: Node, sizes: Dictionary) -> void:
+	for pool_id in main._pool:
+		var pool: Array = main._pool[pool_id]
+		while pool.size() > sizes.get(pool_id, 0):
+			var node = pool.pop_back()
+			if is_instance_valid(node):
+				node.free()

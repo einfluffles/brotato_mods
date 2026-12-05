@@ -23,6 +23,9 @@ var bt_slot_colors := []  # slot -> palette index currently in player_colors
 # Client's copy of the host's character selection or co-op resume screen: the host's
 # hold-to-join progress (null: this machine's own).
 var bt_remote_progress = null
+# Client's copy of the host's character selection: the host's player has not joined yet, so the
+# host counts no remote player's hold (bt_holds_wait there).
+var bt_remote_host_first := false
 # The type a player's key hints show (get_player_input_type) where it is not the slot's own,
 # which aim goes by (bt_slot_uses_gamepad). Host: remote device -> the type its client reports.
 # Client: player slot -> the host's word for it; bt_own_slot shows this machine's device.
@@ -68,6 +71,11 @@ func bt_local_joined() -> bool:
 		if not VirtualDevices.is_virtual(player[0]):
 			return true
 	return false
+
+
+# Host: a remote player is in the session (InputSync gave it a virtual device).
+func bt_has_remote() -> bool:
+	return bt_players != null and not bt_players.devices.empty()
 
 
 # The game would type a remote player's virtual device as keyboard (no joypad name); as a
@@ -129,11 +137,21 @@ func _bt_hint_types() -> Array:
 	return types
 
 
+# While remote holds do not count (bt_holds_wait), they show no progress either: not here and not
+# in the state clients copy (menu_sync.gd). Sorted as the game sorts it.
 func _update_connection_progress() -> void:
-	if bt_remote_progress == null:
+	if bt_remote_progress != null:
+		connection_progress = bt_remote_progress.duplicate()
+	elif bt_holds_wait(get_tree().current_scene):
+		connection_progress = []
+		for device in _hold_timers:
+			if not VirtualDevices.is_virtual(device):
+				connection_progress.append(min(_hold_timers[device] / HOLD_DURATION, 1.0))
+		connection_progress.sort()
+		connection_progress.invert()
+	else:
 		._update_connection_progress()
 		return
-	connection_progress = bt_remote_progress.duplicate()
 	emit_signal("connection_progress_updated", connection_progress)
 
 

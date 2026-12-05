@@ -19,9 +19,9 @@
 # clients (games client1..N), host_dlcs / client_dlcs (BT_LOCAL_DLCS), no_join (no autohost, no
 # +connect_lobby) and client_ref / host_ref: that side runs brotato:together of a git ref
 # (last_release: the newest tag brotato-together/* whose protocol, net/protocol.gd's VERSION, is
-# not this worktree's; with none such the scenario is skipped, not failed). Its src/ comes from git
-# archive into the run's folder and is mounted, with this worktree's dev mod, over a second mount
-# of the same game at /proj-ref; nothing is copied.
+# not this worktree's; with none such the scenario is skipped with a warning, not failed). Its src/
+# comes from git archive into the run's folder and is mounted, with this worktree's dev mod, over
+# a second mount of the same game at /proj-ref; nothing is copied.
 #
 # A scenario passes when every game prints PASS within PAIR_TIMEOUT, without a script error in mod
 # code. On a failure every log's relevant lines are printed; the folders are kept. The games'
@@ -111,12 +111,13 @@ SCENARIOS_GD="$MOD/dev/einfluffles-TogetherLocal/scenarios.gd"
 PROTOCOL_GD=mods/brotato-together/src/einfluffles-BrotatoTogether/net/protocol.gd
 
 # git for this checkout. A Windows worktree's .git names a Windows path that WSL's git cannot
-# follow: then Git for Windows, through WSL's interop.
+# follow: then Git for Windows, through WSL's interop. The interop forwards stdin to a Windows
+# process and drains it, so git.exe gets none (in a loop over read it would eat the loop's input).
 git_here() {
   if git -C "$ROOT" rev-parse --git-dir > /dev/null 2>&1; then
     git -C "$ROOT" "$@"
   else
-    (cd "$ROOT" && git.exe "$@")
+    (cd "$ROOT" && git.exe "$@" < /dev/null)
   fi
 }
 
@@ -142,14 +143,16 @@ last_release() {
   [ -n "$own" ] || { echo "no const VERSION in $PROTOCOL_GD" >&2; return 1; }
   tags="$(git_here for-each-ref --sort=-creatordate --format='%(refname:short)' \
     'refs/tags/brotato-together/*')" || { echo "git for-each-ref failed" >&2; return 1; }
-  while read -r tag; do
+  # An array, not a loop over read: nothing in the loop can eat the list.
+  mapfile -t tags < <(printf '%s\n' "$tags" | tr -d '\r')
+  for tag in "${tags[@]}"; do
     [ -n "$tag" ] || continue
     theirs="$(protocol_of "$tag")" || { echo "cannot read $PROTOCOL_GD of $tag" >&2; return 1; }
     if [ -n "$theirs" ] && [ "$theirs" != "$own" ]; then
       echo "$tag"
       return 0
     fi
-  done < <(printf '%s\n' "$tags" | tr -d '\r')
+  done
 }
 
 if [ "${1:-}" = --last-release ]; then
@@ -220,14 +223,15 @@ launch_of() {
 }
 
 # brotato:together's src/ of a git ref (last_release: see last_release) in $work/refs/<commit>:
-# sets ref_label and ref_dir. Returns 3 (and sets skip_why) when last_release names no tag.
+# sets ref_label and ref_dir. Returns 3 (and sets skip_why) when last_release names no tag;
+# <variable>: the one that would name a ref instead (PAIR_CLIENT_REF, PAIR_HOST_REF).
 prepare_ref() {
-  local ref="$1" commit
+  local ref="$1" variable="$2" commit
   if [ "$ref" = last_release ]; then
     ref="$(last_release)" || return 1
     if [ -z "$ref" ]; then
       skip_why="no tag brotato-together/* has another protocol than this worktree's"
-      skip_why+=" (p$(protocol_of)): nothing to turn away yet"
+      skip_why+=" (p$(protocol_of)); to run it: $variable=<ref of another protocol>"
       return 3
     fi
   fi
@@ -244,7 +248,7 @@ prepare_ref() {
 
 # Each scenario's launch settings, before any container starts (the refs are unpacked once).
 declare -A clients_of host_dlcs_of client_dlcs_of no_join_of ref_side_of ref_label_of ref_dir_of
-declare -A skipped_why  # scenario -> why it does not run (an info, not a failure)
+declare -A skipped_why  # scenario -> why it does not run (a warning, not a failure)
 declare -A ref_zipped  # ref folder -> 1 once its zips are built (packaged)
 for scenario in "${scenarios[@]}"; do
   side="" ref=""
@@ -264,7 +268,7 @@ for scenario in "${scenarios[@]}"; do
   elif [ -n "${PAIR_CLIENT_REF:-}" ]; then
     side=client ref="$PAIR_CLIENT_REF"
   fi
-  prepare_ref "$ref"
+  prepare_ref "$ref" "PAIR_${side^^}_REF"
   case $? in
     0) ;;
     3) skipped_why[$scenario]="$skip_why"; continue ;;
@@ -334,6 +338,14 @@ engine_errors() {
     | sort -u || true
 }
 
+# A crash after the game's verdict, while it closes (Godot's crash handler, signal 11 included):
+# its first line, or nothing. A crash before the verdict leaves none and fails anyway. Such a
+# crash was the mod's: Engine metas holding script objects outlived GDScript (mod_main.gd's
+# _notification frees them), so it fails the scenario like any other.
+closing_crash() {
+  awk '/^PAIR-TESTS: (PASS|FAIL)/{f=1} f' "$1"     | grep -m1 -E "^handle_crash|Program crashed|SIGSEGV|[Ss]ignal 11" || true
+}
+
 # Translations of this worktree's brotato:together that did not load in a game of the scenario
 # (tools/game-env.sh): nothing when they did, or when the game runs a ref's build.
 untranslated() {
@@ -353,19 +365,13 @@ report() {
     [ -f "$log" ] || { passed=0; continue; }
     grep -q "^PAIR-TESTS: PASS" "$log" || passed=0
     [ -z "$(own_errors "$log")$(engine_errors "$log")$(untranslated "$scenario" "$name")" ] || passed=0
+    [ -z "$(closing_crash "$log")" ] || passed=0
     count=$(grep -c "^  ok   " "$log")
     if [ "$count" -gt "$checks" ] || [ -z "$best" ]; then checks=$count; best="$log"; fi
   done
   if [ "$passed" = 1 ]; then
     echo "== $scenario: passed ($checks checks, ${took} s)"
     [ "$quiet" = 1 ] || grep "^  ok   " "$best"
-    for name in "${names[@]}"; do
-      # Godot 3.6.2's headless build can crash in its own teardown, after everything else; a
-      # crash before the verdict leaves none and fails above.
-      if awk '/^PAIR-TESTS: PASS/{f=1} f' "$dir/$name/stdout.log" | grep -q "^handle_crash"; then
-        echo "  info: $name crashed while closing, after its verdict ($(grep -m1 -o "signal [0-9]*" "$dir/$name/stdout.log"))"
-      fi
-    done
     return 0
   fi
   echo "== $scenario: FAILED (${took} s; folder: $dir)"
@@ -385,6 +391,8 @@ report() {
     [ -z "$errors" ] || { echo "   engine errors during the scenario:"; echo "$errors"; }
     errors="$(untranslated "$scenario" "$name")"
     [ -z "$errors" ] || { echo "   translations not loaded:"; echo "$errors"; }
+    errors="$(closing_crash "$log")"
+    [ -z "$errors" ] || echo "   crashed while closing, after its verdict: $errors"
     grep -E "(WARNING|ERROR).*(TogetherLocal|BrotatoTogether)" "$log" | tail -12 | sed 's/^/   /'
   done
   return 1
@@ -411,7 +419,7 @@ skipped=0
 for scenario in "${scenarios[@]}"; do
   if [ -n "${skipped_why[$scenario]:-}" ]; then
     echo "== $scenario: skipped"
-    echo "  info: ${skipped_why[$scenario]}"
+    echo "  warning: ${skipped_why[$scenario]}"
     skipped=$((skipped + 1))
   elif report "$scenario"; then
     [ "${PAIR_KEEP:-0}" = 1 ] || rm -rf "${work:?}/$scenario"
@@ -423,9 +431,17 @@ took=$(($(date +%s) - started))
 ran=$((${#scenarios[@]} - skipped))
 skip_note=""
 [ "$skipped" = 0 ] || skip_note=", $skipped skipped"
+# The skips again after the last line, on stderr: a "| tail -1" still shows them.
+skip_warnings() {
+  for scenario in "${scenarios[@]}"; do
+    [ -z "${skipped_why[$scenario]:-}" ] || echo "warning: $scenario skipped: ${skipped_why[$scenario]}" >&2
+  done
+}
 if [ "$failed" -gt 0 ]; then
   echo "FAILED ($failed of $ran scenarios$skip_note, ${took} s)"
+  skip_warnings
   exit 1
 fi
 [ "${PAIR_KEEP:-0}" = 1 ] || [ -n "${PAIR_DIR:-}" ] || rm -rf "$work"
 echo "passed ($ran scenarios$skip_note, ${took} s)"
+skip_warnings

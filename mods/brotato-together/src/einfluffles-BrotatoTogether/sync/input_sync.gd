@@ -16,6 +16,7 @@ const RemoteButtons := preload(
 const LocalAim := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/local_aim.gd")
 const SharedScroll := preload("res://mods-unpacked/einfluffles-BrotatoTogether/ui/shared_scroll.gd")
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
+const PadSticks := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pad_sticks.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:InputSync"
 # host: without INPUT for this long a remote player lets go of its buttons, aim and stick. Equal
 # to the client's prediction limit and longer than a full backlog takes to drain.
@@ -34,7 +35,6 @@ const MAX_BACKLOG := 36
 const CATCH_UP_PER_TICK := 1
 const RECOVERY_LOG_INTERVAL_MSEC := StreamGaps.LOG_INTERVAL_MSEC
 const HISTORY_SIZE := 180  # 3 s at 60 Hz
-const NAV_DEADZONE := 0.5  # InputService.joystick_deadzone (left stick -> menu directions)
 
 var session: Node = null
 var battle_client: Node = null  # client: own player position for mouse aim
@@ -59,6 +59,8 @@ var host_paused := {}
 var last_local_change := ""
 # host: the last line about filled-in, caught-up or dropped inputs
 var last_recovery_line := ""
+# client: the left sticks as menu directions (each axis counts once it has rested)
+var pad_sticks = PadSticks.new()
 
 var _seq := 0
 var _presses = PressCounter.new()
@@ -71,6 +73,7 @@ var _local_claims := []
 var _menu_buttons = null
 var _menu_presses = PressCounter.new()
 var _stick_device := -1  # the slot device _drive_local_stick drove last (-1: none)
+var _late_lines := []  # [text, log name] for the next frame (info_later)
 
 # host: steam_id -> {seq, last_msec, released, buttons: RemoteButtons, queue: [[seq, move]...],
 # applied, ack, move, dropped_to, and for the log: filled, caught_up, dropped, dropped_moving,
@@ -92,6 +95,7 @@ func setup(netplay_session: Node) -> void:
 
 func _ready() -> void:
 	pause_mode = PAUSE_MODE_PROCESS
+	pad_sticks.logger = self
 	VirtualDevices.register_actions()
 	# Emitted at the start of every physics tick (also while paused), before any node's
 	# _physics_process: the players read their device after the tick's input is on it.
@@ -103,10 +107,29 @@ func _physics_process(_delta: float) -> void:
 	var client_mode: bool = session.is_client() and not local_input_blocked
 	if client_mode != VirtualDevices.is_client_mode():
 		VirtualDevices.set_client_mode(client_mode)
+		if client_mode:
+			_release_echo_directions()
 	if session.is_client():
 		_send_local_input()
 	elif session.is_host():
 		_release_timed_out()
+
+
+# InputService's echo presses ui_left / ui_right / ui_up / ui_down with action events and never
+# releases them (the next echo is just another press). The game only reacts to those events, but
+# Input keeps the actions pressed: outside client mode (own menus, the main menu before joining)
+# every direction the stick ever moved stays pressed until the d-pad or a key releases it. Read
+# as held they would hold those directions for the host. A d-pad or key held right now is let go
+# as well and needs a new press.
+func _release_echo_directions() -> void:
+	var released := []
+	for i in VirtualDevices.NAV_INDICES:
+		var name: String = VirtualDevices.BUTTON_ACTIONS[i]
+		if Input.is_action_pressed(name):
+			Input.action_release(name)
+			released.append(name)
+	if not released.empty():
+		info_later("Client input on: released %s (left pressed by menu echo)" % [released])
 
 
 func _process(delta: float) -> void:
@@ -129,7 +152,8 @@ func _input(event: InputEvent) -> void:
 # A screen that runs on this client itself: the local buttons also drive this player's slot
 # device, as the host applies a remote player's. Each owner ("shop", "upgrades") has its own
 # claim, so a late stop of one screen never turns off another's. The newest claim drives.
-func set_local_device(owner: String, device: int, reason := "") -> void:
+# later: its log lines next frame (info_later).
+func set_local_device(owner: String, device: int, reason := "", later := false) -> void:
 	var index := _claim_index(owner)
 	var old: int = _local_claims[index][1] if index >= 0 else -1
 	if index >= 0:
@@ -138,8 +162,36 @@ func set_local_device(owner: String, device: int, reason := "") -> void:
 		_local_claims.append([owner, device])
 	if old != device:
 		var what: String = "takes device %d" % device if device >= 0 else "gives up device %d" % old
-		ModLoaderLog.info("Local device: %s %s (%s)" % [owner, what, reason], LOG_NAME)
-	_apply_local_claims("%s: %s" % [owner, reason])
+		_info("Local device: %s %s (%s)" % [owner, what, reason], later)
+	_apply_local_claims("%s: %s" % [owner, reason], later)
+
+
+func _info(text: String, later: bool) -> void:
+	if later:
+		info_later(text)
+	else:
+		ModLoaderLog.info(text, LOG_NAME)
+
+
+# A Mod Loader line opens and closes the log file (2 to 3 ms on Windows), too much for the frame
+# that starts the own level-up panel: written at the start of the next frame, in order.
+func info_later(text: String, log_name := LOG_NAME) -> void:
+	_late_lines.append([text, log_name])
+	if not is_inside_tree():
+		_write_late_lines()
+	elif not get_tree().is_connected("idle_frame", self, "_write_late_lines"):
+		get_tree().connect("idle_frame", self, "_write_late_lines", [], CONNECT_ONESHOT)
+
+
+func _write_late_lines() -> void:
+	var lines := _late_lines
+	_late_lines = []
+	for line in lines:
+		ModLoaderLog.info(line[0], line[1])
+
+
+func _exit_tree() -> void:
+	_write_late_lines()
 
 
 func local_device() -> int:
@@ -157,7 +209,7 @@ func _claim_index(owner: String) -> int:
 	return -1
 
 
-func _apply_local_claims(why: String) -> void:
+func _apply_local_claims(why: String, later := false) -> void:
 	var device: int = _local_claims[-1][1] if not _local_claims.empty() else -1
 	if local_device() == device:
 		return
@@ -170,7 +222,7 @@ func _apply_local_claims(why: String) -> void:
 		_local_buttons.blocked = 1 << VirtualDevices.PAUSE_INDEX
 	last_local_change = why
 	var live: String = "device %d" % device if device >= 0 else "nothing"
-	ModLoaderLog.info("Local buttons drive %s (%s)" % [live, why], LOG_NAME)
+	_info("Local buttons drive %s (%s)" % [live, why], later)
 
 
 # This client's own Esc menu is open (sync/pause_control.gd): the local buttons drive its slot
@@ -310,23 +362,14 @@ func _local_movement() -> Vector2:
 	return analog if analog.length() > digital.length() else digital
 
 
-# Held mask of BUTTON_ACTIONS. The left stick also counts as menu directions (the game turns it
-# into ui_* actions only through its echo emulation, which a client doesn't run).
-static func local_buttons() -> int:
+# Held mask of BUTTON_ACTIONS. The left stick also counts as menu directions (sync/pad_sticks.gd).
+func local_buttons() -> int:
 	var buttons := 0
 	for i in VirtualDevices.BUTTON_ACTIONS.size():
 		if Input.is_action_pressed(VirtualDevices.BUTTON_ACTIONS[i]):
 			buttons |= 1 << i
-	for pad in Input.get_connected_joypads():
-		var x := Input.get_joy_axis(pad, JOY_AXIS_0)
-		var y := Input.get_joy_axis(pad, JOY_AXIS_1)
-		var nav := ""
-		if abs(x) > NAV_DEADZONE:
-			nav = "ui_right" if x > 0 else "ui_left"
-		elif abs(y) > NAV_DEADZONE:
-			nav = "ui_down" if y > 0 else "ui_up"
-		if nav != "":
-			buttons |= 1 << VirtualDevices.BUTTON_ACTIONS.find(nav)
+	for nav in pad_sticks.directions():
+		buttons |= 1 << VirtualDevices.BUTTON_ACTIONS.find(nav)
 	return buttons
 
 
@@ -400,6 +443,7 @@ func _on_lobby_ready(_lobby_id: int, _is_host: bool) -> void:
 # mapping stay, so the same friends get their characters back in a new lobby.
 func _on_lobby_left() -> void:
 	CoopService.bt_set_lobby(false)
+	pad_sticks.new_session()
 	history.clear()
 	_remote.clear()
 	_input_gaps.clear()

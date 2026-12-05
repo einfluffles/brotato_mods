@@ -10,6 +10,10 @@ const RunStateCodec := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_state_codec.gd"
 )
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const StateStreamTests := preload(
 	"res://mods-unpacked/einfluffles-TogetherTests/state_stream_tests.gd"
@@ -31,7 +35,7 @@ var _t: Node = null
 var _together: Node = null
 var _stream: Node = null
 var _provider: Node = null
-var _store = null  # what the client P1 has (RunParts.Store)
+var _store = null  # what the client P1 has (RunStore)
 var _state := {}  # the run state P1's store built last
 var _numbers := []  # [change, bytes before, now, host usec before, now, client before, now]
 
@@ -165,8 +169,8 @@ func _test_own_parts(label: String) -> void:
 		JSON.print(RunParts.join(parsed)) == JSON.print(data),
 		"run parts, %s: join puts s and t back in place (the same JSON text)" % label
 	)
-	var run := RunParts.pack_all(data)
-	var store = RunParts.Store.new()
+	var run := RunPipeline.pack_all(data)
+	var store = RunStore.new()
 	var complete: bool = store.ingest(run)
 	var lacking := []
 	for key in RunParts.OWN_PARTS:
@@ -274,10 +278,10 @@ func _test_peer_ready(provider_node: Node, label: String) -> void:
 func _test_pending(provider_node: Node, label: String) -> void:
 	var client: Node = _client_stream()
 	var holder := Holder.new()
-	holder.store = RunParts.Store.new()
+	holder.store = RunStore.new()
 	client.register_handler(StateStream.RUN_SHOP, holder)
 	holder.store.ingest(provider_node.run_cache.all())  # what P2 has since its resync
-	var applied_only = RunParts.Store.new()  # a store fed at apply time instead
+	var applied_only = RunStore.new()  # a store fed at apply time instead
 	applied_only.ingest(provider_node.run_cache.all())
 	var bodies := []
 	for p in 2:
@@ -312,7 +316,7 @@ func _test_missing(provider_node: Node, label: String) -> void:
 	_stream.step(1.0)
 	var message := _message_to(P1, _take())
 	_ingest(message[2])
-	var lacking = RunParts.Store.new()
+	var lacking = RunStore.new()
 	var session := StateStreamTests.FakeSession.new()
 	lacking.session = session
 	var saved = provider_node.run_store
@@ -450,7 +454,7 @@ func _start(section: int, provider: Node) -> void:
 	_provider = provider
 	provider.state_stream = _stream  # host_apply_intent flushes this one
 	provider.run_cache.clear()  # as when the screen comes up
-	_store = RunParts.Store.new()
+	_store = RunStore.new()
 	_state = {}
 
 
@@ -577,13 +581,14 @@ static func _by_id(value):
 	return value
 
 
-# After a change of player changed only (-1: player 0): its PlayerRunData is new, the others
-# keep theirs; the store names it, and its gear when gear.
+# After a change of player changed only (-1: player 0): the others keep their PlayerRunData (its
+# own is new, or since R6 set in place, sync/run_apply.gd); the store names it, and its gear when
+# gear.
 func _check_players(label: String, before: Array, gear: bool, changed := 0) -> void:
 	var players: Array = _state.players_data
 	var kept := players.size() == before.size()
 	for p in min(players.size(), before.size()):
-		kept = kept and (players[p] == before[p]) == (p != changed)
+		kept = kept and (players[p] == before[p] or p == changed)
 	_t._check(
 		(
 			kept

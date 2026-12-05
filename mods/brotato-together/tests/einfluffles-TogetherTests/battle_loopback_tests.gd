@@ -241,7 +241,7 @@ func run(together: Node):
 		for id in client._entities:
 			if id != victim_id:
 				survivors.ids.append(id)
-				survivors.types.append(client._entity_types[id])
+				survivors.types.append(client._mirror._entity_types[id])
 				survivors.positions.append(client._entities[id].global_position)
 		survivors.positions = PoolVector2Array(survivors.positions)
 		var survivor_flags := []
@@ -256,7 +256,7 @@ func run(together: Node):
 			survivor_flags.append(flags)
 		survivors["flags"] = Snapshot.pack_flags(survivor_flags)
 		survivors["poses"] = {}
-		client._apply_entities(survivors, survivors, 1.0)
+		client._mirror._apply_entities(survivors, survivors, 1.0)
 		t._check(victim.dead and victim.is_inside_tree(), "death animation playing")
 		var texts: Node = puppet_main.get_node("%FloatingTexts")
 		var texts_before := texts.get_child_count()
@@ -265,7 +265,7 @@ func run(together: Node):
 		yield(t.get_tree().create_timer(2.0), "timeout")
 		t._check(puppet_main.is_in_pool(victim), "dead puppet returned to pool")
 		var pooled: Array = puppet_main._pool[victim.pool_id].duplicate()
-		var reused: Node = client._spawn(host_types[victim.filename])
+		var reused: Node = client._mirror._spawn(host_types[victim.filename])
 		t._check(
 			reused in pooled and not reused.dead and reused.is_inside_tree(),
 			"puppet reused from pool"
@@ -273,7 +273,7 @@ func run(together: Node):
 	# Consumables share one scene; their look comes from data (crate vs. fruit).
 	var crate = ItemService.consumables[-1]
 	client._define_type(999, "res://items/consumables/consumable.tscn#%s" % crate.my_id)
-	var consumable: Node = client._spawn(999)
+	var consumable: Node = client._mirror._spawn(999)
 	t._check(
 		consumable != null and consumable.consumable_data == crate,
 		"consumable gets its data (%s)" % crate.my_id
@@ -282,11 +282,11 @@ func run(together: Node):
 	var turret_scene := "res://entities/structures/turret/turret.tscn"
 	client._define_type(997, turret_scene + "#cursed")
 	client._define_type(998, turret_scene)
-	var cursed_turret: Node = client._spawn(997)
+	var cursed_turret: Node = client._mirror._spawn(997)
 	t._check(is_instance_valid(cursed_turret.curse_particle_instance), "cursed turret has particles")
-	client._despawn(cursed_turret)
+	client._mirror._despawn(cursed_turret)
 	yield(t.get_tree().create_timer(2.0), "timeout")
-	var normal_turret: Node = client._spawn(998)
+	var normal_turret: Node = client._mirror._spawn(998)
 	t._check(
 		not is_instance_valid(normal_turret.curse_particle_instance),
 		"reused turret lost curse particles (reused: %s)" % (normal_turret == cursed_turret)

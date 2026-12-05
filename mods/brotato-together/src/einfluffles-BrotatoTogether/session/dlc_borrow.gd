@@ -6,10 +6,12 @@ extends Reference
 const META_KEY := "brotato_together_dlc_borrow"  # = Puppet.DLC_BORROW_META_KEY
 const NAMES := {"abyssal_terrors": "Abyssal Terrors", "primal_dread": "Primal Dread"}
 # ProgressData fields: registration inputs + lists that save() writes (add_unlocked_by_default
-# walks the registered characters/items/weapons).
+# walks the registered characters/items/weapons), and the DLC stats refresh_active_update_data
+# derives from them since game 1.2.0.5 (progress_fields: the ones this game has).
 const PROGRESS_FIELDS := [
 	"available_dlc_ids",
 	"active_update_data",
+	"active_dlc_stats",
 	"zones_unlocked",
 	"characters_unlocked",
 	"upgrades_unlocked",
@@ -22,6 +24,15 @@ const PROGRESS_FIELDS := [
 const ITEM_SERVICE_FIELDS := [
 	"_tiers_data", "_item_id_lookup", "_weapon_id_lookup", "_base_weapon_lookup"
 ]
+
+
+# PROGRESS_FIELDS this game has.
+static func progress_fields() -> Array:
+	var fields := []
+	for field in PROGRESS_FIELDS:
+		if ProgressData.get(field) != null:
+			fields.append(field)
+	return fields
 
 
 static func is_active() -> bool:
@@ -66,7 +77,7 @@ static func borrow(host_dlcs) -> Array:
 	if ids.empty():
 		return ids
 	var stash := {"ids": [], "progress": {}, "items": {}}
-	for field in PROGRESS_FIELDS:
+	for field in progress_fields():
 		stash.progress[field] = ProgressData.get(field).duplicate()
 	for field in ITEM_SERVICE_FIELDS:
 		stash.items[field] = ItemService.get(field).duplicate(true)

@@ -54,12 +54,18 @@ enum Msg {
 	# zstd): a scene that exists only in the host's memory, before the first message that names it
 	# (sync/runtime_scenes.gd, sync/scene_description.gd)
 	SCENE,
+	# host -> client: battle_id, idx, data (a code-made node's template: sync/fx_mirror.gd,
+	# SceneDescription.describe_node), before the first snapshot that names it
+	FX_TEMPLATE,
 	# host -> client: [section (a StateStream constant), revision, body or null (the section has
 	# no state now)]; the body is built by the section's provider (state_body)
 	STATE,
+	# client -> host: keys (run parts it dropped: a patch it could not apply, a part it could not
+	# expand; the host sends them whole), full (item ids to send it in full, sync/run_sender.gd)
+	RUN_NEED,
 }
 
-const VERSION := 35
+const VERSION := 41
 # How long a client predicts without snapshots and the host keeps a remote player's last INPUT.
 # One value for both: a gap the client rides out must not release its buttons on the host.
 const STALL_LIMIT_MSEC := 600

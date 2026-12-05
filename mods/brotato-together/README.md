@@ -4,7 +4,7 @@ Online co-op for [Brotato](https://store.steampowered.com/app/1942280/Brotato/) 
 networking, in place of Steam Remote Play's video stream. Every player runs the game on their own
 machine, and their own character and menus react at once.
 
-**Status (2026-11-26, protocol 35):** early development. Sessions over Steam with friends work;
+**Status (2026-11-30, protocol 36):** early development. Sessions over Steam with friends work;
 the sessions measured in the implementation notes were played on 2026-11-16. Expect rough edges
 and please report them (see [Reporting problems](#reporting-problems)).
 
@@ -16,7 +16,7 @@ Mod id: `einfluffles-BrotatoTogether` · source: [`src/einfluffles-BrotatoTogeth
 - Every player subscribes to the mod's Workshop item and unsubscribes from other online co-op
   mods.
 - Every player needs the same game version, the same version of the mod and the same protocol
-  (35 since 2026-11-26). The host refuses a join that differs, and the *Online co-op* page of the
+  (36 since 2026-11-30). The host refuses a join that differs, and the *Online co-op* page of the
   player who tried shows the reason.
 - Every player needs the same other mods in the same versions, also mods that only change the
   interface. The host refuses a join otherwise, and the *Online co-op* page of the player who
@@ -66,7 +66,9 @@ used like them, with mouse, keyboard or gamepad.
   The co-op resume screen is not held back, since there the slots decide who gets which saved
   character. A player who leaves the resume screen gives their saved character back for the next
   one to join, and the shop opens only once every saved character has a player. Every free slot
-  shows "Player N" and the game's hold-to-join hint, on the host and on clients.
+  shows "Player N" and the game's hold-to-join hint, on the host and on clients. Until the host's
+  player is in, the clients' free slots say "Waiting for the host to join first" instead, and the
+  host's screen says "Join first so your friends can join".
 - **Locking in:** once you have picked your character (or weapon), your cursor stays on it until
   you cancel or everybody is ready and the game goes on. A player who leaves character selection
   takes the pick along: whoever gets that slot next starts free.
@@ -209,7 +211,11 @@ language. How it works: [`docs/implementation.md`](docs/implementation.md#locali
 
 ## Limitations
 
-As of 2026-11-26 (protocol 35):
+As of 2026-11-30 (protocol 36):
+
+- Effects other mods draw in code reach clients as new nodes only: changes such a mod makes to
+  existing nodes (a player's flash, an enemy's tint), its HUD overlays, shader effects, custom
+  drawing and textures it makes in code stay on the host.
 
 - Not shared with clients yet: the species challenges of Primal Dread (trophy hunter, clever
   girl, egg hunt) and the codex's kill counts.
@@ -263,7 +269,9 @@ The mechanisms, the wire format and the measurements are in
 passes on its own. [Testing](../../docs/testing.md) explains how a check runs.
 
 The checks also load `dev/einfluffles-TogetherLocal`, the dev-only local-play mod (never packaged
-either, [Local play](docs/implementation.md#local-play-dev-mod)). The `emulator` suites use its
+either, [Local play](docs/implementation.md#local-play-dev-mod)), and
+`dev/einfluffles-RunStateReplay`, the run state replay and its oracle
+([Run state replay](../../docs/testing.md#run-state-replay)). The `emulator` suites use its
 Steam stand-in. To play host and client in two windows on one PC: `tools\play-local.ps1`
 ([Play locally](../../docs/testing.md#play-locally)).
 
@@ -278,7 +286,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `pet_life` | The scapegoat's and dino egg's life bars, a scapegoat that dies and is revived (one puppet), a destroyed dino egg going away on a client. |
 | `anim_mirror` | Animations the game starts from physics code (a turret, a catling gun, a spitter), played on puppets without their side effects. |
 | `runtime_parts` | Parts the game adds, frees or shows during a wave. |
-| `battle_perf` | Net ids of pooled nodes that are reused, the sounds the host records, the brachiosaurus and its foot on a client, the client's puppet pool. |
+| `battle_perf` | Net ids of pooled nodes that are reused, the sounds the host records, the brachiosaurus and its foot on a client, the client's puppet pool, the puppets prepared over the first frames of a battle (prints that fill's frames). |
 | `bullet_hell_left`, `bullet_hell_top`, `bullet_hell_bottom` | Every visible enemy bullet of a bullet-hell wave is in the snapshot and mirrored (one suite per variant). |
 | `menu_ux` | The wave-failed prompt and its cursor on clients, the change from the battle to the next screen. |
 | `shop_loopback` | The host's real co-op shop and a purchase mirrored on a client with cursor and sounds, the weapons row (Anvil at shop entry, a new weapon slot). |
@@ -297,6 +305,11 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `director` | The local-play director (dev mod) in one process: command files in, answers out, unknown commands and timeouts, keys and buttons pressed through the game's input, the screen state and its matching, and the link commands (set_profile, fail_session, fail_send, stall) on a real emulator. The scenarios themselves need game windows (`tools\play-local.ps1 -Scenario`). |
 | `damage_run` | The damage meter in real waves: the total against the health lost with Giant Belt, Scared Sausage and Greek Fire, in a crowded wave past the game's cap on enemies and for a hit on an enemy the cap removed, the end of the wave before its panels, the run stats over waves, retries, new runs (the game's restart), the hourglass, a resumed run, a wave left for the menus and a host leaving the lobby mid-wave. |
 | `battle_scene` | A breaking weapon, the hole layout, a stomped hole, the host's speed in the own-player prediction, walking into holes. |
+| `fx_mirror` | Visual nodes another mod makes in code during a wave, Kozmik-style (pop sprites, a scripted hazard, auras on a player, tags on an enemy, labels with font and colour overrides, rects, lines): which nodes are mirrored and which not, shared templates, parents and blended values on a client, a puppet's own node standing in for the host's, late textures, sparse values and a refresh after a missed spawn, removal, the wire section and its malformed cases, the client's rules and bounds for a template, and the bandwidth of 85 tweened sprites. |
+| `fx_rules` | What a client accepts in an FX template: the per-class property allowlist (a property outside it is dropped, the node still builds), ranges for particles, sprites and lines, NaN and inf refused, templates that used to freeze a client built in time, inline resources, and the host leaving out a node a client would reject. |
+| `fx_host_perf` | What capturing the FX section costs the host, as relative checks: a node whose template exists against a full describe, the cap on describes per snapshot leaving no node unsent, values read rarely still arriving within a refresh, no capture without a ready client. |
+| `fx_client_perf` | What applying the FX section costs a client per frame, as relative checks: static nodes against changing ones, only changed values touched, and one glow when a texture type arrives after its node. |
+| `fx_template_path` | The paths production uses for FX templates: the FX_TEMPLATE message, one arriving while the battle start is queued, another battle's ignored, the host's broadcast, every template again after a late join, the ready hook, a pooled puppet's FX child made again, snapshots out of order, a reused fx id. |
 | `puddle_reuse` | Trails of fire (another player's magma boots), acid and petrol puddles on a client, also once the puddle puppets come back from the pool. |
 | `pet_weapon` | The Ammosaurus' weapon on a client: the owner's best weapon or the default one, its aim and thrust, a pooled puppet handed the same or another weapon, malformed tags rejected. |
 | `dead_player` | A player who died stays visible when the next wave starts him at 0 health. |
@@ -321,3 +334,11 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `own_pickups` | The own player's pickups shown at once on a client. |
 | `l10n` | The mod's texts in the game's languages: `translations.csv` (header, keys, placeholders), its loader, the game's keys the mod uses, the title screen's lobby frame, the lobby page, the client's waiting screen, the pause banner, the options' damage meter switch and the damage board switched from English to German (character selection: `lobby_menu`). |
 | `runtime_scenes` | A scene another mod packed in memory (an enemy with stats of its own): which scenes count, sent once per client before the message that names it, rebuilt on a client from its description, every enemy of the game's waves and a TreasureCastle-like enemy that way (compared node by node), a type defined before its scene, what the host does not send, the limits per description, message and session, and the descriptions a client refuses without running anything of them (inline scripts, scripts and scenes outside the scene folders, node classes off the list, connections to methods of a class, inline animations and scenes, unlisted properties, objects, paths out of `res://` as resources and as strings the game's code loads, a scene rebuilt from a description inside another). |
+| `run_oracle` | The run state oracle and replay (`dev/einfluffles-RunStateReplay`) on a fixture run with both DLCs, a cursed item, a mutated item, a weapon with `dmg_dealt_last_wave` and another mod's item with a field of its own: exact through the production pipeline, a changed value, a lost field and an item the game drops found, parsed structures compared where texts of equal states differ (`active_sets`), the shop and level-up sequences exact after every state. |
+| `run_diff` | The run state's structural patches (`sync/run_diff.gd`): `apply(old, diff(old, new))` equals new on random values and on the fixture run's states in both comparison modes, the base left unchanged, a small change giving a small patch, malformed patches from the network refused without a script error. |
+| `run_gear_ids` | Weapons, items and the shop's items by id against the game's resources (`sync/run_gear_ids.gd`): every entry of `ItemService` with both DLCs round-trips under the oracle, cursed, mutated, foreign-mod and unknown entries too, compact gear at most 60% of the full size, a base that differs between host and client falling back to the full entry. |
+| `run_part_codec` | Run parts as FiniteJson text and as bin_keys (`sync/run_part_codec.gd`): both formats equal under the oracle on the fixture and a DLC state, raw `var2bytes` shown to fail that test, NaN and inf kept, cut, random, oversized and deeply nested input refused without a script error. |
+| `run_delta` | Run parts as patches against what each peer has, items by id and hot values: the saves, shop and level-up sequences on the fixture exact after every state, a wrong patch answered with "part needed" and a correct state, resyncs and late joins sent whole, a coalesced body not counted as sent, two peers on different versions, a paid reroll on the hot path. |
+| `run_apply` | A client applying a patched run part to its live run state (`sync/run_apply.gd`): each kind of path against the full deserialize on the fixture and a DLC state, an unknown path and another mod's field falling back to the full deserialize; the check of a patched part from its base's chunks equal to `var2bytes`' MD5 (random patches with NaN, -0.0, 64-bit ints, empty containers); a late run's reroll, buy and upgrade timed. |
+| `host_report` | The host's telemetry lines (`sync/host_report.gd`): the numbers of a scripted battle against what the test counts itself, and nothing personal in them. |
+| `snapshot_budget` | The host's position budget (`sync/snapshot_budget.gd`) and a client's motion between positions: a walker at 300 px/s within 16 px of the host's path at 30 and 15 snapshots a second, one that stops, one that jumps, a unit at 1800 px/s sliding and one that teleports jumping; under a full budget every moving entity sent within 8 snapshots, a boss and the shots near a player in every snapshot, with 120 of the players' shots near a player at least 64 positions chosen by priority and the positions forced for their age spread over the snapshots, the host's byte count matching the wire and its choice keeping to the budget, a client replay within 16 px of the host's path, a damage number finding an entity left without a position; with room for every position the budget not engaging; across engaging and letting go, a client that takes every snapshot having what the host books; the oldest making up `MIN_CHOSEN` when too few have a sort key; the host report's budget numbers. |

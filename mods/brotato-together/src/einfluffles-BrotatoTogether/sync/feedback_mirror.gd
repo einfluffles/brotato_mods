@@ -1,7 +1,7 @@
 extends Reference
 # One-shot feedback that needs no game logic on the client, sent as snapshot events: explosions,
-# bonus gold, the wave's end, gold boost and stat texts, whip and flail animations. One instance
-# per battle on each side, holding no node references.
+# bonus gold, the wave's end, gold boost and stat texts, whip and flail animations, the poacher
+# mark. One instance per battle on each side, holding no node references.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const PuppetEntity := preload(
@@ -12,6 +12,7 @@ const WarmPools := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
+const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 const PF := Snapshot.PlayerField
 # Announced with BATTLE_START (rockets, grenades, landmines, ... all use it).
 const EXPLOSION_SCENE := "res://projectiles/explosion.tscn"
@@ -19,12 +20,14 @@ const EXPLODE_ANIMATION := "explode"
 const STATE_REPEAT := 4  # snapshots a state event is sent for after it changes
 const STATE_REFRESH := 15  # snapshots between resends, so a lost snapshot does not lose it
 const MAX_STAT_TEXTS := 16  # per snapshot (a build can add a stat with every kill)
+const MAX_POACHER_MARKS := 16  # per snapshot (one per kill in a hunting area)
 
 var fresh := {}  # scene path -> explosions instanced (not taken from main's pool)
 var taken := {}  # scene path -> explosions made while the scene loaded and used (WarmPools)
 var _explosions := {}  # instance id -> animation position at the last capture
 var _picked := []  # [position, boost] of boosted gold picked up since the last capture
 var _stat_texts := []  # [player, stat, value] added (removed: negative) since the last capture
+var _marks := []  # [owner, position] of kills in a Poacher's hunting area since the last capture
 var _lashes := {}  # weapon instance id -> its attack animation's position at the last capture
 var _bonus := []  # [value, visible] last captured
 var _bonus_since := -STATE_REFRESH
@@ -47,6 +50,9 @@ func capture(main: Node, events: Array, snapshot_count: int, type_idx: FuncRef) 
 	for text in _stat_texts:
 		events.append([Snapshot.EVENT_STAT, text[0], text[1], text[2]])
 	_stat_texts.clear()
+	for mark in _marks:
+		events.append([Snapshot.EVENT_POACHER_MARK, mark[0], mark[1]])
+	_marks.clear()
 	var label = main.get("_ui_bonus_gold")
 	var bonus := [int(RunData.bonus_gold), label != null and label.visible]
 	if bonus != _bonus:
@@ -151,6 +157,13 @@ func stat_changed(stat: int, value: int, player_index: int) -> void:
 		_stat_texts.append([player_index, stat, value])
 
 
+# RunData.poacher_enemy_killed_in_zone (Enemy.die, host only; a client's puppets never count a
+# kill in an area): PoacherZoneSceneEffectBehavior spawns the mark and flashes the owner's areas.
+func poacher_kill(player_index: int, position: Vector2) -> void:
+	if player_index >= 0 and _marks.size() < MAX_POACHER_MARKS:
+		_marks.append([player_index, position])
+
+
 func track(node: Node) -> void:
 	if node is Gold and not node.is_connected("picked_up", self, "_on_gold_picked_up"):
 		node.connect("picked_up", self, "_on_gold_picked_up")
@@ -176,6 +189,8 @@ func fire(main: Node, types: Dictionary, t: int, event: Array) -> void:
 			_show_stat(main, event[1], event[2], event[3])
 		Snapshot.EVENT_WEAPON_ANIM:
 			lash(main, event[1], event[2], event[3])
+		Snapshot.EVENT_POACHER_MARK:
+			BattleScene.show_poacher_mark(main, event[1], event[2])
 		Snapshot.EVENT_BONUS_GOLD, Snapshot.EVENT_WAVE_END:
 			# Repeated state: an older copy that arrives late must not undo a newer one.
 			if t < _state_t.get(event[0], -1):

@@ -1,6 +1,7 @@
 extends Reference
 # Suite shop_change: the host serializes the shop's run state only when it can have changed
-# (sync/run_cache.gd). What a change sends and costs in parts: run_parts_tests.gd.
+# (sync/run_cache.gd). What a change sends and costs in parts: run_parts_tests.gd. A client's
+# panels spread over frames: shop_panel_spread.gd.
 
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
@@ -13,10 +14,18 @@ const RunStateCodec := preload(
 )
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
+const RunPipeline := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_pipeline.gd"
+)
+const RunStore := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_store.gd")
 const EffectArgs := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/effect_args.gd"
 )
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
+const ShopPanelSpread := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/shop_panel_spread.gd"
+)
 const PEER := 4343
 const REMOTE := 1  # the player whose intents the host applies
 const PISTOL := "weapon_pistol_1"
@@ -30,9 +39,10 @@ var _cache = null
 var _shop: Node = null
 var _stream: Node = null
 var _run := ""  # the run part ids last sent (var2str)
-var _client = RunParts.Store.new()  # what a client has of the run, from what was sent
+var _client = RunStore.new()  # what a client has of the run, from what was sent
 var _client_ok := true  # no body named a part the client lacked
 var _client_ids := {}  # the run part ids last sent
+var _spread = ShopPanelSpread.new()  # a client's panels over frames (shop_panel_spread.gd)
 
 
 func run(t: Node, together: Node):
@@ -46,6 +56,7 @@ func run(t: Node, together: Node):
 	_end_stream(together)
 	yield(_late_run(2), "completed")
 	yield(_late_run(4), "completed")
+	yield(_spread.run(self, together), "completed")
 	_sync._host_shop = null
 	_cache.clear()
 	CoopService.connected_players = saved_players
@@ -228,9 +239,9 @@ func _test_meca():
 	if dlc == null:
 		print("  info: no %s data, meca roll and upgrade not tested" % MecaChoice.MECA_DLC)
 		return
-	var was_active: bool = MecaChoice.MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MecaChoice.MECA_DLC)
+		MecaDlc.turn_on()
 	var weapon = RunData.get_player_weapons(0)[0]
 	RunData.players_data[0].meca_parts += dlc.get_meca_upgrade_cost(weapon) + 1
 	_expect_run("meca parts")
@@ -244,7 +255,7 @@ func _test_meca():
 		yield(_frames(1), "completed")
 		_expect_run("meca upgrade (item_meca_upgrade_selected)")
 	if not was_active:
-		ProgressData.active_update_data.erase(MecaChoice.MECA_DLC)
+		MecaDlc.turn_off()
 
 
 # A stat written directly (another mod's way; the game's own stat changes in the shop come with
@@ -487,9 +498,9 @@ func _measure(label: String, slow_calls: int) -> void:
 	print(
 		(
 			"  info: shop check, %s: before %.0f usec per check, now %.0f usec unchanged;"
-			+ " safety net %.0f usec once a second; a change %.0f usec (%d B of JSON)"
+			+ " safety net %.0f usec once a second; a change %.0f usec (%d B encoded)"
 		)
-		% [label, before, now, net, change, _cache.text_size()]
+		% [label, before, now, net, change, _cache.byte_size()]
 	)
 	_measure_client(label, slow_calls <= 5)
 
@@ -554,7 +565,7 @@ func _measure_client(label: String, late: bool) -> void:
 	var texts := []
 	for p in raw.players_data.size():
 		var data: Dictionary = raw.players_data[p]
-		var offered := [_sync._at(raw.shop_items, p), _sync._at(raw.item_steals, p)]
+		var offered := [_sync.panels._at(raw.shop_items, p), _sync.panels._at(raw.item_steals, p)]
 		texts.append(to_json(data) + to_json([data.weapons, data.items]) + to_json(offered))
 	var before := OS.get_ticks_usec() - started
 	var ids: Dictionary = _cache.all().ids
@@ -584,19 +595,19 @@ func _measure_client(label: String, late: bool) -> void:
 func _test_client_keys() -> void:
 	var data := RunStateCodec.serialize(_sync.shop_args(_shop))
 	var parts := RunParts.split(data)
-	var ids: Dictionary = RunParts.pack_all(data).ids
+	var ids: Dictionary = RunPipeline.pack_all(data).ids
 	var raw: Dictionary = JSON.parse(JSON.print(parts.c)).result
 	var shop: Dictionary = JSON.parse(JSON.print(parts.s)).result
 	var keys: Array = _sync.player_keys(ids, raw, shop)
 	var again: Array = _sync.player_keys(
-		RunParts.pack_all(data).ids, raw.duplicate(true), shop.duplicate(true)
+		RunPipeline.pack_all(data).ids, raw.duplicate(true), shop.duplicate(true)
 	)
 	_t._check(
 		keys.size() == 2 and var2str(keys) == var2str(again),
 		"player keys: the same state packed twice gives the same keys"
 	)
 	parts.p0["bt_test"] = 1.0
-	ids.p0 = RunParts.entry(parts.p0, hash(parts.p0)).id
+	ids.p0 = RunPipeline.entry(parts.p0, hash(parts.p0)).id
 	var player: Array = _sync.player_keys(ids, raw, shop)
 	_t._check(
 		(
@@ -609,7 +620,7 @@ func _test_client_keys() -> void:
 	)
 	var weapons: Array = parts.g1.weapons
 	weapons[0] = [weapons[0], 1.0]
-	ids.g1 = RunParts.entry(parts.g1, hash(parts.g1)).id
+	ids.g1 = RunPipeline.entry(parts.g1, hash(parts.g1)).id
 	var gear: Array = _sync.player_keys(ids, raw, shop)
 	_t._check(
 		(

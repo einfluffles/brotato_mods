@@ -26,10 +26,12 @@ extends Reference
 #     [EVENT_GOLD_BOOST, position: Vector2, boost]
 #     [EVENT_STAT, player index, stat (Keys hash), value] (the icon and number over a player)
 #     [EVENT_WEAPON_ANIM, player index, weapon index, position (s)] (a whip's or flail's lash)
+#     [EVENT_POACHER_MARK, player index, position: Vector2] (a kill in a Poacher's hunting area)
 #   looks: {entity index: look bits} (sync/looks.gd; indices of the parsed entity order:
 #     Looks.resolve reads them before resolve() may drop entities)
 #   angles: the rotation of projectiles (sync/facing.gd); encode() takes {entity index: radians},
 #     parse() returns {net id: radians}
+#   fx: code-made visual nodes (sync/fx_host.gd), entries as sync/fx_codec.gd describes them
 #
 # Wire layout:
 #   u32 battle_id, u32 t, u16 wave time left (1/100 s)
@@ -42,11 +44,12 @@ extends Reference
 #     entity order); net ids as zigzag varint deltas to the previous one (the host sorts each run
 #     by id: mostly 1 byte); flags; i16 x, i16 y per entity without FLAG_REST
 #   varint pose count; per pose: varint entity index (ascending), u8 value count, f32 values
-#   u8 event count; per event: u8 kind + payload (see _put_event). A damage or heal event's seq
-#     travels as a varint of its difference (mod 2^16) to the one before in the snapshot (0 for
-#     the first): the host sends them in seq order, so mostly 1 byte.
+#   u8 event count; per event: u8 kind + payload (see sync/snapshot_events.gd). A damage or heal
+#     event's seq travels as a varint of its difference (mod 2^16) to the one before in the
+#     snapshot (0 for the first): the host sends them in seq order, so mostly 1 byte.
 #   varint look count; per look: varint gap to the previous entity index + 1 (ascending), u8 bits
 #   varint angle count; per angle: varint gap like the looks', i16 angle
+#   the FX section (sync/fx_codec.gd)
 # Nothing may follow. Angles are i16 over [-PI, PI].
 #
 # Rarely changing data is sparse, and the client fills the gaps from earlier snapshots
@@ -58,41 +61,35 @@ enum PlayerField {
 	HIT_PROTECTION, DEAD
 }
 
-const EVENT_DAMAGE := 0
-const EVENT_SOUND := 1
-const EVENT_ANIM := 2
-const EVENT_EXPLOSION := 3
-const EVENT_BONUS_GOLD := 4
-const EVENT_WAVE_END := 5
-const EVENT_GOLD_BOOST := 6
-const EVENT_STAT := 7
-const EVENT_WEAPON_ANIM := 8
-const EVENT_HEAL := 9
-const DAMAGE_CRIT := 1
-const DAMAGE_DODGE := 2
-const DAMAGE_PROTECTED := 4
-const DAMAGE_ARMOR := 8
-const DAMAGE_ONE_SHOT := 16
-const DAMAGE_FLAGS := 31
-const DAMAGE_SCALE := 32  # wire only: an effect scale other than 1 follows
-const DAMAGE_FROM := 64  # wire only: the hitbox' position follows
-const DAMAGE_TO_PLAYER := 128  # wire only: target is a player index
-# Fields on the wire. The host's events carry their rank after them (sync/hit_numbers.gd).
-const DAMAGE_FIELDS := 9
-const HEAL_FIELDS := 4
-const SEQ_MASK := 65535
-const SOUND_POSITION := 1  # wire only
-const SOUND_ALWAYS := 2
-const SOUND_SINGLE := 4
+const FxCodec := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_codec.gd")
+const SnapshotEvents := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot_events.gd"
+)
+
+const EVENT_DAMAGE := SnapshotEvents.EVENT_DAMAGE
+const EVENT_SOUND := SnapshotEvents.EVENT_SOUND
+const EVENT_ANIM := SnapshotEvents.EVENT_ANIM
+const EVENT_EXPLOSION := SnapshotEvents.EVENT_EXPLOSION
+const EVENT_BONUS_GOLD := SnapshotEvents.EVENT_BONUS_GOLD
+const EVENT_WAVE_END := SnapshotEvents.EVENT_WAVE_END
+const EVENT_GOLD_BOOST := SnapshotEvents.EVENT_GOLD_BOOST
+const EVENT_STAT := SnapshotEvents.EVENT_STAT
+const EVENT_WEAPON_ANIM := SnapshotEvents.EVENT_WEAPON_ANIM
+const EVENT_HEAL := SnapshotEvents.EVENT_HEAL
+const EVENT_POACHER_MARK := SnapshotEvents.EVENT_POACHER_MARK
+const DAMAGE_CRIT := SnapshotEvents.DAMAGE_CRIT
+const DAMAGE_DODGE := SnapshotEvents.DAMAGE_DODGE
+const DAMAGE_PROTECTED := SnapshotEvents.DAMAGE_PROTECTED
+const DAMAGE_ARMOR := SnapshotEvents.DAMAGE_ARMOR
+const DAMAGE_ONE_SHOT := SnapshotEvents.DAMAGE_ONE_SHOT
+const DAMAGE_FIELDS := SnapshotEvents.DAMAGE_FIELDS
+const HEAL_FIELDS := SnapshotEvents.HEAL_FIELDS
+const SEQ_MASK := SnapshotEvents.SEQ_MASK
 const PLAYER_STATS := 1  # wire only
-const BONUS_VISIBLE := 1  # wire only
-const WAVE_FAILED := 1
-const WAVE_LOST := 2
-const WAVE_WON := 4
-const WAVE_LABEL := 8  # the "wave completed" label is showing
-const WAVE_FLAGS := 15
-const EXPLOSION_SCALE := 100.0
-const EFFECT_SCALE := 100.0  # TakeDamageArgs.get_effect_scale(): 0.1 for burning
+const WAVE_FAILED := SnapshotEvents.WAVE_FAILED
+const WAVE_LOST := SnapshotEvents.WAVE_LOST
+const WAVE_WON := SnapshotEvents.WAVE_WON
+const WAVE_LABEL := SnapshotEvents.WAVE_LABEL
 const PLAYER_WEAPON_SLOTS := 2  # wire only (sync/battle_scene.gd)
 const PLAYER_SPEED := 4  # wire only
 # wire only: Player.dead. Not health 0: a Veteran who died starts the next wave alive at 0 health
@@ -115,20 +112,16 @@ const FLAG_REST := 8  # position not sent: unchanged (see resolve)
 const FLAG_BITS := 4
 const MAX_POSE_VALUES := 48  # see sync/pose.gd
 const LOOK_BITS := 255  # every bit sync/looks.gd defines; parse rejects others
-const MAX_PLAYERS := 8
-const MAX_WEAPONS := 32
+const MAX_PLAYERS := SnapshotEvents.MAX_PLAYERS
+const MAX_WEAPONS := SnapshotEvents.MAX_WEAPONS
 const MAX_ENTITIES := 8192
 const MAX_EVENTS := 64  # what parse accepts; the host sends at most BattleHost.MAX_EVENTS
-const MAX_NAME_BYTES := 64
 const MAX_NET_ID := 65535
-const POS_SCALE := 2.0  # 0.5 px steps (error <= 0.25 px), +-16 k px
+const POS_SCALE := SnapshotEvents.POS_SCALE
 const OFFSET_SCALE := 8.0  # weapon sprite offsets: 1/8 px
 const ANGLE_SCALE := 32767.0 / PI
-const KNOCKBACK_SCALE := 127.0
-const VOLUME_SCALE := 2.0  # 0.5 dB
-const PITCH_SCALE := 100.0
-const COOLDOWN_SCALE := 50.0
-const ANIM_TIME_SCALE := 1000.0
+const TRACK_SAMPLES := 4  # positions kept per entity (resolve)
+const TRACK_PRUNE := 30  # snapshots between prunings of gone entities' tracks
 
 
 static func encode(view: Dictionary) -> PoolByteArray:
@@ -185,10 +178,11 @@ static func encode(view: Dictionary) -> PoolByteArray:
 	buf.put_u8(view.events.size())
 	var seq := 0
 	for event in view.events:
-		_put_event(buf, event, seq)
+		SnapshotEvents._put_event(buf, event, seq)
 		seq = number_seq(event, seq)
 	_put_looks(buf, view.get("looks", {}))
 	_put_angles(buf, view.get("angles", {}))
+	FxCodec.write(buf, view.get("fx", []))
 	return buf.data_array
 
 
@@ -316,104 +310,7 @@ static func _sprite_moved(weapons: PoolRealArray, k: int) -> bool:
 	)
 
 
-# seq: the seq of the damage or heal event before this one in the snapshot (0: none).
-static func _put_event(buf: StreamPeerBuffer, event: Array, seq: int) -> void:
-	buf.put_u8(event[0])
-	match event[0]:
-		EVENT_DAMAGE:
-			var target: int = event[1]
-			var scale := int(round(clamp(event[7] * EFFECT_SCALE, 0, 255)))
-			var flags: int = event[4] & DAMAGE_FLAGS
-			flags |= DAMAGE_TO_PLAYER if target < 0 else 0
-			flags |= DAMAGE_SCALE if scale != EFFECT_SCALE else 0
-			flags |= DAMAGE_FROM if event[8] != null else 0
-			buf.put_u8(flags)
-			if target < 0:
-				buf.put_u8(int(clamp(-target - 1, 0, 255)))
-			else:
-				buf.put_u16(target)
-			_put_varint(buf, _zigzag(event[2]))
-			var knockback: Vector2 = event[3]
-			buf.put_8(int(round(clamp(knockback.x, -1.0, 1.0) * KNOCKBACK_SCALE)))
-			buf.put_8(int(round(clamp(knockback.y, -1.0, 1.0) * KNOCKBACK_SCALE)))
-			buf.put_u8(int(clamp(event[5], 0, 255)))
-			_put_varint(buf, (event[6] - seq) & SEQ_MASK)
-			if flags & DAMAGE_SCALE:
-				buf.put_u8(scale)
-			if event[8] != null:
-				_put_position(buf, event[8])
-		EVENT_HEAL:
-			buf.put_u8(int(clamp(event[1], 0, 255)))
-			_put_varint(buf, event[2])
-			_put_varint(buf, (event[3] - seq) & SEQ_MASK)
-		EVENT_SOUND:
-			var flags := 0
-			flags |= SOUND_POSITION if event[2] != null else 0
-			flags |= SOUND_ALWAYS if event[5] else 0
-			flags |= SOUND_SINGLE if event[6] > 0.0 else 0
-			buf.put_u8(flags)
-			_put_varint(buf, event[1])
-			if event[2] != null:
-				_put_position(buf, event[2])
-			buf.put_8(int(round(clamp(event[3] * VOLUME_SCALE, -128, 127))))
-			buf.put_u8(int(round(clamp(event[4] * PITCH_SCALE, 0, 255))))
-			if event[6] > 0.0:
-				buf.put_u8(int(round(clamp(event[6] * COOLDOWN_SCALE, 1, 255))))
-		EVENT_ANIM:
-			buf.put_u16(event[1])
-			var name := _ascii_name(event[2])
-			buf.put_u8(name.size())
-			if not name.empty():
-				buf.put_data(name)
-			buf.put_u16(int(clamp(round(event[3] * ANIM_TIME_SCALE), 0, 65535)))
-			buf.put_u16(int(clamp(round(event[4] * ANIM_TIME_SCALE), 0, 65535)))
-		EVENT_EXPLOSION, EVENT_BONUS_GOLD, EVENT_WAVE_END, EVENT_GOLD_BOOST:
-			_put_feedback_event(buf, event)
-		EVENT_STAT, EVENT_WEAPON_ANIM:
-			_put_feedback_event(buf, event)
-
-
-# After the kind byte:
-#   EXPLOSION: varint type idx, i16 x, i16 y, u16 scale (1/100, >= 1), u8 smoke amount
-#   BONUS_GOLD: u8 BONUS_VISIBLE bit, varint value
-#   WAVE_END: u8 WAVE_* flags
-#   GOLD_BOOST: i16 x, i16 y, u8 boost
-#   STAT: u8 player index, u32 stat hash, zigzag varint value
-#   WEAPON_ANIM: u8 player index, u8 weapon index, u16 position (ms)
-static func _put_feedback_event(buf: StreamPeerBuffer, event: Array) -> void:
-	match event[0]:
-		EVENT_WEAPON_ANIM:
-			buf.put_u8(int(clamp(event[1], 0, 255)))
-			buf.put_u8(int(clamp(event[2], 0, 255)))
-			buf.put_u16(int(clamp(round(event[3] * ANIM_TIME_SCALE), 0, 65535)))
-		EVENT_STAT:
-			buf.put_u8(int(clamp(event[1], 0, 255)))
-			buf.put_u32(event[2])
-			_put_varint(buf, _zigzag(event[3]))
-		EVENT_EXPLOSION:
-			_put_varint(buf, event[1])
-			_put_position(buf, event[2])
-			buf.put_u16(int(clamp(round(event[3] * EXPLOSION_SCALE), 1, 65535)))
-			buf.put_u8(int(clamp(event[4], 0, 255)))
-		EVENT_BONUS_GOLD:
-			buf.put_u8(BONUS_VISIBLE if event[2] else 0)
-			_put_varint(buf, event[1])
-		EVENT_WAVE_END:
-			buf.put_u8(event[1] & WAVE_FLAGS)
-		EVENT_GOLD_BOOST:
-			_put_position(buf, event[1])
-			buf.put_u8(int(clamp(event[2], 0, 255)))
-
-
-# Printable ASCII, else empty (the client ignores nameless animations; parse rejects the rest).
-static func _ascii_name(name) -> PoolByteArray:
-	var bytes: PoolByteArray = String(name).left(MAX_NAME_BYTES).to_utf8()
-	for byte in bytes:
-		if byte < 32 or byte > 126:
-			return PoolByteArray()
-	return bytes
-
-
+# Wire primitives, copied as they are into sync/snapshot_events.gd: change both together.
 static func _put_position(buf: StreamPeerBuffer, position: Vector2) -> void:
 	buf.put_16(_quantize(position.x, POS_SCALE))
 	buf.put_16(_quantize(position.y, POS_SCALE))
@@ -478,13 +375,17 @@ static func parse(body) -> Dictionary:
 	view["events"] = []
 	var seq := 0
 	for _i in event_count:
-		var event = _get_event(buf, seq)
+		var event = SnapshotEvents._get_event(buf, seq)
 		if event == null:
 			return {}
 		view.events.append(event)
 		seq = number_seq(event, seq)
 	if not _get_looks(buf, view) or not _get_angles(buf, view):
 		return {}
+	var fx = FxCodec.read(buf)
+	if fx == null:
+		return {}
+	view["fx"] = fx
 	return view if buf.get_available_bytes() == 0 else {}
 
 
@@ -653,128 +554,6 @@ static func _get_poses(buf: StreamPeerBuffer, view: Dictionary) -> bool:
 	return true
 
 
-# seq: as for _put_event.
-static func _get_event(buf: StreamPeerBuffer, seq: int):
-	if buf.get_available_bytes() < 1:
-		return null
-	var kind := buf.get_u8()
-	match kind:
-		EVENT_DAMAGE:
-			if buf.get_available_bytes() < 2:
-				return null
-			var flags := buf.get_u8()
-			var to_player := bool(flags & DAMAGE_TO_PLAYER)
-			if buf.get_available_bytes() < (1 if to_player else 2):
-				return null
-			var target: int = -(buf.get_u8() + 1) if to_player else buf.get_u16()
-			var value = _unzigzag(_get_varint(buf))
-			if value == null or buf.get_available_bytes() < 3:
-				return null
-			var knockback := Vector2(buf.get_8(), buf.get_8()) / KNOCKBACK_SCALE
-			var hit_type := buf.get_u8()
-			var delta := _get_varint(buf)
-			var size := (1 if flags & DAMAGE_SCALE else 0) + (4 if flags & DAMAGE_FROM else 0)
-			if delta < 0 or delta > SEQ_MASK or buf.get_available_bytes() < size:
-				return null
-			var scale: float = buf.get_u8() / EFFECT_SCALE if flags & DAMAGE_SCALE else 1.0
-			var from = _get_position(buf) if flags & DAMAGE_FROM else null
-			var event := [EVENT_DAMAGE, target, value, knockback, flags & DAMAGE_FLAGS, hit_type]
-			return event + [(seq + delta) & SEQ_MASK, scale, from]
-		EVENT_HEAL:
-			if buf.get_available_bytes() < 3:
-				return null
-			var player := buf.get_u8()
-			var value := _get_varint(buf)
-			var delta := _get_varint(buf)
-			if player >= MAX_PLAYERS or value < 0 or delta < 0 or delta > SEQ_MASK:
-				return null
-			return [EVENT_HEAL, player, value, (seq + delta) & SEQ_MASK]
-		EVENT_SOUND:
-			if buf.get_available_bytes() < 1:
-				return null
-			var flags := buf.get_u8()
-			if flags & ~(SOUND_POSITION | SOUND_ALWAYS | SOUND_SINGLE):
-				return null
-			var type_idx := _get_varint(buf)
-			var size := 2 + (4 if flags & SOUND_POSITION else 0) + (1 if flags & SOUND_SINGLE else 0)
-			if type_idx < 0 or buf.get_available_bytes() < size:
-				return null
-			var position = _get_position(buf) if flags & SOUND_POSITION else null
-			var volume := buf.get_8() / VOLUME_SCALE
-			var pitch := buf.get_u8() / PITCH_SCALE
-			var cooldown: float = buf.get_u8() / COOLDOWN_SCALE if flags & SOUND_SINGLE else 0.0
-			var always := bool(flags & SOUND_ALWAYS)
-			return [EVENT_SOUND, type_idx, position, volume, pitch, always, cooldown]
-		EVENT_ANIM:
-			if buf.get_available_bytes() < 3:
-				return null
-			var id := buf.get_u16()
-			var size := buf.get_u8()
-			if size > MAX_NAME_BYTES or buf.get_available_bytes() < size + 4:
-				return null
-			var name := ""
-			if size > 0:
-				var bytes: PoolByteArray = buf.get_data(size)[1]
-				for byte in bytes:
-					if byte < 32 or byte > 126:  # printable ASCII only
-						return null
-				name = bytes.get_string_from_ascii()
-			var position := buf.get_u16() / ANIM_TIME_SCALE
-			return [EVENT_ANIM, id, name, position, buf.get_u16() / ANIM_TIME_SCALE]
-		EVENT_EXPLOSION, EVENT_BONUS_GOLD, EVENT_WAVE_END, EVENT_GOLD_BOOST:
-			return _get_feedback_event(buf, kind)
-		EVENT_STAT, EVENT_WEAPON_ANIM:
-			return _get_feedback_event(buf, kind)
-	return null
-
-
-static func _get_feedback_event(buf: StreamPeerBuffer, kind: int):
-	match kind:
-		EVENT_WEAPON_ANIM:
-			if buf.get_available_bytes() < 4:
-				return null
-			var player := buf.get_u8()
-			var weapon := buf.get_u8()
-			if player >= MAX_PLAYERS or weapon >= MAX_WEAPONS:
-				return null
-			return [EVENT_WEAPON_ANIM, player, weapon, buf.get_u16() / ANIM_TIME_SCALE]
-		EVENT_STAT:
-			if buf.get_available_bytes() < 6:
-				return null
-			var player := buf.get_u8()
-			var stat := buf.get_u32()
-			var value = _unzigzag(_get_varint(buf))
-			return null if value == null or player >= MAX_PLAYERS else [EVENT_STAT, player, stat, value]
-		EVENT_EXPLOSION:
-			var type_idx := _get_varint(buf)
-			if type_idx < 0 or buf.get_available_bytes() < 7:
-				return null
-			var position := _get_position(buf)
-			var scale := buf.get_u16()
-			if scale == 0:
-				return null
-			return [EVENT_EXPLOSION, type_idx, position, scale / EXPLOSION_SCALE, buf.get_u8()]
-		EVENT_BONUS_GOLD:
-			if buf.get_available_bytes() < 2:
-				return null
-			var flags := buf.get_u8()
-			var value := _get_varint(buf)
-			if flags & ~BONUS_VISIBLE or value < 0:
-				return null
-			return [EVENT_BONUS_GOLD, value, bool(flags & BONUS_VISIBLE)]
-		EVENT_WAVE_END:
-			if buf.get_available_bytes() < 1:
-				return null
-			var flags := buf.get_u8()
-			return null if flags & ~WAVE_FLAGS else [EVENT_WAVE_END, flags]
-		EVENT_GOLD_BOOST:
-			if buf.get_available_bytes() < 5:
-				return null
-			var position := _get_position(buf)
-			return [EVENT_GOLD_BOOST, position, buf.get_u8()]
-	return null
-
-
 static func _get_position(buf: StreamPeerBuffer) -> Vector2:
 	var x := buf.get_16() / POS_SCALE
 	return Vector2(x, buf.get_16() / POS_SCALE)
@@ -802,16 +581,22 @@ static func _unzigzag(value: int):
 
 # Fills positions of resting entities and missing player stats from earlier snapshots (cache:
 # a Dictionary owned by the caller, empty at battle start). A resting entity the client has never
-# seen a position for is left out of the view until its next refresh.
+# seen a position for is left out of the view until its next refresh. cache.tracks keeps the
+# positions sent of each entity, [t, position, ...] ascending, TRACK_SAMPLES at most: the host
+# sends a moving entity's position only every few snapshots under its budget
+# (sync/snapshot_budget.gd), and sync/entity_mirror.gd moves it on between them.
 static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 	if not cache.has("t"):
 		cache["t"] = -1
 		cache["positions"] = {}
 		cache["stats"] = {}
+		cache["tracks"] = {}
+		cache["resolved"] = 0
 	var newest: bool = view.t >= cache.t
 	_resolve_stats(view, cache.stats)
 	_resolve_speeds(view, cache)
 	var known: Dictionary = cache.positions
+	var tracks: Dictionary = cache.tracks
 	var positions: PoolVector2Array = view.positions
 	var ids: PoolIntArray = view.ids
 	var unknown := []
@@ -821,6 +606,8 @@ static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 				positions[i] = known[ids[i]]
 			else:
 				unknown.append(i)
+		else:
+			_track(tracks, ids[i], view.t, positions[i], newest and not known.has(ids[i]))
 	view.positions = positions
 	if not unknown.empty():
 		_drop_entities(view, unknown)
@@ -828,10 +615,36 @@ static func resolve(view: Dictionary, cache: Dictionary) -> Dictionary:
 		var updated := {}
 		for i in view.ids.size():
 			updated[view.ids[i]] = view.positions[i]
+		if cache.t >= 0:  # the host's snapshot interval, smoothed (sync/entity_mirror.gd)
+			var interval: float = view.t - cache.t
+			cache["interval"] = lerp(cache.get("interval", interval), interval, 0.1)
 		cache.t = view.t
 		cache.positions = updated
+		cache.resolved += 1
+		if cache.resolved % TRACK_PRUNE == 0:
+			for id in tracks.keys():
+				if not updated.has(id):
+					tracks.erase(id)
 	view["index"] = _build_index(view.ids)
 	return view
+
+
+# fresh: not in the newest snapshot before: a new entity, maybe under an id that was gone.
+static func _track(tracks: Dictionary, id: int, t: int, position: Vector2, fresh: bool) -> void:
+	var track = tracks.get(id)
+	if track == null or fresh:
+		tracks[id] = [t, position]
+		return
+	var k: int = track.size()
+	while k > 0 and track[k - 2] > t:
+		k -= 2
+	if k > 0 and track[k - 2] == t:
+		return
+	track.insert(k, position)
+	track.insert(k, t)
+	if track.size() > 2 * TRACK_SAMPLES:
+		track.pop_front()
+		track.pop_front()
 
 
 static func _resolve_stats(view: Dictionary, known: Dictionary) -> void:

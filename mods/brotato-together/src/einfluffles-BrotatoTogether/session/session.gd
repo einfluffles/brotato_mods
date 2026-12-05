@@ -182,8 +182,11 @@ func resend_hello(now: int) -> void:
 
 
 # Host: peers whose reliable stream lost a message get everything again (peer_ready path).
+# Client: a resync asked for within RESYNC_INTERVAL_MSEC of the last one goes out after it.
 func process_resyncs(now: int) -> void:
 	if not is_host():
+		if is_ready_client() and peers[transport.host_id].resync:
+			ask_resync()
 		return
 	for steam_id in peers.keys():
 		var peer: Dictionary = peers[steam_id]
@@ -209,7 +212,8 @@ func ask_resync() -> void:
 		return
 	var host: Dictionary = peers[transport.host_id]
 	var now := OS.get_ticks_msec()
-	if now - host.last_resync_msec < RESYNC_INTERVAL_MSEC:
+	host.resync = now - host.last_resync_msec < RESYNC_INTERVAL_MSEC  # then later (process_resyncs)
+	if host.resync:
 		return
 	host.last_resync_msec = now
 	ModLoaderLog.info("Asking the host for a full resync", LOG_NAME)

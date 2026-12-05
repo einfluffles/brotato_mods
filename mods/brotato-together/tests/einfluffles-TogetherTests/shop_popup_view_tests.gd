@@ -5,6 +5,7 @@ extends Reference
 
 const PopupView := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/popup_view.gd")
 const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/meca_choice.gd")
+const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const FocusTargets := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/focus_targets.gd"
 )
@@ -169,7 +170,7 @@ func _host_real_focus(s, element: Control) -> void:
 	holder.get_parent().free()
 
 
-# ShopSync._deactivate on a client's copy (a buy the host's state brings late; ShopLocal cuts the
+# ShopPanels._deactivate on a client's copy (a buy the host's state brings late; ShopLocal cuts the
 # game's own call): a cursor on Go or Reroll stays, one on the deactivated item moves off it.
 # The game's move is deferred (Utils.focus_player_control): checked a frame later.
 func _client_deactivate(s, shop: Node):
@@ -187,7 +188,7 @@ func _client_deactivate(s, shop: Node):
 	node.activate()  # the earlier checks bought them all here
 	for control in [shop._get_go_button(REMOTE), shop._get_reroll_button(REMOTE)]:
 		emulator.focused_control = control
-		s._sync._deactivate(shop, REMOTE, node)
+		s._sync.panels._deactivate(shop, REMOTE, node)
 		yield(s._frames(1), "completed")
 		t._check(
 			emulator.focused_control == control,
@@ -195,7 +196,7 @@ func _client_deactivate(s, shop: Node):
 		)
 		node.activate()
 	emulator.focused_control = node._button
-	s._sync._deactivate(shop, REMOTE, node)
+	s._sync.panels._deactivate(shop, REMOTE, node)
 	yield(s._frames(1), "completed")
 	var cursor = emulator.focused_control
 	t._check(
@@ -245,9 +246,9 @@ func _host_meca(s, element: Control, cancel: Array):
 	if dlc == null:
 		print("  info: no %s data, meca choice on a copy not tested" % MECA_DLC)
 		return
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
 	var parts: int = RunData.get_player_meca_parts(REMOTE)
 	RunData.players_data[REMOTE].meca_parts = dlc.get_meca_upgrade_cost(weapon)
 	_meca_view = _view.duplicate(true)
@@ -293,7 +294,7 @@ func _host_meca(s, element: Control, cancel: Array):
 	popup._upgrade_preview_cache.clear()
 	RunData.players_data[REMOTE].meca_parts = parts
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	yield(s._frames(1), "completed")
 
 
@@ -448,9 +449,9 @@ func _client_meca(s, shop: Node):
 		return
 	s._receive(s._states.popup_meca)
 	# The run state brought the host's DLC list as it was when the shop opened.
-	var was_active: bool = MECA_DLC in ProgressData.active_update_data
+	var was_active: bool = MecaChoice.is_active()
 	if not was_active:
-		ProgressData.active_update_data.push_back(MECA_DLC)
+		MecaDlc.turn_on()
 	s._sync._popup_memo.clear()
 	s._receive(s._states.popup_meca)
 	t._check(
@@ -466,7 +467,7 @@ func _client_meca(s, shop: Node):
 		"client: and goes back to the buttons with it"
 	)
 	if not was_active:
-		ProgressData.active_update_data.erase(MECA_DLC)
+		MecaDlc.turn_off()
 	yield(s._frames(1), "completed")
 
 

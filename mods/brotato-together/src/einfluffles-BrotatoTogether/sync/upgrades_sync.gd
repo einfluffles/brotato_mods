@@ -26,6 +26,7 @@ const StateStream := preload(
 const RunCache := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_cache.gd")
 const RunParts := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/run_parts.gd")
 const FiniteJson := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/finite_json.gd")
+const JsonDepth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/json_depth.gd")
 const UpgradesGear := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/upgrades_gear.gd"
 )
@@ -63,8 +64,8 @@ var focus_sync: Node = null
 var input_sync: Node = null
 var last_intent := {}  # client: the last decision sent
 var run_cache = RunCache.new("upgrades")  # host: the run state, serialized on change
-var run_sender = null  # host: RunParts.Sender, shared with ShopSync
-var run_store = null  # client: RunParts.Store, shared with ShopSync
+var run_sender = null  # host: RunSender (sync/run_sender.gd), shared with ShopSync
+var run_store = null  # client: RunStore (sync/run_store.gd), shared with ShopSync
 
 var _seq_ui_id := 0  # instance id of the UpgradesUI the revisions belong to
 var _seqs := []  # per player: bumped whenever the panel shows something new
@@ -72,7 +73,7 @@ var _seq_keys := []
 # Intents that came while the host was paused: [UpgradesUI instance id, player, msg], applied in
 # order once it resumes (see host_apply_intent).
 var _held := []
-var _view_bytes := 0  # the last body without its run (RunParts.Sender's counters)
+var _view_bytes := 0  # the last body without its run (RunSender's counters)
 var _mod_kinds := {}  # other mods' intent kinds: kind -> [target, method]
 # player -> [UpgradesUI instance id, its client's open menu (PopupView), its cursor target, its
 # client's steam id], kept on the host's copy until an intent of that player changes the panel or
@@ -491,7 +492,11 @@ func _on_peer_removed(steam_id: int) -> void:
 func _apply_popup(ui: Node, p: int, view, rolls) -> bool:
 	var container = ui._get_player_container(p)
 	var popup: Node = container.item_popup
-	return PopupView.apply(ui, ui._popup_manager, popup, container, p, view, rolls, _popup_memo)
+	var started := OS.get_ticks_usec()
+	var manager: Node = ui._popup_manager
+	var changed: bool = PopupView.apply(ui, manager, popup, container, p, view, rolls, _popup_memo)
+	ClientReport.stage(ClientReport.Stage.POPUPS, OS.get_ticks_usec() - started)
+	return changed
 
 
 func _host_ui(msg):
@@ -570,8 +575,10 @@ func _block_remote_buttons(block: bool) -> void:
 	input_sync.blocked_buttons = all & ~(1 << VirtualDevices.PAUSE_INDEX) if block else 0
 
 
-# A state that came before the puppet scene was ready is applied now, not a frame later.
+# A state that came before the puppet scene was ready is applied now, not a frame later. Until
+# the panels show, their gear rows are built during the wave (sync/gear_prebuild.gd).
 func _on_battle_entered() -> void:
+	UpgradesGear.prebuild(battle_client._main.get("_coop_upgrades_ui"))
 	state_stream.retry()
 
 
@@ -639,7 +646,7 @@ func apply(main: Node, msg: Dictionary) -> void:
 		var gear_cursor := []
 		if gear_changed:
 			gear_cursor = UpgradesGear.rebuild_gear(ui, container, p)
-		elif player_changed:  # its weapons are new objects
+		elif player_changed:  # its weapons are new objects, or kept (sync/run_apply.gd)
 			gear_cursor = UpgradesGear.rebuild_gear(ui, container, p, false)
 		if player_changed:
 			container.update_stats()
@@ -805,17 +812,14 @@ func _on_own_panel_changed(ui: Node, container: Node, kind: String, on_weapon :=
 		return
 	if not _local_active:
 		_local_active = true
-		ModLoaderLog.info(
-			"Own level-up panel runs here (player %d, %s)" % [container.player_index, kind], LOG_NAME
-		)
 		# main._on_EndWaveTimer_timeout does this on the host; it never runs on a puppet.
-		Utils.set_process_input_where_defined(ui, true)
+		UpgradesGear.enable_input(ui)
 		if input_sync != null:
-			input_sync.set_local_device(
-				DEVICE_OWNER,
-				CoopService.get_remapped_player_device(container.player_index),
-				"own panel shows %s" % kind
-			)
+			# This and the device's lines are written next frame: each costs 2 to 3 ms on Windows.
+			var line := "Own level-up panel runs here (player %d, %s)" % [container.player_index, kind]
+			input_sync.info_later(line, LOG_NAME)
+			var device: int = CoopService.get_remapped_player_device(container.player_index)
+			input_sync.set_local_device(DEVICE_OWNER, device, "own panel shows %s" % kind, true)
 		if focus_sync != null:
 			focus_sync.set_local_emulator(DEVICE_OWNER, container.focus_emulator)
 		if is_instance_valid(_local_panel):
@@ -937,6 +941,8 @@ static func _show_upgrades(container, p: int, ids: Array, level: int, price: int
 
 # Crate items can be cursed/modified copies: rebuild from the base element + serialized changes.
 static func _show_item(container, json: String, id: String) -> void:
+	if not JsonDepth.within(json):
+		return
 	var parsed := JSON.parse(json)
 	if parsed.error != OK or typeof(parsed.result) != TYPE_DICTIONARY:
 		return

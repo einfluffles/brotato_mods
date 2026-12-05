@@ -2,10 +2,14 @@ extends Reference
 # Suite dig_site: archaeologist dig sites. The client shows the host's sites where the host has
 # them (not its own random ones), and the dig as the host digs it: progress sprite, particles,
 # the body_enter squash, the dig sound, dug up. Its own players never dig a site of the host's.
+# Then the Poacher's hunting areas, random on every machine too (poacher_zone_tests.gd).
 
 const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/puppet.gd")
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
+const PoacherZoneTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/poacher_zone_tests.gd"
+)
 
 const SITES := 2
 const DIG_TIME := 0.8  # s, instead of the scene's 5 to 6
@@ -18,6 +22,11 @@ func _init(test_mod: Node) -> void:
 
 
 func run(together: Node):
+	yield(_run_dig_sites(together), "completed")
+	yield(PoacherZoneTests.new(t).run(together), "completed")
+
+
+func _run_dig_sites(together: Node):
 	var host: Node = together.battle_host
 	var client: Node = together.battle_client
 	var tree := t.get_tree()

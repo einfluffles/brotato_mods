@@ -19,9 +19,14 @@ const ScenarioRunner := preload(
 	"res://mods-unpacked/einfluffles-TogetherLocal/scenario_runner.gd"
 )
 const Compat := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session/compat.gd")
+const BattleScene := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd"
+)
 const LOBBY_FRAME := "BrotatoTogetherLobbyFrame"  # ui/lobby_frame.gd's NODE_NAME
 const POLL_SEC := 0.1
 const WAIT_SEC := 30.0  # default timeout of the commands that wait
+const POACH_KILLS := 100000  # debug poacher_zones: kills in an area its bonus takes
+const POACH_OFFSET := Vector2(60, -30)  # debug poach: the kill, inside the area
 const RESERVED := ["id", "cmd", "timeout_sec"]
 const COMMANDS := [
 	"screenshot", "press", "button", "wait_for", "query", "host_lobby", "join", "invite", "leave",
@@ -337,23 +342,28 @@ func _cmd_press(command: Dictionary):
 	var times := int(command.get("times", 1))
 	var hold := int(command.get("hold_ms", 0))
 	var result := {"key": OS.get_scancode_string(code), "held_msec": 0}
-	if command.has("shot"):  # a screenshot while the key is held (a join's progress)
+	# While the key is held (a join's progress): a screenshot (shot) or the screen's state (probe).
+	if command.has("shot") or command.has("probe_ms"):
 		var started := OS.get_ticks_msec()
 		driver.press(code, hold)  # runs on by itself
-		var until := OS.get_ticks_msec() + int(command.get("shot_ms", hold * 0.5))
-		while OS.get_ticks_msec() < until:
+		var into := int(command.get("probe_ms", command.get("shot_ms", hold * 0.5)))
+		while OS.get_ticks_msec() < started + into:
 			yield(get_tree(), "idle_frame")
-		var path := _shot_path(str(command.shot))
-		var error = yield(driver.screenshot(path), "completed")
-		if error == OK:
-			shots += 1
-			result["path"] = path
+		if command.has("probe_ms"):
+			result["probe"] = state()
+		if command.has("shot"):
+			var path := _shot_path(str(command.shot))
+			var error = yield(driver.screenshot(path), "completed")
+			if error == OK:
+				shots += 1
+				result["path"] = path
 		# Each yield of a coroutine makes a new state object: wait for its time instead.
 		var ends: int = started + max(hold, MenuDriver.KEY_MIN_MSEC) + MenuDriver.RELEASE_MSEC
 		while OS.get_ticks_msec() < ends:
 			yield(get_tree(), "idle_frame")
 		result.held_msec = OS.get_ticks_msec() - started
-		return ["" if result.has("path") else "the screenshot failed", result]
+		var shot_failed: bool = command.has("shot") and not result.has("path")
+		return ["the screenshot failed" if shot_failed else "", result]
 	for _i in max(1, times):
 		result.held_msec = yield(driver.press(code, hold), "completed")
 	return ["", result]
@@ -611,7 +621,8 @@ func _cmd_stall(command: Dictionary):
 
 
 # Test settings of the game's own DebugService (host): invulnerable, wave_sec (the next waves'
-# length), and in a run xp, gold and weapons for every player.
+# length), and in a run xp, gold and weapons for every player, dig sites and hunting areas
+# (_debug_dig_sites).
 func _cmd_debug(command: Dictionary):
 	yield(get_tree(), "idle_frame")
 	var applied := {}
@@ -635,9 +646,79 @@ func _cmd_debug(command: Dictionary):
 		if given is String:
 			return [given, {}]
 		applied["weapons"] = given
+	_debug_dig_sites(command, applied)
+	_debug_panels(command, applied)
 	if applied.empty():
-		return ["nothing to set (invulnerable, wave_sec, xp, gold, weapons)", {}]
+		var names := (
+			"invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, poacher_zones, poach, go,"
+			+ " panels"
+		)
+		return ["nothing to set (%s)" % names, {}]
 	return ["", applied]
+
+
+# debug's panels: that many area telegraphs in a wave, made in code as Kozmik's solar wind makes
+# its burning wall (a Panel with an inline StyleBoxFlat in a Node2D, in the fire puddles'
+# container), side by side, for the FX mirror to take.
+func _debug_panels(command: Dictionary, applied: Dictionary) -> void:
+	var main := get_tree().current_scene
+	var container = main.get("_fire_puddles_container") if main != null else null
+	if not command.has("panels") or not container is Node:
+		return
+	for i in int(command.panels):
+		var holder := Node2D.new()
+		var panel := Panel.new()
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(1.0, 0.34, 0.08, 0.24)
+		style.border_color = Color(1.0, 0.62, 0.16, 0.90)
+		style.set_border_width_all(3)
+		style.set_corner_radius_all(i)  # one template each
+		panel.add_stylebox_override("panel", style)
+		panel.rect_position = Vector2(-600 + 200 * i, -300)
+		panel.rect_size = Vector2(170, 600)
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		holder.add_child(panel)
+		container.add_child(holder)
+	applied["panels"] = int(command.panels)
+
+
+# debug's dig_sites (that many sites from the next wave on, the Archaeologist's periodic effect
+# on player 1), dig (player 1 on a site that is all but dug up), poacher_zones (that many of the
+# Poacher's hunting areas for player 1 from the next wave on, so many kills apart that no kill
+# moves one), poach (a bonus kill in player 1's area, as Enemy.die signals it: the poacher mark at
+# the kill, the area's flash, then the area moves) and go (every player's Go in the co-op shop).
+func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
+	var scene := get_tree().current_scene
+	if command.has("dig_sites") and RunData.get_player_count() > 0:
+		var sites := [[int(command.dig_sites), 1]]
+		RunData.players_data[0].effects[Keys.dig_sites_every_x_waves_hash] = sites
+		applied["dig_sites"] = int(command.dig_sites)
+	if command.has("dig") and scene != null and scene.get("_players") is Array:
+		for site in BattleScene.dig_sites(scene):
+			if not site.dug_up:
+				site.progress = site.dig_time - 0.3
+				scene._players[0].global_position = site.global_position
+				applied["dig"] = true
+				break
+	if command.has("poacher_zones") and RunData.get_player_count() > 0:
+		var zones := []
+		for _i in int(command.poacher_zones):
+			zones.append([Keys.stat_percent_damage_hash, POACH_KILLS, 3, 1, 0, 0])
+		RunData.players_data[0].effects[Keys.gain_stat_for_killed_enemies_in_zone_hash] = zones
+		applied["poacher_zones"] = zones.size()
+	if command.has("poach") and scene != null:
+		for zone in BattleScene.poacher_zones(scene):
+			if zone.player_index == 0:
+				var kill_at: Vector2 = zone.global_position + POACH_OFFSET
+				RunData.emit_signal("poacher_enemy_killed_in_zone", 0, kill_at)
+				RunData.emit_signal("poacher_bonus_gained", 0, kill_at)
+				applied["poach"] = true
+				break
+	if command.has("go") and scene != null and scene.has_method("_on_GoButton_pressed"):
+		for p in RunData.get_player_count():
+			if not scene._player_pressed_go_button[p]:
+				scene._on_GoButton_pressed(p)
+		applied["go"] = true
 
 
 # weapons: ids (an array, or one string with commas), added to every player's run and, in a wave,

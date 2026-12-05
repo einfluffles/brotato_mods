@@ -13,6 +13,9 @@ const Puppet := preload("res://mods-unpacked/einfluffles-BrotatoTogether/session
 const StateStream := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/state_stream.gd"
 )
+const ClientReport := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
+)
 const CHECK_INTERVAL := 0.05
 # The key's safety net (see state_key): one full description per interval while the key stays
 # the same.
@@ -194,6 +197,13 @@ func reapply() -> void:
 # False keeps the body pending: the stream calls again every frame until every cursor is where
 # the host has it, or the body times out (a cursor on a control only the host has).
 func apply_state(_section: int, body, _revision: int) -> bool:
+	var started := OS.get_ticks_usec()
+	var done := _apply_cursors(body)
+	ClientReport.stage(ClientReport.Stage.CURSORS, OS.get_ticks_usec() - started)
+	return done
+
+
+func _apply_cursors(body) -> bool:
 	if typeof(body) != TYPE_DICTIONARY:
 		return true
 	if typeof(body.get("scene")) != TYPE_STRING or typeof(body.get("cursors")) != TYPE_ARRAY:

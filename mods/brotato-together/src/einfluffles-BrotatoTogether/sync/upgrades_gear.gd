@@ -1,11 +1,22 @@
 extends Reference
 # The gear page and the crate weapons list of a puppet's level-up / crate panels, rebuilt when
 # the host's run state changes (static helpers of sync/upgrades_sync.gd). The shop's gear rows
-# use sync_gear too (sync/shop_sync.gd).
+# use sync_gear too (sync/shop_sync.gd). During the wave a client builds the gear rows ahead
+# (sync/gear_prebuild.gd), so the first level-up state of the wave finds them in place.
+
+const BY_ADDITION := SortInventoryButton.SortingType.BYTIMEADDITIONTOINVENTORY
+# SortInventoryButton's sorts by what an element shows (the level-up rows sort by tier).
+const SORTS := {
+	SortInventoryButton.SortingType.BYTIERS: "sort_by_tier",
+	SortInventoryButton.SortingType.BYNAME: "sort_by_name",
+}
+const GAME_SORTER := "res://ui/menus/pages/sort_inventory_button.gd"
+const PREBUILD :="res://mods-unpacked/einfluffles-BrotatoTogether/sync/gear_prebuild.gd"
+const PREBUILD_NAME := "BrotatoTogetherGearPrebuild"
 
 
 # p -> whether its gear ("g<p>" part) changed, for each player whose parts changed. store: the
-# RunParts.Store right after its state_for(ids); old: the ids the panels showed before ({}: none
+# RunStore right after its state_for(ids); old: the ids the panels showed before ({}: none
 # yet, so every player, gear too), compared as well: another section may have built a state since.
 static func changed_players(store, old: Dictionary, ids: Dictionary) -> Dictionary:
 	var changed := {}
@@ -75,7 +86,7 @@ static func weapon_slot(ui: Node, container: Node, p: int) -> int:
 # crashes, a focus neighbour naming one logs "Node not found"), so a cursor on one is taken off
 # and the rows are relinked (relink_gear: this does not go through the panel's update_inventory).
 # Returns where the cursor was ([] when not in the gear) for put_gear_cursor. items false: only
-# the player's other parts changed (its weapons are new objects of the same weapons).
+# the player's other parts changed (its weapons new objects of the same weapons, or kept).
 static func rebuild_gear(ui: Node, container: Node, p: int, items := true) -> Array:
 	var emulator = container.focus_emulator
 	var cursor := _gear_place(container, emulator.focused_control)
@@ -131,13 +142,16 @@ static func sync_inventory(inventory: Node, elements: Array, reverse: bool, firs
 	for node in inventory.get_children():
 		if node.is_special or node.item == null:
 			return false
-	var check: bool = elements.size() >= 2 and elements[1].get_category() == Category.ITEM
-	var entries := []  # [element, count], in the order set_elements adds them
-	if check:
-		entries = inventory.get_elements_with_count(elements)
-	else:
-		for element in elements:
-			entries.append([element, 1])
+	var entries := entries_of(inventory, elements)
+	if _in_place(inventory, entries, reverse, first):
+		for i in entries.size():  # only the objects are new
+			var node = inventory.order_of_addition[i]
+			node.item = entries[i][0]
+			# As the full path does. No co-op row shows these marks (display_banned 0, no
+			# recently mutated icon), so on the level-up and shop rows this changes nothing.
+			_set_marks(node)
+		inventory.queue_set_focus_neighbours()  # a row they inherit from can have changed
+		return true
 	var spare := {}  # what a node shows -> the nodes showing it, in child order
 	for node in inventory.get_children():
 		var key := shows(node.item)
@@ -181,6 +195,84 @@ static func sync_inventory(inventory: Node, elements: Array, reverse: bool, firs
 	return true
 
 
+# [element, count] in the order set_elements adds them.
+static func entries_of(inventory: Node, elements: Array) -> Array:
+	if elements.size() >= 2 and elements[1].get_category() == Category.ITEM:
+		return inventory.get_elements_with_count(elements)
+	var entries := []
+	for element in elements:
+		entries.append([element, 1])
+	return entries
+
+
+# The fast path of sync_inventory: the rows already show entries as set_elements would, in the
+# order its sort leaves them (the gear rows built during the wave, a run unchanged since).
+static func _in_place(inventory: Node, entries: Array, reverse: bool, first: bool) -> bool:
+	var added: Array = inventory.order_of_addition
+	if added.size() != entries.size() or inventory.get_child_count() != entries.size():
+		return false
+	for i in entries.size():
+		var node = added[i]
+		var item = entries[i][0]
+		if not is_child_of(node, inventory) or node.is_queued_for_deletion():
+			return false
+		if node.current_number != entries[i][1] or node.item.name != item.name:
+			return false
+		if not _shows_same(node.item, item):
+			return false
+	var order = sorted_order(inventory, added, reverse, first)
+	return order != null and order == inventory.get_children()
+
+
+# The child order set_elements(elements, reverse, true, first) ends with, for slots (anything
+# with an item: elements, or stand-ins) in the order it adds them. Its sorter's sort_custom is
+# run on the same order of the same tiers and names, so equal ones end where its own run puts
+# them. null for a sorter this cannot follow (data that changes during a run): only the game's
+# sort can tell.
+static func sorted_order(inventory: Node, slots: Array, reverse: bool, first: bool):
+	var order := slots.duplicate()
+	if reverse:
+		order.invert()
+	if first:  # prioritize_gameplay_elements, before the sort
+		for slot in order.duplicate():
+			if slot.item is CharacterData or "item_builder_turret" in slot.item.my_id:
+				order.erase(slot)
+				order.push_front(slot)
+	var sorters: Array = inventory.get_signal_connection_list("need_to_sort_inventory")
+	if sorters.empty():
+		return order
+	var sorter = sorters[0].target
+	if sorters.size() != 1 or not _game_sorter(sorter) or sorter.selected < 0:
+		return null
+	var kind: int = sorter.get_item_id(sorter.selected)
+	if kind == BY_ADDITION:
+		order = slots.duplicate()
+	elif SORTS.has(kind):
+		order.sort_custom(SortInventoryButton.SortInventory, SORTS[kind])
+	else:
+		return null
+	if sorter.reverse_order:
+		order.invert()
+	order = sorter._pin_first_elements(order)
+	if sorter.locked_elements_last:
+		order = sorter._move_locked_elements_last(order)
+	return order
+
+
+# The game's own sorter: a script extension (a mod's, through the Mod Loader it takes over the
+# path) can sort otherwise.
+static func _game_sorter(sorter) -> bool:
+	if not sorter is SortInventoryButton:
+		return false
+	var script = sorter.get_script()
+	return (
+		script.resource_path == GAME_SORTER
+		and script.get_base_script() == null
+		and sorter.has_method("_pin_first_elements")
+		and sorter.has_method("_move_locked_elements_last")
+	)
+
+
 # What an InventoryElement shows of item (InventoryElement.set_element).
 static func shows(item) -> String:
 	var icon = item.get_icon()
@@ -192,6 +284,14 @@ static func shows(item) -> String:
 		item.get("is_mutant"),
 		icon.get_instance_id() if icon != null else 0,
 	]
+
+
+# shows(a) == shows(b) without building the strings (the fast path compares every entry).
+static func _shows_same(a, b) -> bool:
+	for field in ["my_id", "tier", "is_cursed", "is_meca", "is_mutant"]:
+		if typeof(a.get(field)) != typeof(b.get(field)) or a.get(field) != b.get(field):
+			return false
+	return a.get_icon() == b.get_icon()
 
 
 # What set_element shows from the player's run rather than from the item, on a kept element:
@@ -273,6 +373,22 @@ static func relink_gear(container: Node) -> void:
 		container._set_focus_neighbours()
 
 
+# Before the game's update_inventory, which frees every gear element: a row's neighbour naming
+# one of them is dropped. On the gear page with trigger glyphs the items row leads down to the
+# first weapon element, and the items' sort (set_items_data, after the weapons are new) inherits
+# that path at once. relink_gear sets the links again afterwards.
+static func unlink_gear(container: Node) -> void:
+	var gear = container.player_gear_container
+	var rows := [gear.weapons_container._elements, gear.items_container._elements]
+	for inventory in [gear.weapons_container, gear.items_container]:
+		for control in [inventory, inventory._elements]:
+			for margin in [MARGIN_LEFT, MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM]:
+				var path: NodePath = control.get_focus_neighbour(margin)
+				var node = null if path.is_empty() else control.get_node_or_null(path)
+				if node != null and node.get_parent() in rows:
+					control.set_focus_neighbour(margin, NodePath(""))
+
+
 static func _drop_dead_rows(gear: Node) -> void:
 	for inventory in [gear.weapons_container, gear.items_container]:
 		_drop_dead_neighbours(inventory)
@@ -288,3 +404,25 @@ static func _drop_dead_neighbours(control: Control) -> void:
 
 static func is_child_of(control, parent: Node) -> bool:
 	return is_instance_valid(control) and control.get_parent() == parent
+
+
+# A client's new battle scene: its level-up panels' gear rows are built during the wave
+# (sync/gear_prebuild.gd, loaded here: it preloads this script). delay_msec: from now.
+static func prebuild(ui, delay_msec := -1) -> Node:
+	if ui == null or not RunData.is_coop_run or ui.has_node(PREBUILD_NAME):
+		return null
+	var node: Node = load(PREBUILD).new()
+	node.name = PREBUILD_NAME
+	node.ui = ui
+	if delay_msec >= 0:
+		node.delay_msec = delay_msec
+	ui.add_child(node)
+	return node
+
+
+# Utils.set_process_input_where_defined(ui, true), from the nodes the prebuild collected during
+# the wave when it has (a walk of the whole panels costs about 5 ms).
+static func enable_input(ui: Node) -> void:
+	var prebuild = ui.get_node_or_null(PREBUILD_NAME)
+	if prebuild == null or not prebuild.enable_input():
+		Utils.set_process_input_where_defined(ui, true)

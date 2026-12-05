@@ -245,10 +245,17 @@ func _test_worst_frame(report: Node) -> void:
 	ClientReport.fresh("turret.tscn", 25000)
 	ClientReport.fresh("bullet.tscn", 2000)
 	ClientReport.mark(ClientReport.Mark.PARSE, 3000)
+	ClientReport.stage(ClientReport.Stage.SCRIPTS, 50000)
 	_feed(report, battle, 1, 60000)
 	ClientReport.mirror_cost(70000, 12, [2000, 3000, 1000, 64000])
 	ClientReport.fresh("explosion.tscn", 60000)
 	ClientReport.mark(ClientReport.Mark.APPLY, 5000)
+	ClientReport.stage(ClientReport.Stage.SCRIPTS, 60000)
+	ClientReport.stage(ClientReport.Stage.DEFERRED, 9000)
+	ClientReport.stage(ClientReport.Stage.DRAW, 6000)
+	ClientReport.stage(ClientReport.Stage.PHYSICS, 1000)
+	ClientReport.stage(ClientReport.Stage.POPUPS, 2000)
+	ClientReport.stage(ClientReport.Stage.CURSORS, 400)
 	_feed(report, battle, 1, 80000)
 	ClientReport.mirror_cost(5000, 12, [1000, 2000, 1000, 1000])
 	ClientReport.mark(ClientReport.Mark.DESERIALIZE, 2000)
@@ -261,9 +268,13 @@ func _test_worst_frame(report: Node) -> void:
 	var body: Dictionary = windows[0]
 	_t._check(
 		body.worst == 80.0 and body.worst_phases == [2.0, 3.0, 1.0, 64.0]
-		and body.worst_marks == [0.0, 0.0, 5.0, 0.0, 0.0, 0.0] and body.worst_fresh == 1,
-		"the worst frame's phases, marks and fresh puppets, not a later or summed frame's: %s %s %s"
-		% [body.worst_phases, body.worst_marks, body.worst_fresh]
+		and body.worst_marks == [0.0, 0.0, 5.0, 0.0, 0.0, 0.0] and body.worst_fresh == 1
+		and body.worst_stages == [60.0, 9.0, 6.0, 1.0, 2.0, 0.4],
+		(
+			"the worst frame's phases, marks, stages and fresh puppets, not a later or summed"
+			+ " frame's: %s %s %s %s"
+			% [body.worst_phases, body.worst_marks, body.worst_stages, body.worst_fresh]
+		)
 	)
 	_t._check(
 		body.fresh == 3 and is_equal_approx(body.fresh_msec, 87.0) and body.fresh_worst == 60.0
@@ -278,7 +289,8 @@ func _test_worst_frame(report: Node) -> void:
 	var lines: Array = ClientReport.report_lines(PEER_NAME, bytes2var(var2bytes(body), false))
 	var expected := (
 		"; worst frame: apply 5, mirror 70.0 (players 2.0, entities 3.0, pickups 1.0, events 64.0),"
-		+ " 1 fresh, rest 5; 3 fresh in 87 ms, costliest explosion.tscn 60.0 ms"
+		+ " 1 fresh, rest 5; stages: scripts 60, deferred 9, draw 6, physics 1, other 4; popups 2;"
+		+ " 3 fresh in 87 ms, costliest explosion.tscn 60.0 ms"
 	)
 	_t._check(
 		lines.size() == 1 and lines[0].ends_with(expected),
@@ -338,6 +350,17 @@ func _test_host(together: Node, report: Node) -> void:
 		shop_line.size() == 1 and shop_line[0].ends_with(shop_end),
 		"a worst frame without mirror work names its marks only: %s" % [shop_line]
 	)
+	var staged: Array = ClientReport.report_lines(
+		PEER_NAME, _with(detailed, "worst_stages", [41.2, 18.4, 15.6, 0.2, 0.3, 1.5])
+	)
+	var staged_end := (
+		"worst frame: apply 74, shop panels 13, rest 9;"
+		+ " stages: scripts 41, deferred 18, draw 16, physics 0, other 21; cursors 2"
+	)
+	_t._check(
+		staged.size() == 1 and staged[0].ends_with(staged_end),
+		"a worst frame's stages, other what none of them holds: %s" % [staged]
+	)
 	var smooth: Array = ClientReport.report_lines(PEER_NAME, _with(detailed, "worst", 30.0))
 	_t._check(
 		smooth.size() == 1 and not "worst frame" in smooth[0],
@@ -362,6 +385,7 @@ func _test_host(together: Node, report: Node) -> void:
 		{"kind": ClientReport.KIND_SCENE, "scene": 1, "stall": 600, "marks": [1, 2, "x", 4, 5, 6]},
 		_with(detailed, "worst_phases", [1, 2, 3]), _with(detailed, "worst_marks", null),
 		_with(detailed, "fresh", "3"), _with(detailed, "fresh_worst_file", 7),
+		_with(detailed, "worst_stages", [1, 2]), _with(detailed, "worst_stages", "x"),
 	]
 	var logged: int = report.lines_logged
 	for body in malformed:
@@ -483,6 +507,16 @@ func _test_battle(together: Node, report: Node):
 		_t._check(
 			body.entities > 0 and lines.size() >= 1 and "; mirror avg" in lines[0],
 			"and the host's line shows it with the entities (%d)" % body.entities
+		)
+		var stages: Array = body.worst_stages
+		var staged := 0.0
+		for i in ClientReport.Stage.POPUPS:  # scripts, deferred, draw, physics
+			staged += stages[i]
+		print("  info: battle worst frame %.1f ms, stages %s" % [body.worst, stages])
+		_t._check(
+			stages[ClientReport.Stage.SCRIPTS] > 0.0 and staged <= body.worst + 0.1,
+			"the worst frame's stages are measured, within it (%.1f of %.1f ms)"
+			% [staged, body.worst]
 		)
 	var fresh := 0
 	var files := []

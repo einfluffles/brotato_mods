@@ -8,6 +8,12 @@ extends Node
 enum Mark { PARSE, DESERIALIZE, APPLY, PUPPET_SETUP, PANELS, SHOP_PANELS }
 # Parts of BattleClient._process, in the order of a report's "worst_phases" (PHASE_NAMES).
 enum Phase { PLAYERS, ENTITIES, PICKUPS, EVENTS }
+# Where a frame went, in the order of a report's "worst_stages" (STAGE_NAMES): every node's
+# _process (from this node, first, to its Tail, last), what runs after them until drawing (deferred
+# calls such as container layout and Inventory focus neighbours, freed nodes), drawing (with the
+# wait for vsync), every node's _physics_process; and two parts of the mod's own work, wherever it
+# runs: popups mirrored (PopupView.apply) and cursors set (FocusSync.apply_state).
+enum Stage { SCRIPTS, DEFERRED, DRAW, PHYSICS, POPUPS, CURSORS }
 
 const Protocol := preload("res://mods-unpacked/einfluffles-BrotatoTogether/net/protocol.gd")
 const LOG_NAME := "einfluffles-BrotatoTogether:ClientReport"
@@ -30,6 +36,8 @@ const MARK_NAMES := [
 	"run parse", "deserialize", "apply", "puppet setup", "level-up panels", "shop panels"
 ]
 const PHASE_NAMES := ["players", "entities", "pickups", "events"]
+const STAGE_NAMES := ["scripts", "deferred", "draw", "physics", "popups", "cursors"]
+const TAIL_PRIORITY := 1000  # Tail: last in every frame
 const MAX_FILE_LENGTH := 40
 const FILE_CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 # Scenes by file name; index 0: any other.
@@ -67,6 +75,11 @@ var last_lines := []
 var _last_usec := 0  # when _process ran last
 var _marks := []  # usec per Mark in the frame running now
 var _phases := []  # usec per Phase in the frame running now
+var _stages := []  # usec per Stage in the frame running now
+var _tail_usec := 0  # when the Tail's _process ran last
+var _draw_usec := [0, 0]  # when drawing began and ended last
+var _physics_usec := 0  # when the physics frame running now began, 0: none
+var _tail: Node = null
 var _fresh := 0  # puppets instanced (not taken from a pool) in the frame running now
 var _previous := [0, []]  # the frame before: usec, marks
 var _scene_id := 0  # instance id of the scene the window is in, 0: none yet
@@ -84,26 +97,61 @@ func setup(netplay_session: Node) -> void:
 	session.connect("message", self, "_on_message")
 
 
+# Runs last in every frame: where every node's _process and _physics_process ends.
+class Tail:
+	extends Node
+	var report: Node
+
+	func _process(_delta: float) -> void:
+		report._tail_usec = OS.get_ticks_usec()
+
+	func _physics_process(_delta: float) -> void:
+		report._physics_done(OS.get_ticks_usec())
+
+
 func _ready() -> void:
 	pause_mode = PAUSE_MODE_PROCESS  # keeps track of scene changes; paused frames are not counted
 	process_priority = PROCESS_PRIORITY
+	_tail = Tail.new()
+	_tail.name = "Tail"
+	_tail.report = self
+	_tail.pause_mode = PAUSE_MODE_PROCESS
+	_tail.process_priority = TAIL_PRIORITY
+	add_child(_tail)
 	_reset()
 
 
 func _enter_tree() -> void:
 	# The static reporters find this node through the meta: RunStateCodec has no node.
 	Engine.set_meta(META_NODE, self)
+	if not get_tree().is_connected("physics_frame", self, "_on_physics_frame"):
+		get_tree().connect("physics_frame", self, "_on_physics_frame")
+	for which in [0, 1]:
+		var draw_signal: String = ["frame_pre_draw", "frame_post_draw"][which]
+		if not VisualServer.is_connected(draw_signal, self, "_on_draw"):
+			VisualServer.connect(draw_signal, self, "_on_draw", [which])
 
 
 func _exit_tree() -> void:
 	if Engine.has_meta(META_NODE) and Engine.get_meta(META_NODE) == self:
 		Engine.remove_meta(META_NODE)
+	for which in ["frame_pre_draw", "frame_post_draw"]:
+		if VisualServer.is_connected(which, self, "_on_draw"):
+			VisualServer.disconnect(which, self, "_on_draw")
+	if get_tree().is_connected("physics_frame", self, "_on_physics_frame"):
+		get_tree().disconnect("physics_frame", self, "_on_physics_frame")
 
 
 static func mark(label: int, usec: int) -> void:
 	var report = _active_report()
 	if report != null and label >= 0 and label < report._marks.size():
 		report._marks[label] += usec
+
+
+static func stage(label: int, usec: int) -> void:
+	var report = _active_report()
+	if report != null and label >= 0 and label < report._stages.size():
+		report._stages[label] += usec
 
 
 # phases: usec per Phase of this call's usec.
@@ -184,9 +232,37 @@ func _process(_delta: float) -> void:
 			_reset()
 		return
 	if not was_active or previous == 0:
+		_stages = _no_stages()
 		return  # no whole frame measured yet
+	_add_stages(previous)
 	var tree := get_tree()
 	step(now_usec - previous, tree.current_scene, tree.paused, OS.get_ticks_msec())
+
+
+# The frame that began at previous (this node's _process): its scripts, what ran after them and its
+# drawing, as far as they fall within it.
+func _add_stages(previous: int) -> void:
+	if _tail_usec <= previous:
+		return
+	_stages[Stage.SCRIPTS] += _tail_usec - previous
+	if _draw_usec[0] > _tail_usec:
+		_stages[Stage.DEFERRED] += _draw_usec[0] - _tail_usec
+		if _draw_usec[1] > _draw_usec[0]:
+			_stages[Stage.DRAW] += _draw_usec[1] - _draw_usec[0]
+
+
+func _on_physics_frame() -> void:
+	_physics_usec = OS.get_ticks_usec()
+
+
+func _physics_done(now_usec: int) -> void:
+	if active and _physics_usec > 0 and now_usec > _physics_usec:
+		_stages[Stage.PHYSICS] += now_usec - _physics_usec
+	_physics_usec = 0
+
+
+func _on_draw(which: int) -> void:
+	_draw_usec[which] = OS.get_ticks_usec()
 
 
 func step(frame_usec: int, scene: Node, paused: bool, now_msec: int) -> void:
@@ -194,6 +270,8 @@ func step(frame_usec: int, scene: Node, paused: bool, now_msec: int) -> void:
 	_marks = _no_marks()
 	var frame_phases := _phases
 	_phases = _no_phases()
+	var frame_stages := _stages
+	_stages = _no_stages()
 	var frame_fresh := _fresh
 	_fresh = 0
 	var previous := _previous
@@ -227,6 +305,7 @@ func step(frame_usec: int, scene: Node, paused: bool, now_msec: int) -> void:
 		_window.worst = msec
 		_window.worst_marks = frame_marks
 		_window.worst_phases = frame_phases
+		_window.worst_stages = frame_stages
 		_window.worst_fresh = frame_fresh
 	if msec >= SLOW_FRAME_MSEC:
 		_window.over += 1
@@ -305,6 +384,7 @@ func _window_body() -> Dictionary:
 		"speed": w.speed,
 		"worst_marks": _msec_of(w.worst_marks),
 		"worst_phases": _msec_of(w.worst_phases),
+		"worst_stages": _msec_of(w.worst_stages),
 		"worst_fresh": w.worst_fresh,
 		"fresh": w.fresh,
 		"fresh_msec": w.fresh_usec / 1000.0,
@@ -349,6 +429,7 @@ func _new_window(scene: int) -> Dictionary:
 		"speed": 0.0,
 		"worst_marks": _no_marks(),
 		"worst_phases": _no_phases(),
+		"worst_stages": _no_stages(),
 		"worst_fresh": 0,
 		"fresh": 0,
 		"fresh_usec": 0,
@@ -365,6 +446,10 @@ func _no_phases() -> Array:
 	return _zeros(PHASE_NAMES.size())
 
 
+func _no_stages() -> Array:
+	return _zeros(STAGE_NAMES.size())
+
+
 static func _zeros(size: int) -> Array:
 	var zeros := []
 	zeros.resize(size)
@@ -376,6 +461,7 @@ static func _zeros(size: int) -> Array:
 func _reset() -> void:
 	_marks = _no_marks()
 	_phases = _no_phases()
+	_stages = _no_stages()
 	_fresh = 0
 	_previous = [0, _no_marks()]
 	_scene_id = 0
@@ -540,12 +626,35 @@ static func _worst_frame_text(body: Dictionary, worst: float):
 		parts.append("rest %d" % round(max(0.0, rest)))
 	var text := "; worst frame: "
 	text += PoolStringArray(parts).join(", ") if not parts.empty() else "none of it measured"
+	if body.has("worst_stages"):  # a client of an older build sends none
+		var stages = _numbers(body.get("worst_stages"), STAGE_NAMES.size())
+		if stages == null:
+			return null
+		text += "; " + _stages_text(stages, worst)
 	if v.fresh > 0:
 		text += (
 			"; %d fresh in %d ms, costliest %s %.1f ms"
 			% [v.fresh, round(v.fresh_msec), _safe_file(file), v.fresh_worst]
 		)
 	return text
+
+
+# "stages: scripts 31, deferred 15, draw 9, physics 0, other 3; popups 2, cursors 1": other is
+# what none of the stages holds of worst (input, the physics servers, the OS); popups and cursors
+# (0.5 ms or more) are the mod's work within the stages, mostly scripts.
+static func _stages_text(stages: Array, worst: float) -> String:
+	var parts := []
+	var other := worst
+	for i in [Stage.SCRIPTS, Stage.DEFERRED, Stage.DRAW, Stage.PHYSICS]:
+		parts.append("%s %d" % [STAGE_NAMES[i], round(stages[i])])
+		other -= stages[i]
+	var inside := []
+	for i in [Stage.POPUPS, Stage.CURSORS]:
+		if stages[i] >= 0.5:
+			inside.append("%s %d" % [STAGE_NAMES[i], round(stages[i])])
+	parts.append("other %d" % round(max(0.0, other)))
+	var text := "stages: " + PoolStringArray(parts).join(", ")
+	return text + ("; " + PoolStringArray(inside).join(", ") if not inside.empty() else "")
 
 
 # Marks of 0.5 ms or more, as "name ms".

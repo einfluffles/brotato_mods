@@ -125,11 +125,13 @@ CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
   that side runs brotato:together of a git ref (`last_release`: the newest tag
   `brotato-together/*` whose protocol, `net/protocol.gd`'s `VERSION`, is not this worktree's;
   only such a build is turned away, and right after a release the newest tag has this worktree's
-  protocol). Without such a tag the scenario is skipped with an info line, not failed;
+  protocol). Without such a tag the scenario is skipped, not failed, with a warning that names
+  the variable to set (`PAIR_CLIENT_REF`, below), repeated on stderr after the last line;
   `tools/check-pair.sh --last-release` prints the tag. Its `src/` comes from `git archive` into
   the run's folder (`refs/`; Git for Windows through WSL's interop when the checkout is a Windows
-  worktree) and is mounted with this worktree's dev mod over a second mount of the same game,
-  `/proj-ref`: nothing is copied.
+  worktree: the interop drains a Windows process's stdin, so `git.exe` gets `/dev/null`) and is
+  mounted with this worktree's dev mod over a second mount of the same game, `/proj-ref`: nothing
+  is copied.
   `PAIR_CLIENT_REF=<ref>` or `PAIR_HOST_REF=<ref>` replace the ref of such a scenario (the other
   direction: `PAIR_HOST_REF=brotato-together/2026-11-23-1930`).
 - `BT_LOCAL_SCENARIO`, `BT_LOCAL_RUN` and `BT_LOCAL_PEERS` make each game run its part of the
@@ -140,9 +142,11 @@ CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
   mods' warnings, and keeps the scenario's folder (`host/`, `client1/`, ...: `stdout.log`, the user
   folder, `out/` with every answer). `PAIR_KEEP=1` keeps passed ones too, `PAIR_DIR` picks the
   folder, `-q` prints the summary lines only.
-- Godot 3.6.2's headless build sometimes crashes in its own teardown when a client closes in a
-  run (signal 11 after every script has ended). That comes after the game's verdict, so it is
-  printed as an `info:` line and does not fail the scenario; a crash before the verdict does.
+- A game that crashes while closing, after its verdict (signal 11 or any other crash handler
+  output), fails the scenario too. Such a crash was once blamed on Godot's headless build; it was
+  the mod's: Engine metas held script objects (the client's menu grids, the borrowed DLC's
+  caches) that Godot frees only after GDScript is gone. `mod_main.gd` removes the mod's Engine
+  metas when its node is freed, so a new crash at close means a new holder of that kind.
 - `PAIR_BREAK=token` gives the clients another wire token than the host: the host's game refuses
   them, the lobby never fills, and every scenario that joins must fail (about three minutes, the
   first wait's timeout). A check of the layer itself.
@@ -176,9 +180,12 @@ mechanism: `tools\play-scenarios.ps1` only starts them and collects what they sa
 | `version_mismatch_build` | host, client on the last release (`no_join=1 client_ref=last_release`) | A real older build: nobody joins by itself; the host opens its lobby, the clients switch to German and accept an invite. The lobby's mod tag (mod id and protocol) turns each client away before `HELLO`: it is not in the lobby and its error line names both tags; a client of this worktree (`-HostRef`, `PAIR_HOST_REF`) shows the German `BT_ERR_LOBBY_VERSION` word for word (the director's `text`). The host keeps its lobby, alone, with no error. |
 | `bad_resync` | host, client | Both games on the `bad` profile, the host's next reliable send fails (`fail_send`): the host runs a full resync for the client, and both still get through character selection into a wave with the session up. |
 | `three_players` | host, two clients (`clients=2`; in windows `-Clients 3`: three) | All in the lobby, each joins character selection in turn (player index = join order), character, weapon and difficulty, wave 1 with its level-up panels, the shop; every client buys the item under its cursor (checked on the host per player). |
+| `clients_hold_first` | host, two clients (`clients=2`) | In character selection the clients hold accept for 3 s before the host's player has joined: nobody joins, no hold progress shows on the host or on the clients (the director's `press` with `probe_ms`), the clients' free slots say "Waiting for the host to join first" instead of the hold hint, and the host's screen says "Join first so your friends can join". The host joins: the hint is back everywhere, each client's hold shows its progress on the host and on its own screen, and all three are in. |
 | `dlc_borrow` | host with every DLC, client with none (`host_dlcs=all client_dlcs=none`) | At the title screen in the lobby the client's game is its own (the borrowed DLC is parked); from character selection on it uses the host's DLC it lacks and its lobby details say "Using the host's DLC for this session: ..." (also on the lobby page, opened from the pause menu in the shop); back at the title screen it is parked again, and after leaving the lobby the client has only its own. |
 | `language` | host, client | Windows only (screenshots): both games switch to German and Russian at the title screen, in character selection, in the wave and in the shop. |
 | `damage_tiers` | host, client | Windows only (screenshots): in wave 1 every player gets a weapon of tier II, III and IV (the director's `debug` with `weapons`); the damage meter at each life bar outlines its sources in their tier's color. |
+| `dig_sites` | host, client | The host gets the Archaeologist's dig sites (two a wave from wave 2 on, the director's `debug` with `dig_sites`) and the Poacher's hunting area (one a wave, `poacher_zones`), digs one site up each wave (`dig`) and moves the area as a bonus kill in it does (`poach`); in waves 2 to 4, before and after, the client shows as many sites and areas as the host, each at one of the host's positions (within 4 px) and alike in the rest (dug up or owner, container), so none it rolled itself; after each `poach` the client has shown the same poacher marks as the host (place, the area flashing, container), the wave's own kills in the area included. The shop's Go goes through `debug` with `go`. |
+| `fx_panels` | host, client | In wave 1 the host draws three area telegraphs in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat` in a `Node2D` in the fire puddles container, the director's `debug` with `panels`): the client shows the same Panels (place, size, background and border colour, container) through the FX mirror, and they take no mouse there. |
 
 Every scenario but `language` and `damage_tiers` runs in both places, headless here and in windows; the windows add
 a screenshot of every game after every step.
@@ -367,6 +374,63 @@ whose transport's setup is the one the dev mod repeats for older builds (checked
 owned, not what Steam would sell. Gamepad routing is per device number, which Windows gives in the
 order the pads were connected.
 
+## Run state replay
+
+`tools/run-state-replay.sh` (container) and `tools\run-state-replay.ps1` (the game's own engine,
+`BrotatoLocal.exe` from [Play locally](#play-locally)) measure how brotato:together sends the run
+state, on run states from real saves. They load the dev mod
+`mods/brotato-together/dev/einfluffles-RunStateReplay`, which captures three sequences as the host
+serializes them (from PoC 1, `docs/proposals/run-state-delta-poc.md` on the branch
+`poc/run-state-delta`):
+
+- **saves**: each `run_*.json` loaded and serialized with its own shop (wave to wave), read in
+  descending name order (`run_05.json` first);
+- **shop**: the newest save in the game's real co-op shop: rerolls (free and paid), lock, unlock,
+  buys through the item's button, two tier I weapons added and combined;
+- **levelup**: then xp to a level, upgrades and a crate item, as under the level-up panels.
+
+Each sequence goes through the mod's production code, one host and one client (`replay.gd`):
+`RunCache.update` (the part loop of `refresh`), `RunSender`, `var2bytes` and `bytes2var`,
+`RunStore.ingest`, `raws` and `state_for`. The report (`report-<label>.md` and `.json` in the out
+folder) has per state the parts sent, bytes, the game's serialize, host ms and client ms (decode,
+parse, deserialize), and whether the client's run state is exact under the oracle
+(`run_oracle.gd`, also used by the tests) and the parts it holds join to the host's state. Times
+are the median of `-n` replays (default 3); the game's random numbers are seeded before each
+capture, so two runs capture the same states. Since protocol 37 a part sent as a patch is marked
+with a `*`, and "asked again" counts the parts the client asked for whole (`RUN_NEED`; the replay
+sends them in the same row): a clean replay has none. Since protocol 38 the parts are bin_keys, and
+the client's "parse" is zstd, the binary decode and a patch's check over the bytes; the parts it
+holds are compared with the host's state as JSON sees both. The client is new for every sequence,
+so its parse includes the base checks of every item id it sees for the first time. Since R6 a
+checked replay runs before the timed ones: its client compares every run state it builds from the
+last one (`sync/run_apply.gd`) with a whole deserialize under the oracle, and a difference makes
+that state not exact; the `-n` timed replays run without that check. "partial" counts the states
+built that way.
+
+```
+MSYS_NO_PATHCONV=1 wsl.exe -e sh -c 'cd /mnt/c/<worktree> && CONTAINER=docker \
+  tools/run-state-replay.sh -m <Kozmik-CosmicPotato.zip> <saves folder> <out folder>'
+tools\run-state-replay.ps1 -Data <saves folder> -Out <out folder> -m <mod zip>,<mod folder>
+```
+
+- `-m` adds a mod the saves need, as a folder with a `manifest.json` or as a zip (a Workshop zip).
+  Without it the game silently drops that mod's items and weapons; the report's notes list what
+  each save loads and what the game here does not. Both DLCs are registered by the dev mod in the
+  container; the local build owns them.
+- Every mod is loaded from a zip, as Workshop mods come. The container runs without `-p`'s
+  `MALLOC_PERTURB_` and tcache switch, which slow every allocation and distort the times.
+- `-s saves,shop,levelup` picks sequences, `-l` names the report.
+- `-u` (`-Survey` on Windows; `REPLAY_SURVEY=1` for the dev mod) switches on `RunPartCodec`'s
+  survey: every place of the host's data that JSON would have changed and bin_keys sends as it is
+  (an int key outside a player's effects, a Vector2, an Object, a pool array, ...), each path once.
+  The paths are printed as `REPLAY: survey: ...` lines and listed in the report's notes ("nothing"
+  when there is none). The survey walks every encoded part: host times are not comparable with a
+  replay without it.
+- Saves are players' private data: the scripts read them in place (mounted read only), and they
+  never go into the repo. The same goes for other people's mods.
+- Without `REPLAY_OUT` the dev mod does nothing, so `tools/check.sh` loads it with the other dev
+  mods; the `run_oracle` suite replays both screen sequences on a fixture run.
+
 ## With real graphics
 
 The container's Godot is headless: its graphics and audio drivers are dummies. Costs that only
@@ -380,6 +444,16 @@ real game window instead (`powershell -ExecutionPolicy Bypass -File ...` if scri
 - The game runs from a copy of `reference/` there, refreshed when `reference/project.godot`
   changes. The copy's `project.godot` gets its own user folder, `%APPDATA%\BrotatoModTests`: the
   game's own one holds the real saves and logs.
+- `-Engine game` runs the game's own engine instead: `BrotatoLocal.exe` as
+  [Play locally](#play-locally) copies it to `%LOCALAPPDATA%\brotato-modtools\play\engine` (run
+  `tools\play-local.ps1` once first), or a copy of the engine under another name given with
+  `-Godot` (the installed `Brotato.exe` next to its `.pck` would run the real game and ignore the
+  copy; the script refuses it). Its game copy, `reference-local`, is a second full copy of the
+  game next to the other one (about 570 MB) and lacks the line `_custom_features="steam"` as
+  `play-local.ps1`'s does: with it the game's engine would start through Steam. Use it for numbers
+  of the release build the players run (`-Suites late_load` for the entity load harness), not as
+  a correctness gate: a release build prints no `SCRIPT ERROR` line for a script error (it may
+  crash instead), and its stdout is buffered, so a crash or a timeout leaves no output.
 - `-Mod mods\<folder>` picks the mod (default brotato-together). Without `-Suites`, every line of
   its test mod's `shards.txt` runs in its own game process, one after the other, with the mods its
   `+<mod folder>` names (`tools\check-window.ps1 -Mod mods\brotato-trade` runs brotato:trade's

@@ -91,6 +91,7 @@ func run(together: Node):
 
 	var dropped_before: int = t._hold_sounds(true)
 	stream.receive(after)
+	shop_sync.panels.flush()  # no own player here: every panel is another's (shop_panel_spread.gd)
 	t._check(
 		t._shop_slots(client_shop, 0) == host_after,
 		"client mirrors purchase %s == %s" % [t._shop_slots(client_shop, 0), host_after]
@@ -98,6 +99,7 @@ func run(together: Node):
 	t._check(RunData.get_player_gold(0) == host_gold_after, "client gold matches host")
 	var shown = RunData.players_data[0]
 	stream.receive(after)  # a resync: the same revision again
+	shop_sync.panels.flush()
 	t._check(
 		RunData.players_data[0] == shown and t._shop_slots(client_shop, 0) == host_after,
 		"the same state again (resync) rebuilds nothing"

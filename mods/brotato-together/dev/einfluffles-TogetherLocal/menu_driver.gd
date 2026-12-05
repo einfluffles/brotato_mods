@@ -10,12 +10,39 @@ const RELEASE_MSEC := 100  # after a hold: the key-up is through (3 frames)
 const ACCEPT_KEY := "Enter"
 const RESUME_SCENE := "res://ui/menus/shop/coop_resume.tscn"
 const MAIN_SCENE := "res://main.tscn"
+const CoopSelection := preload(
+	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/coop_selection.gd"
+)
+
+const POACHER_MARK := "res://entities/gpe/poacher_zone/poacher_mark.tscn"
+const MAX_POACHER_MARKS := 64
 
 var tree: SceneTree = null
+# [x, y, hunting areas flashing, container name] of every poacher mark shown so far: it lives 1 s
+# and the flash a quarter of that, too short for a scenario to catch them between two queries.
+var poacher_marks := []
 
 
 func _init(scene_tree: SceneTree) -> void:
 	tree = scene_tree
+	tree.connect("node_added", self, "_on_node_added")
+
+
+func _on_node_added(node: Node) -> void:
+	if node.filename == POACHER_MARK and poacher_marks.size() < MAX_POACHER_MARKS:
+		call_deferred("_note_poacher_mark", weakref(node))  # after the flash that follows it
+
+
+func _note_poacher_mark(ref: WeakRef) -> void:
+	var mark = ref.get_ref()
+	if mark == null or not mark.is_inside_tree():
+		return
+	var flashing := 0
+	for zone in mark.get_parent().get_children():
+		if zone is PoacherZone and zone.sprite.modulate.r > 1.5:
+			flashing += 1
+	var at: Vector2 = mark.global_position
+	poacher_marks.append([at.x, at.y, flashing, str(mark.get_parent().name)])
 
 
 # The scancode of a Godot key name (Enter, Escape, Right, A, F1, ...), 0 when unknown.
@@ -147,11 +174,66 @@ func snapshot() -> Dictionary:
 		state["resume_shown"] = scene._player_label.player_index
 		state["resume_gold"] = scene._gold_label.text
 		state["resume_progress"] = scene._progress_bar.value
+	elif path == MenuData.character_selection_scene and scene.has_method("_get_coop_join_panels"):
+		_join_area(scene, state)
 	elif path == MAIN_SCENE:
 		var timer = scene.get("_wave_timer")
 		state["wave_left"] = timer.time_left if timer != null else -1.0
 		state["upgrades"] = _shown(scene.get("_upgrades_ui")) or _shown(scene.get("_coop_upgrades_ui"))
+		state["dig_sites"] = dig_sites(scene)
+		state["poacher_zones"] = poacher_zones(scene)
+		state["poacher_marks"] = poacher_marks.duplicate()
+		state["panels"] = panels(scene)
 	return state
+
+
+# Every Panel in a node of one of main's containers (Kozmik's telegraphs, the director's debug
+# panels, a client's FX mirror of them): [x, y, w, h, its stylebox's colours as html,
+# mouse_filter, container name], sorted.
+static func panels(main: Node) -> Array:
+	var found := []
+	for container in main.get_children():
+		for holder in container.get_children():
+			for node in holder.get_children():
+				if not node is Panel or node.is_queued_for_deletion():
+					continue
+				var style = node.get_stylebox("panel")
+				var colours := "none"
+				if style is StyleBoxFlat:
+					colours = "%s/%s" % [style.bg_color.to_html(), style.border_color.to_html()]
+				var rect: Rect2 = node.get_rect()
+				found.append([
+					rect.position.x, rect.position.y, rect.size.x, rect.size.y, colours,
+					node.mouse_filter, str(container.name)
+				])
+	found.sort()
+	return found
+
+
+# Every DigSite in one of main's containers, whichever (a client's own ones and puppets too):
+# [x, y, dug_up, container name], sorted.
+static func dig_sites(main: Node) -> Array:
+	var sites := []
+	for container in main.get_children():
+		for node in container.get_children():
+			if node is DigSite and not node.is_queued_for_deletion():
+				var at: Vector2 = node.global_position
+				sites.append([at.x, at.y, node.dug_up, str(container.name)])
+	sites.sort()
+	return sites
+
+
+# Every PoacherZone in one of main's containers, the same way: [x, y, owner's player index,
+# container name], sorted.
+static func poacher_zones(main: Node) -> Array:
+	var zones := []
+	for container in main.get_children():
+		for node in container.get_children():
+			if node is PoacherZone and not node.is_queued_for_deletion():
+				var at: Vector2 = node.global_position
+				zones.append([at.x, at.y, node.player_index, str(container.name)])
+	zones.sort()
+	return zones
 
 
 # The control with the keyboard focus: Godot 3 asks any control of the viewport for it, so the
@@ -170,6 +252,30 @@ static func _focus_owner(node: Node) -> Control:
 
 static func _shown(node) -> bool:
 	return node is CanvasItem and node.is_visible_in_tree()
+
+
+# Character selection's join area (ui/coop_selection.gd): the holds whose progress shows
+# (joining), the slots that show the game's hold-to-join hint (join_hints), and the mod's texts
+# there (join_texts: waiting for the host, translated as drawn).
+static func _join_area(scene: Node, state: Dictionary) -> void:
+	var hints := 0
+	var texts := []
+	for panel in scene._get_coop_join_panels():
+		if panel == null or not panel.is_visible_in_tree():
+			continue
+		if panel.instructions_visible:
+			hints += 1
+		var wait: Node = panel.get_node_or_null(CoopSelection.WAIT_LABEL)
+		if _shown(wait):
+			texts.append(TranslationServer.translate(wait.text))
+	var hint = scene.get("_coop_join_instructions")
+	if hint is Node:
+		var center: Node = hint.get_parent().get_node_or_null(CoopSelection.CENTER_LABEL)
+		if _shown(center):
+			texts.append(TranslationServer.translate(center.text))
+	state["joining"] = CoopService.connection_progress.size()
+	state["join_hints"] = hints
+	state["join_texts"] = texts
 
 
 static func _run_state() -> Dictionary:

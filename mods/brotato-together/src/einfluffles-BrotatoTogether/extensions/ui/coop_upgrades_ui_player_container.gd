@@ -14,7 +14,10 @@ func _ready() -> void:
 
 
 # The gear rows' focus neighbours can name each other's elements, which this frees (the game's
-# crate weapons list, a client's rebuild, brotato:trade's crate trade).
+# crate weapons list, a client's rebuild, brotato:trade's crate trade). The game rebuilds the
+# weapons row first, then the items row's sort sets its elements' neighbours at once from the
+# row's own, which can name a weapon element freed by then (unlink_gear).
 func update_inventory() -> void:
+	UpgradesGear.unlink_gear(self)
 	.update_inventory()
 	UpgradesGear.relink_gear(self)

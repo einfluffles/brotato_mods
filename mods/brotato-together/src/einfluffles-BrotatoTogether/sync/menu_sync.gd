@@ -102,6 +102,9 @@ func _state() -> Dictionary:
 		for progress in CoopService.connection_progress:
 			joining.append(stepify(progress, 0.1))
 		state["join"] = joining
+		# The host's player has not joined: remote holds do not count yet (CoopService).
+		if CoopService.bt_holds_wait(_scene):
+			state["host_first"] = true
 	var picked = _scene.get("_picked_elements")
 	if picked is Array:
 		state["picks"] = _picks(picked)
