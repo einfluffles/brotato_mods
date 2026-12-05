@@ -406,6 +406,8 @@ func _define_type(idx, key) -> void:
 	_type_data[idx] = null
 	if parts.size() > 1 and Puddles.is_tag(parts[1]):
 		_type_data[idx] = Puddles.parse_tag(parts[1])
+	elif parts.size() > 1 and BattleScene.is_poacher_tag(parts[1]):
+		_type_data[idx] = BattleScene.parse_poacher_tag(parts[1])  # the hunting area's owner
 	elif parts.size() > 1:
 		var tag: String = parts[1]
 		var plain: bool = tag == CURSED_TAG or PuppetEntity.BIRTH_TAGS.has(tag) or PetWeapons.is_tag(tag)

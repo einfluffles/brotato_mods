@@ -867,6 +867,7 @@ func _tracked_nodes() -> Array:
 	nodes += Puddles.tracked(_main)  # acid, petrol, fire: static like gold
 	nodes += BattleScene.spawned_holes(_main)
 	nodes += BattleScene.dig_sites(_main)
+	nodes += BattleScene.poacher_zones(_main)
 	# Pooled projectiles are removed from the tree, so container children are the live ones.
 	for container_name in ["_player_projectiles", "_enemy_projectiles"]:
 		var container = _main.get(container_name)
@@ -892,6 +893,8 @@ func _type_key(node: Node) -> String:
 	# The weapon update_data() copied at the spawn, before any snapshot (sync/pet_weapons.gd).
 	if node is Ammosaurus and is_instance_valid(node._weapon):
 		return "%s#%s" % [node.filename, PetWeapons.tag(node)]
+	if node is PoacherZone:  # its owner's colour (sync/battle_scene.gd)
+		return "%s#%s" % [node.filename, BattleScene.poacher_tag(node)]
 	return node.filename
 
 

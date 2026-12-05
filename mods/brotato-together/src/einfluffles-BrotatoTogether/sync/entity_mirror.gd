@@ -392,6 +392,8 @@ func _spawn(type_idx: int) -> Node:
 			node.curse_particle_instance = null
 	if Puddles.is_puddle(node):
 		Puddles.start(node, data)
+	elif node is PoacherZone:
+		BattleScene.start_poacher_zone(node, data)
 	PetWeapons.start(node, data)  # an Ammosaurus' weapon, before puppetize stops it
 	if not node is Hole:  # its body is what the own player's prediction runs into
 		PuppetEntity.puppetize(node)
@@ -427,6 +429,8 @@ func _container_for(node: Node) -> Node:
 		return Puddles.container(_client._main, node)
 	if node is DigSite:
 		return BattleScene.dig_site_container(_client._main)
+	if node is PoacherZone:
+		return BattleScene.poacher_zone_container(_client._main)
 	if node is Hole:
 		return _client._main.get("_gpe_container")
 	if node.get_script() != null and node.get_script().resource_path.begins_with("res://items/"):

@@ -157,6 +157,7 @@ func snapshot() -> Dictionary:
 		state["wave_left"] = timer.time_left if timer != null else -1.0
 		state["upgrades"] = _shown(scene.get("_upgrades_ui")) or _shown(scene.get("_coop_upgrades_ui"))
 		state["dig_sites"] = dig_sites(scene)
+		state["poacher_zones"] = poacher_zones(scene)
 		state["panels"] = panels(scene)
 	return state
 
@@ -195,6 +196,19 @@ static func dig_sites(main: Node) -> Array:
 				sites.append([at.x, at.y, node.dug_up, str(container.name)])
 	sites.sort()
 	return sites
+
+
+# Every PoacherZone in one of main's containers, the same way: [x, y, owner's player index,
+# container name], sorted.
+static func poacher_zones(main: Node) -> Array:
+	var zones := []
+	for container in main.get_children():
+		for node in container.get_children():
+			if node is PoacherZone and not node.is_queued_for_deletion():
+				var at: Vector2 = node.global_position
+				zones.append([at.x, at.y, node.player_index, str(container.name)])
+	zones.sort()
+	return zones
 
 
 # The control with the keyboard focus: Godot 3 asks any control of the viewport for it, so the

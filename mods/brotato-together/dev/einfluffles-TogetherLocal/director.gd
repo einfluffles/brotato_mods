@@ -25,6 +25,7 @@ const BattleScene := preload(
 const LOBBY_FRAME := "BrotatoTogetherLobbyFrame"  # ui/lobby_frame.gd's NODE_NAME
 const POLL_SEC := 0.1
 const WAIT_SEC := 30.0  # default timeout of the commands that wait
+const POACH_KILLS := 100000  # debug poacher_zones: kills in an area its bonus takes
 const RESERVED := ["id", "cmd", "timeout_sec"]
 const COMMANDS := [
 	"screenshot", "press", "button", "wait_for", "query", "host_lobby", "join", "invite", "leave",
@@ -619,7 +620,8 @@ func _cmd_stall(command: Dictionary):
 
 
 # Test settings of the game's own DebugService (host): invulnerable, wave_sec (the next waves'
-# length), and in a run xp, gold and weapons for every player, dig sites (_debug_dig_sites).
+# length), and in a run xp, gold and weapons for every player, dig sites and hunting areas
+# (_debug_dig_sites).
 func _cmd_debug(command: Dictionary):
 	yield(get_tree(), "idle_frame")
 	var applied := {}
@@ -646,7 +648,10 @@ func _cmd_debug(command: Dictionary):
 	_debug_dig_sites(command, applied)
 	_debug_panels(command, applied)
 	if applied.empty():
-		var names := "invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, go, panels"
+		var names := (
+			"invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, poacher_zones, poach, go,"
+			+ " panels"
+		)
 		return ["nothing to set (%s)" % names, {}]
 	return ["", applied]
 
@@ -677,8 +682,10 @@ func _debug_panels(command: Dictionary, applied: Dictionary) -> void:
 
 
 # debug's dig_sites (that many sites from the next wave on, the Archaeologist's periodic effect
-# on player 1), dig (player 1 on a site that is all but dug up) and go (every player's Go in the
-# co-op shop).
+# on player 1), dig (player 1 on a site that is all but dug up), poacher_zones (that many of the
+# Poacher's hunting areas for player 1 from the next wave on, so many kills apart that no kill
+# moves one), poach (player 1's area moves as a bonus kill in it moves it) and go (every player's
+# Go in the co-op shop).
 func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
 	var scene := get_tree().current_scene
 	if command.has("dig_sites") and RunData.get_player_count() > 0:
@@ -691,6 +698,18 @@ func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
 				site.progress = site.dig_time - 0.3
 				scene._players[0].global_position = site.global_position
 				applied["dig"] = true
+				break
+	if command.has("poacher_zones") and RunData.get_player_count() > 0:
+		var zones := []
+		for _i in int(command.poacher_zones):
+			zones.append([Keys.stat_percent_damage_hash, POACH_KILLS, 3, 1, 0, 0])
+		RunData.players_data[0].effects[Keys.gain_stat_for_killed_enemies_in_zone_hash] = zones
+		applied["poacher_zones"] = zones.size()
+	if command.has("poach") and scene != null:
+		for zone in BattleScene.poacher_zones(scene):
+			if zone.player_index == 0:
+				RunData.emit_signal("poacher_bonus_gained", 0, zone.global_position)
+				applied["poach"] = true
 				break
 	if command.has("go") and scene != null and scene.has_method("_on_GoButton_pressed"):
 		for p in RunData.get_player_count():

@@ -11,6 +11,7 @@ extends Reference
 # - bosses and elites (Boss), the scapegoat and the dino egg pets: their health as a fraction, for
 #   the life bar over them; the scapegoat also its healing particles while players revive it
 # - dig sites (DigSite): progress as a fraction, and whether one is dug (particles, sound)
+# - the Poacher's hunting areas (PoacherZone): their scale, which relocate() pops from 0
 # - the builder's turret: sprite size and height (BuilderTurret.set_size) and level texture, which
 #   set_data and the wave's end take from the owner's structure range
 # - the Ammosaurus pet's weapon (sync/pet_weapons.gd): aim and attack motion, like a player's
@@ -210,6 +211,8 @@ static func _derive(scene_path: String) -> Dictionary:
 	if pristine is DigSite:
 		parts.append([NodePath("."), Kind.DIG_PROGRESS])
 		parts.append([NodePath("."), Kind.DIG_STATE])
+	if pristine is PoacherZone:
+		parts.append([NodePath("."), Kind.SCALE])
 	if pristine is BuilderTurret:
 		var sprite := NodePath("Animation/Sprite")
 		parts.append([sprite, Kind.SIZE])

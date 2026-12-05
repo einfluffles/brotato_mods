@@ -499,7 +499,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: player 1's area moves as a bonus kill in it moves it, `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -525,7 +525,8 @@ without the frame); in co-op character selection `joining` (the holds whose prog
 there while the host's player has not joined, translated as drawn); on the co-op resume screen
 `resume_shown` (the saved player shown), `resume_gold` and `resume_progress`; in a wave
 `wave_left`, `upgrades` (the level-up or crate panels are shown) and `dig_sites`
-(`[x, y, dug_up, container]` of every dig site in one of main's containers) and `panels`
+(`[x, y, dug_up, container]` of every dig site in one of main's containers), `poacher_zones`
+(`[x, y, owner, container]` of every Poacher hunting area, the same way) and `panels`
 (`[x, y, w, h, colours, mouse_filter, container]` of every `Panel` in a node of one of main's
 containers). A client's copy of a
 screen is the game's own scene, so its state reads the same way.
@@ -1879,9 +1880,9 @@ missing part asks for a resync and the start is dropped. A queued start keeps it
 ### Entities and net ids
 
 Mirrored nodes are the entity spawner's lists (`bosses`, `enemies`, `neutrals`, `structures`,
-`pets`), projectiles, gold, consumables, spawn markers, puddles, single holes and dig sites. Visual
-nodes another mod or the game makes in code during a wave have fx ids of their own
-([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
+`pets`), projectiles, gold, consumables, spawn markers, puddles, single holes, dig sites and the
+Poacher's hunting areas. Visual nodes another mod or the game makes in code during a wave have fx
+ids of their own ([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
 
 - **Net ids** are u16, wrap, and skip ids alive in the last snapshot. An id is assigned on the
   `EntitySpawner.*_respawned` signals (fired on every spawn, pool reuse included) and kept by the
@@ -2519,6 +2520,7 @@ from a live node, because a puppet's `die()` frees its `Pivot`.
 | every `Boss` scene, and the `Scapegoat` and `DinoEgg` pets (their life bars come from `health_updated`, which puppets never get) | `Pose.Kind.HEALTH`, the health fraction, last of the base parts of a boss |
 | `Scapegoat._physics_process` turns `%heal_particles` on while players revive it | their `emitting` as a `BITS` part |
 | `DigSite` (archaeologist) digs while a player stands in it | `DIG_PROGRESS`, the progress fraction (1: dug up), and `DIG_STATE`: its particles emitting, and being dug |
+| `PoacherZone.relocate` (the Poacher's hunting area moves after a bonus kill) pops its scale from 0 | `SCALE`, the area's `scale.x` |
 | `BuilderTurret.set_data` and `on_bonus_gold_converted` size the builder's turret from its owner's structure range (`set_size`: scale 0.5 to 1, raised up to 50 px) and pick its level texture | `SIZE` (`scale.y` of `Animation/Sprite`), its `position.y`, and `TEXTURE`, the index of the sprite's texture in `turret_sprites` |
 | `Weapon._physics_process` aims the Ammosaurus' weapon, its attack tweens move the weapon's sprite | `WEAPON`: the weapon's `rotation`, its sprite's `position.x`, `position.y` and `rotation`, as `Snapshot.pack_weapons` packs a player's |
 | `HungryHungryDinosaur._update_size` (game 1.2.0.6) grows the pet's sprite, shadow and hitbox with the fruits it ate (scale 1 to `max_size_scale` over `fruits_for_max_size` fruits) | `GROWTH`: the fruits eaten, capped at `fruits_for_max_size`; sparse (below) |
@@ -2688,10 +2690,20 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   circles). The swap only takes a child whose scene is one of the spawner's layouts, and it runs
   before any puddle puppet exists. A mid-wave resync keeps the layout.
 - **Dig sites.** `DigSiteSceneEffectBehavior._ready` (archaeologist, the dig site item) places them
-  at random in `_gpe_container`, on every machine. The client frees its own in
-  `client_scene_ready`. The host's are static snapshot entities (`BattleScene.dig_sites`) whose dig
-  travels as pose values (see [Flags, poses and animations](#flags-poses-and-animations)). The
-  puppet goes into `_gpe_container`.
+  at random in main's `_dig_sites_container` (`%DigSites`, game 1.2.0.6; `_gpe_container` before),
+  on every machine. The client frees its own in `client_scene_ready`. The host's are static
+  snapshot entities (`BattleScene.dig_sites`) whose dig travels as pose values (see
+  [Flags, poses and animations](#flags-poses-and-animations)). The puppet goes into the same
+  container (`BattleScene.dig_site_container`).
+- **Hunting areas.** `PoacherZoneSceneEffectBehavior._ready` (the Poacher) places one per
+  `gain_stat_for_killed_enemies_in_zone` effect at random in `_gpe_container`, on every machine, and
+  `relocate`s an owner's area when a kill in it gives the bonus (`RunData.poacher_bonus_gained`,
+  emitted by `Enemy.die` on the host only). The client frees its own in `client_scene_ready`. The
+  host's are static snapshot entities (`BattleScene.poacher_zones`), the owner in the type key
+  (`#poacher:<player>`: `set_owner_player` colours the area in co-op), the relocation's pop as a
+  `SCALE` pose value. The puppet goes into `_gpe_container`, watches no bodies and has no lifetime
+  timer. Before, a client showed its own area in another place that never moved. Not mirrored:
+  the poacher mark and its sound on a kill in an area, and the area's flash (both host only).
 - **Single holes** (`BrachiosaurusFoot._stomp` calls `GPESpawner.spawn_single_hole_at_position`) are
   static snapshot entities (`BattleScene.spawned_holes`). The client's puppet goes into
   `_gpe_container` and keeps its body.

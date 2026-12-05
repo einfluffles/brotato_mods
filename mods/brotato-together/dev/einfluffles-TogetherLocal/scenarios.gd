@@ -76,15 +76,17 @@ func scenario_join(r):
 	)
 
 
-# The host's Archaeologist dig sites (2 a wave from wave 2 on), one dug up per wave: the client
-# shows the host's sites where the host has them and none it rolled itself (they are random on
-# every machine, and the game moved them to main's own container in 1.2.0.5).
+# The host's Archaeologist dig sites (2 a wave from wave 2 on), one dug up per wave, and the
+# Poacher's hunting area (1 a wave from wave 2 on), moved once per wave as a bonus kill in it
+# moves it: the client shows the host's sites and areas where the host has them, in the same
+# container, and none it rolled itself (both are random on every machine, and the game moved dig
+# sites to main's own container in 1.2.0.5).
 func scenario_dig_sites(r):
 	var wave_sec := 10
 	yield(lobby_step(r, wave_sec), "completed")
 	yield(character_join_step(r), "completed")
 	yield(select_until(r, "main"), "completed")
-	yield(r.on(H, {"cmd": "debug", "dig_sites": 2}), "completed")
+	yield(r.on(H, {"cmd": "debug", "dig_sites": 2, "poacher_zones": 1}), "completed")
 	yield(wave_to_shop(r, wave_sec), "completed")
 	for wave in [2, 3, 4]:
 		yield(r.step("dig_sites%d" % wave), "completed")
@@ -93,17 +95,18 @@ func scenario_dig_sites(r):
 		for k in 3:
 			yield(r.pause(2.0), "completed")
 			if k == 1:
-				yield(r.on(H, {"cmd": "debug", "dig": true}), "completed")
+				yield(r.on(H, {"cmd": "debug", "dig": true, "poach": true}), "completed")
 				continue
 			var host = yield(r.state(H), "completed")
 			var client = yield(r.state(C), "completed")
-			var sites: Array = host.get("dig_sites", [])
-			r.check(
-				not sites.empty() and same_dig_sites(sites, client.get("dig_sites", [])),
-				"wave %d check %d: the client shows the host's dig sites (%s / %s)" % [
-					wave, k, sites, client.get("dig_sites")
-				]
-			)
+			for key in ["dig_sites", "poacher_zones"]:
+				var places: Array = host.get(key, [])
+				r.check(
+					not places.empty() and same_places(places, client.get(key, [])),
+					"wave %d check %d: the client shows the host's %s (%s / %s)" % [
+						wave, k, key, places, client.get(key)
+					]
+				)
 		for _i in wave_sec + 60:
 			var state = yield(r.state(H), "completed")
 			if state.scene == "coop_shop":
@@ -140,10 +143,11 @@ func scenario_fx_panels(r):
 	r.check(ignored, "they take no mouse on the client")
 
 
-# Whether client_sites (the menu driver's dig_sites) are host_sites: as many, each one at a
-# different host site's position give or take DIG_SITE_PX (puppets take the host's position as the
-# snapshot carries it), so none of the client's own.
-static func same_dig_sites(host_sites: Array, client_sites) -> bool:
+# Whether client_sites (the menu driver's dig_sites or poacher_zones: [x, y, ..., container]) are
+# host_sites: as many, each one at a different host site's position give or take DIG_SITE_PX
+# (puppets take the host's position as the snapshot carries it) and alike in the rest (dug up or
+# owner, container), so none of the client's own.
+static func same_places(host_sites: Array, client_sites) -> bool:
 	if typeof(client_sites) != TYPE_ARRAY or client_sites.size() != host_sites.size():
 		return false
 	var left := host_sites.duplicate()
@@ -151,12 +155,25 @@ static func same_dig_sites(host_sites: Array, client_sites) -> bool:
 		var found := -1
 		for i in left.size():
 			var host_at := Vector2(left[i][0], left[i][1])
-			if host_at.distance_to(Vector2(site[0], site[1])) <= DIG_SITE_PX:
+			if host_at.distance_to(Vector2(site[0], site[1])) <= DIG_SITE_PX and _alike(left[i], site):
 				found = i
 				break
 		if found < 0:
 			return false
 		left.remove(found)
+	return true
+
+
+# Everything after the position the same (an index read back from JSON may be a float).
+static func _alike(host_site: Array, site: Array) -> bool:
+	if host_site.size() != site.size():
+		return false
+	for k in range(2, site.size()):
+		if typeof(site[k]) == TYPE_STRING or typeof(host_site[k]) == TYPE_STRING:
+			if str(site[k]) != str(host_site[k]):
+				return false
+		elif float(site[k]) != float(host_site[k]):
+			return false
 	return true
 
 
