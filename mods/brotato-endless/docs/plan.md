@@ -1,6 +1,6 @@
 # brotato:endless++: plan
 
-Status: plan of 2026-12-05. Phase 0 done: [audit](audit.md), with questions for the maintainer. Written for the Claude that builds it. Every merge
+Status: plan of 2026-12-05. Phase 0 done ([audit](audit.md)); the maintainer's decisions are in. Written for the Claude that builds it. Every merge
 needs the maintainer's explicit OK, as for the other mods.
 
 ## 1. What the mod is
@@ -20,22 +20,26 @@ those limits. It must work solo, in local co-op and online with
 
 ### Rules (all four in scope, each a switch)
 
-Sources: the community wiki's Endless Mode page and the New Dawn patch notes (1.1.13). **Not checked
-against the game code yet**; phase 0 does that, and the code wins over this table.
+Checked against the game code (1.2.0.6) in the [audit](audit.md); the maintainer's decisions of
+2026-12-05 are in. Finding numbers (#) refer to the audit.
 
 | Rule (switch id) | What the game does after wave 20 | With the switch on |
 |---|---|---|
-| `harvesting` | Harvesting no longer grows 5% at the end of a wave; it loses 20% instead. Crown's and Farmer's extra growth stop too. | Harvesting grows at the end of every wave as it does up to wave 20, Crown and Farmer included. No decay. |
-| `piggy_bank` | Piggy Bank pays nothing. Since New Dawn, Piggy Bank and Crown leave the shop pool after wave 20. | Piggy Bank pays as before wave 20. Both stay in the pool (a player's own bans still apply). |
-| `drops` | Material drop chance is max(50%, 100% - 1.5% x wave); characters with reduced drops (Farmer, Cryptid, Fisherman, Streamer, Explorer) bottom out at 25%. Consumable drop chance is divided by (1 + endless factor). | The drop chances of wave 20, for materials and consumables. |
-| `crates_and_percent_damage` | Elites and bosses no longer guarantee a legendary crate (a regular one, with decaying odds). Health-% damage (Chainsaw, Giant Belt, Greek Fire) is divided by max(1, endless factor x 0.2). | Elites and bosses drop as up to wave 20. Health-% damage is not divided. |
+| `harvesting` | Harvesting no longer grows at the end of a wave (5% base, Crown +8, Farmer +3); it loses 20% instead, from the end of wave 21 (#1). From wave 20 on, Crown leaves the shop pool (#3). | Harvesting grows at the end of every wave as it does up to wave 20, Crown and Farmer included. No decay. Crown stays in the pool. |
+| `piggy_bank` | Piggy Bank pays nothing from wave 21 (#2). From wave 20 on, it leaves the shop pool (#3). | Piggy Bank pays as up to wave 20 and stays in the pool. A negative sum (Entrepreneur) keeps the game's -100% after wave 20: a character trait, not endless balancing. |
+| `drops` | Material drop chance `max(50%, 100% - 1.5% x wave)` keeps falling (no endless switch; 70% at wave 20, 50% from wave 34) (#4). Consumable chance is divided by 1 + endless factor (#5). DLC2 mutation fruit chance falls every 10 waves (#10). | The chances of wave 20: materials 70% (x0.65 in horde waves), consumables undivided, mutation fruit at its base chance. |
+| `crates_and_percent_damage` | Elites, bosses and looters no longer guarantee a crate; bosses no longer drop a legendary one (#6, #7). Health-% damage (Chainsaw, Giant Belt, Greek Fire) is divided by max(1, endless factor x 0.2), from wave 39 (#8). Charm chance is divided by max(1, endless factor / 2), from wave 34 (#9). | Elites, bosses and looters drop as up to wave 20. Health-% damage and charm chance are not divided. |
 
-If phase 0 finds another "after wave 20" switch-off of a player item or stat, add it to the audit
-and ask the maintainer whether it joins a rule.
+Player bans always apply: the game removes ban tokens before the endless filter. The reduced-drop
+characters' lower material value is not wave-related and stays.
+
+Each rule is active from the wave where its limit starts: the shop pool from wave 20
+(`current_wave >= nb_of_waves`), everything else after wave 20.
 
 ### Not changed (out of scope)
 
-Enemy HP, damage and speed scaling, i-frame scaling, the enemy cap, boss and elite waves, the end
+Enemy HP, damage and speed scaling, i-frame scaling, the DLC1 cursed and DLC2 mutated item
+modifiers that stop growing at wave 21 (#11), the enemy cap, boss and elite waves, the end
 of horde waves, shop prices and reroll costs (their endless factor stays; it is the counterweight
 to unlimited harvesting), wave length. No caps on harvesting or Piggy Bank: the maintainer's call
 (2026-12-05) is that the enemy cap and players who pick up materials instantly (Gecko, Sifd) keep
@@ -51,17 +55,20 @@ The maintainer wants the rules to be **lobby settings that the host sets for eve
 - **Defaults.** All four on. The panel remembers the last choice on this machine
   (`user://einfluffles-BrotatoEndless/last_rules.json`), so a host does not pick again every run.
   The Mod Loader `config_schema` holds the same four booleans as the first-run default.
-- **Lifetime.** The choice is fixed when the run starts and is stored **in the run state**. It
+- **Lifetime.** The choice is made when the run starts and is stored **in the run state**. It
   then travels with the save (a resumed run keeps its rules) and with brotato:together's run state
   to clients. A client's own config and remembered choice are never used for a run it joined.
+- **Change in the wave-20 shop.** Player 1 may change the rules again in the wave-20 shop, where
+  the game offers endless (decided 2026-12-05). After that shop they are fixed. Under
+  brotato:together the host must make the change reach clients: brotato:together's run
+  fingerprint does not include a mod's field, so the change goes with `is_endless_run` or forces
+  a run-state refresh (audit, "Settings in the run state").
 - **Visible to everyone.** A short read-only line ("Endless++: harvesting, piggy bank, drops,
   crates") where players look before and during endless: the wave-20 shop next to the Endless
   toggle and the pause menu. Clients see it from the run state.
 - **Endless off.** The rules only act when `RunData.is_endless_run` is on and the wave is past 20.
   A normal run is untouched whatever the switches say.
 
-Open question for the maintainer: may player 1 change the rules again in the wave-20 shop, where
-the game asks about endless? (Plan assumes no for v1.)
 
 ## 3. Fitting brotato:together
 
@@ -89,14 +96,10 @@ Rules for the code, so brotato:together stays on its fast path:
    and logged as a warning on every change ("changed without a change of its fingerprint").
 3. **Settings in part `c`.** Extra top-level fields of the run state's common part are copied
    through on the fast path (`RunApply._common_objects`: "the rest of part c is copied"). Phase 0
-   checks whether a field added by an extension of `RunData` (`get_state` / `resume_from_state`)
-   survives `ProgressDataLoaderV3.serialize_run_state` and `deserialize_run_state`:
-   - **Survives:** store the settings there. Nothing to change in brotato:together.
-   - **Dropped by the loader:** do *not* extend the loader (rule 1). Instead add a small API to
-     brotato:together, in the style of `register_intent`: a mod registers a run value
-     (`register_run_value(key, getter, setter)`), the host puts it in part `c`, the client hands it
-     to the setter. That is a separate brotato:together PR with a protocol bump, merged and
-     released before endless++ ships.
+   showed that a field added by an extension of `RunData` (`get_state` / `resume_from_state`)
+   survives the save loader and brotato:together's fast path (audit, "Settings in the run state").
+   So the settings are stored there, under `einfluffles_endless_rules`, and nothing changes in
+   brotato:together.
 4. **Before the run** (character selection) a client does not need the settings; the read-only
    line appears once the run state has them. Mirroring the panel itself on client screens is a
    stretch goal (it would go through `sync/menu_puppet.gd`'s run options).
@@ -139,8 +142,10 @@ new folder up; fix the tools if they list mods by hand.
 ### Phase 2: settings model
 
 `rules/settings.gd`: the four switches, defaults, the remembered choice, read and write of the
-run-state field (or the brotato:together API from section 3), and `is_active(rule)` = switch on
-and endless run and wave past 20. Every rule hook asks only `is_active`.
+run-state field (section 3), the change in the wave-20 shop, and `is_active(rule)` = switch on
+and endless run and the rule's wave reached (the pool from wave 20, the rest after it). Every rule
+hook asks only `is_active`. The hooks that swap the wave keep the real wave in the settings model,
+so nested hooks decide with it (audit, "Notes for phase 3").
 
 ### Phase 3: the four rules
 
@@ -153,8 +158,8 @@ section 6 and brotato:together's `extensions/script_backup.gd`).
 
 ### Phase 4: UI and texts
 
-The Endless++ button and panel in the run options, the read-only line in the wave-20 shop and the
-pause menu, and the tooltips the game shows for Harvesting and Piggy Bank (the "decreases after
+The Endless++ button and panel in the run options and, for player 1, in the wave-20 shop next to
+the game's endless choice; the read-only line in the wave-20 shop and the pause menu, and the tooltips the game shows for Harvesting and Piggy Bank (the "decreases after
 wave 20" texts must not lie when a rule is on). All texts in `translations.csv`, 13 languages,
 checked by an `l10n` suite like brotato:trade's.
 
@@ -180,8 +185,8 @@ needs the mod, and that the host's choice applies.
 
 | Suite | Covers |
 |---|---|
-| `rules` | Each rule on and off at waves 19, 20, 21, 35 and 60: harvesting growth with and without Crown and Farmer, Piggy Bank payout, drop chances (normal and reduced-drop characters), elite and boss crates, health-% damage. A non-endless run is unchanged with every switch on. |
-| `pool` | Piggy Bank and Crown offered after wave 20 with `piggy_bank` on, not with it off; a player's ban still wins. |
-| `settings` | Defaults, the remembered choice, the field in the run state, save and resume, only player 1 can change the panel. |
-| `together` | With brotato:together loaded: host's settings on a client, a client's local config ignored, no extra run-apply fallbacks. |
+| `rules` | Each rule on and off at waves 19, 20, 21, 35 and 60: harvesting growth with and without Crown and Farmer, Piggy Bank payout (Entrepreneur's -100% unchanged), material, consumable and mutation fruit chances, elite, boss and looter crates, health-% damage, charm chance. A non-endless run is unchanged with every switch on. |
+| `pool` | Crown offered from wave 20 with `harvesting` on, Piggy Bank with `piggy_bank` on, neither with the switch off; a player's ban still wins. |
+| `settings` | Defaults, the remembered choice, the field in the run state, save and resume, a change in the wave-20 shop and none after it, only player 1 can change the panel. |
+| `together` | With brotato:together loaded: host's settings on a client, a change in the wave-20 shop reaches the client, a client's local config ignored, no extra run-apply fallbacks. |
 | `l10n` | As brotato:trade's. |

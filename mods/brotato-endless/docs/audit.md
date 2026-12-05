@@ -23,16 +23,16 @@ section 16.
 | # | File :: function | Condition | Formula | Rule | Hook |
 |---|---|---|---|---|---|
 | 1 | `main.gd :: _on_HarvestingTimer_timeout` (1858) | `current_wave > nb_of_waves` | Decay: `remove_stat(harvesting, ceil(h * ENDLESS_HARVESTING_DECREASE / 100))`, 20%. Otherwise growth: `add_stat(harvesting, ceil(h * harvesting_growth / 100))` and Crown's tracked value | `harvesting` | Override. Active: do not call super; run the growth branch for every player with `h > 0` (about 15 lines, `RunData.add_stat` and `add_tracked_value`) |
-| 2 | `main.gd :: _on_EntitySpawner_players_spawned` (1767-1780) | `pct > 0 and current_wave <= nb_of_waves`, or `pct < 0`; a negative pct is forced to -100 after wave 20 | `add_gold(gold * pct / 100)` | `piggy_bank` | Override. Active: store each player's gold, call super, then pay `before * pct / 100` (pct > 0), or correct to `before * (1 + pct/100)` (pct < 0) with `RunData.add_gold` |
-| 3 | `item_service.gd :: _get_rand_item_for_wave` (627-651) | `current_wave < nb_of_waves` else branch | Removes `banned_items_for_endless` = Piggy Bank and Crown (item rolls only); also **lifts** the character's own `banned_items` and `banned_item_groups` | `piggy_bank` | Override. Active (wave >= 20): swap `banned_items_for_endless` for a copy without the two items, call super, restore. No `yield` in the function |
+| 2 | `main.gd :: _on_EntitySpawner_players_spawned` (1767-1780) | `pct > 0 and current_wave <= nb_of_waves`, or `pct < 0`; a negative pct is forced to -100 after wave 20 | `add_gold(gold * pct / 100)` | `piggy_bank` | Override. Active: store each player's gold, call super, then for pct > 0 pay `before * pct / 100` with `RunData.add_gold` and the tracked value. A negative pct keeps the game's -100% (decided) |
+| 3 | `item_service.gd :: _get_rand_item_for_wave` (627-651) | `current_wave < nb_of_waves` else branch | Removes `banned_items_for_endless` = Piggy Bank and Crown (item rolls only); also **lifts** the character's own `banned_items` and `banned_item_groups` | Piggy Bank: `piggy_bank`; Crown: `harvesting` | Override. Active (wave >= 20): swap `banned_items_for_endless` for a copy without the items whose rule is on, call super, restore. No `yield` in the function |
 | 4 | `main.gd :: spawn_loot` (684-687) | none (all waves from 5) | Material chance `1.0` before wave 5, else `max(0.5, 1 - 0.015 * wave)`; x0.65 in horde waves | `drops` | Override. Active: set `current_wave = nb_of_waves` around super, restore. Hot (every death): inactive path is a cached bool and super |
 | 5 | `item_service.gd :: get_consumable_to_drop` (307-308) | `current_wave > nb_of_waves` | Consumable chance `/= 1 + endless_factor`; also hits trees and crates from normal enemies | `drops` | Through 7 |
 | 6 | `item_service.gd :: get_consumable_to_drop` (319) | `unit is Boss and current_wave <= nb_of_waves` | Item tier legendary, else uncommon | `crates_and_percent_damage` | Through 7 |
 | 7 | `main.gd :: spawn_consumables` (715) | `always_drop_consumables and item_drop_chance >= 1 and current_wave <= nb_of_waves` | `item_chance = 1.0`; after wave 20 `item_drop_chance * (1 + luck) / (1 + crates this wave) * (1 + crate_chance%)`, a fruit when it fails | `crates_and_percent_damage` | Override. Active wave swap: for a non-always-drop unit when `drops` is active, for an always-drop unit when `crates` is active. Covers 5 and 6 |
 | 8 | `enemy.gd :: init_current_stats` (92), used in `get_damage_value` (418, 426, 438) | `get_endless_factor() * 0.2 > 1`, from wave 39 | Chainsaw, Giant Belt, Greek Fire damage `/ max(1, factor * 0.2)`: 1.06 (39), 1.26 (40), 4.65 (50), 11.48 (60) | `crates_and_percent_damage` | No script extension: from a `main.gd :: _ready` extension, connect `EntitySpawner.enemy_respawned` (emitted for new and pooled enemies) and set `enemy._health_bonus_endless_divisor = 1.0` while active. `get_damage_value` is per hit: do not hook it |
-| 9 | `charm_enemy_effect_behavior.gd :: on_hurt` (64), `on_taken_damage` (89) | `factor / 2 > 1`, from wave 34 | Charm chance `/ max(1, factor / 2)` (DLC1 Romantic, Flute; DLC2 Virus) | **none yet** | Wave swap in an extension of both functions. Per hit, but the behaviour exists only while someone owns a charm effect. Extension of a preloaded scene script: verify it applies |
-| 10 | `dlc_2_data.gd :: get_mutation_fruit_base_chance` (336) | `current_wave > nb_of_waves` | 0.04, minus 0.01 per 10 waves past 20, min 0.01 | **none yet** | `DLCData` defines `duplicate()` (backup problem): wave swap in `main.gd :: spawn_mutation_fruit` instead |
-| 11 | `dlc_1_data.gd :: _get_cursed_item_effect_modifier` (419, 425), `dlc_2_data.gd :: _get_item_effect_modifier` (1153) | `min(20, wave - 1)` | Cursed (DLC1) and mutated (DLC2) item modifiers stop growing at wave 21 | **none** (a cap, likely by design) | none |
+| 9 | `charm_enemy_effect_behavior.gd :: on_hurt` (64), `on_taken_damage` (89) | `factor / 2 > 1`, from wave 34 | Charm chance `/ max(1, factor / 2)` (DLC1 Romantic, Flute; DLC2 Virus) | `crates_and_percent_damage` | Wave swap in an extension of both functions. Per hit, but the behaviour exists only while someone owns a charm effect. Extension of a preloaded scene script: verify it applies |
+| 10 | `dlc_2_data.gd :: get_mutation_fruit_base_chance` (336) | `current_wave > nb_of_waves` | 0.04, minus 0.01 per 10 waves past 20, min 0.01 | `drops` | `DLCData` defines `duplicate()` (backup problem): wave swap in `main.gd :: spawn_mutation_fruit` instead |
+| 11 | `dlc_1_data.gd :: _get_cursed_item_effect_modifier` (419, 425), `dlc_2_data.gd :: _get_item_effect_modifier` (1153) | `min(20, wave - 1)` | Cursed (DLC1) and mutated (DLC2) item modifiers stop growing at wave 21 | none (out of scope, decided) | none |
 | 12 | `item_service.gd :: get_upgrades` (909-915) | `current_wave < nb_of_waves` | Character `banned_upgrades` lifted from wave 20 | none (favours the player) | none |
 | 13 | `item_service.gd :: get_recycling_value` (1111) | `current_wave <= nb_of_waves` | After wave 20 the recycle value ignores the price stat and the endless factor | none (price) | none |
 
@@ -76,19 +76,19 @@ challenge (`player.gd:1140`) only counts up to wave 20.
 10. **New limits** not in the table: charm chance (9), mutation fruit (10), item modifier caps
     (11).
 
-## Questions for the maintainer (before phase 1)
+## Decisions (maintainer, 2026-12-05)
 
-1. `drops`: freeze the material chance at 70% after wave 20 (literal "wave 20 value"), or leave
-   materials alone and only undo the consumable divisor?
-2. `piggy_bank`: also undo the forced -100% for a negative sum (Entrepreneur)? Recommended yes.
-3. Crown in the shop pool: follow `harvesting` (it is a harvesting item) or `piggy_bank` (where the
-   plan put it)?
-4. `crates_and_percent_damage`: include Looters' guaranteed crate?
-5. Charm chance and mutation fruit chance: join a rule (charm to `crates_and_percent_damage`,
-   mutation fruit to `drops`), a new rule, or out of scope? The item modifier caps (11) are
-   proposed out of scope.
-6. Still open from the plan: may player 1 change the rules in the wave-20 shop? If yes, the host
-   must change them together with `is_endless_run` or force a brotato:together refresh (see below).
+1. `drops` undoes both: the material chance stays at wave 20's 70% (x0.65 in horde waves), and the
+   consumable chance is not divided. The DLC2 mutation fruit chance (10) joins `drops`.
+2. `piggy_bank` does **not** undo the forced -100% of a negative sum: Entrepreneur's loss is a
+   character trait, not endless balancing. A positive sum pays as up to wave 20.
+3. Crown stays in the shop pool under `harvesting` (harvesting makes it work, so it is buyable).
+   Piggy Bank stays in the pool under `piggy_bank`.
+4. Looters' guaranteed crate joins `crates_and_percent_damage`.
+5. Charm chance (9) joins `crates_and_percent_damage`. The item modifier caps (11) are out of
+   scope.
+6. Player 1 may change the rules in the wave-20 shop. The change must reach brotato:together
+   clients (see below).
 
 ## Settings in the run state (plan section 3, rule 3)
 
