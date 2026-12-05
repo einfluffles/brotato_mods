@@ -190,3 +190,8 @@ needs the mod, and that the host's choice applies.
 | `settings` | Defaults, the remembered choice, the field in the run state, save and resume, a change in the wave-20 shop and none after it, only player 1 can change the panel. |
 | `together` | With brotato:together loaded: host's settings on a client, a change in the wave-20 shop reaches the client, a client's local config ignored, no extra run-apply fallbacks. |
 | `l10n` | As brotato:trade's. |
+| `ui` | The Endless++ button and list in the run options, the solo and co-op wave-20 shops (only player 1, on screen in every language), the rules line in the shop and the pause menu, the tooltips. |
+| `together_ui` | With brotato:together loaded: a client shows the host's rules and cannot change them. |
+
+The rules suites are split by branch: `economy` (harvesting, Piggy Bank), `pool` and
+`together_economy`, and `loot` (drops, crates, health-% damage, charm, with timings).
