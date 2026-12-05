@@ -13,6 +13,7 @@ const SORTS := {
 const GAME_SORTER := "res://ui/menus/pages/sort_inventory_button.gd"
 const PREBUILD :="res://mods-unpacked/einfluffles-BrotatoTogether/sync/gear_prebuild.gd"
 const PREBUILD_NAME := "BrotatoTogetherGearPrebuild"
+const FOCUS_SAVED := "original_stylebox_overrides"  # FocusEmulator._set_focus_style's meta
 
 
 # p -> whether its gear ("g<p>" part) changed, for each player whose parts changed. store: the
@@ -162,9 +163,13 @@ static func sync_inventory(inventory: Node, elements: Array, reverse: bool, firs
 	for entry in entries:
 		var same: Array = spare.get(shows(entry[0]), [])
 		nodes.append(same.pop_front() if not same.empty() else null)
-	var left := []
+	var left := []  # free to show another item
+	var gone := []
 	for same in spare.values():
-		left.append_array(same)
+		for node in same:
+			# A FocusEmulator puts back the background it saved when the cursor came: on another
+			# item that is the old tier's colour (a weapon upgraded under the cursor).
+			(gone if node.has_meta(FOCUS_SAVED) else left).append(node)
 	for i in entries.size():
 		var item = entries[i][0]
 		if nodes[i] == null and not left.empty():
@@ -176,7 +181,7 @@ static func sync_inventory(inventory: Node, elements: Array, reverse: bool, firs
 			nodes[i].item = item
 			_set_marks(nodes[i])
 		_set_count(nodes[i], entries[i][1])
-	for node in left:
+	for node in left + gone:
 		inventory.remove_child(node)
 		node.queue_free()
 	inventory.order_of_addition = nodes.duplicate()
