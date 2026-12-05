@@ -20,7 +20,7 @@ static func tracked(main: Node) -> Array:
 		var container = main.get(container_name)
 		if not is_instance_valid(container):
 			continue
-		for child in container.get_children():  # also holes, dig sites, poacher zones
+		for child in container.get_children():  # also holes and poacher zones
 			if is_puddle(child) and child.is_active():
 				nodes.append(child)
 	return nodes

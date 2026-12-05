@@ -6,6 +6,8 @@ PRs (W1, P1 + P3, W3) are listed in [section 4](#4-recommendation-prs-that-could
 the plan's status table. The probe code was throwaway measurement code and is not in the repo;
 [section 5](#5-method) describes what it did.
 
+Update 2026-12-05: W1, P1 + P3 and W3 shipped with the release of 2026-12-05 15:47 UTC.
+
 Labels used for every number:
 
 - **real session**: the host logs of two real sessions of 2026-11-29 (Steam relay, real game

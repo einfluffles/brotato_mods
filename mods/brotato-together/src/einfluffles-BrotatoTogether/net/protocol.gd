@@ -54,7 +54,7 @@ enum Msg {
 	# zstd): a scene that exists only in the host's memory, before the first message that names it
 	# (sync/runtime_scenes.gd, sync/scene_description.gd)
 	SCENE,
-	# host -> client: battle_id, idx, data (a code-made node's template: sync/fx_mirror.gd,
+	# host -> client: battle_id, idx, data (a code-made node's template: sync/fx_host.gd,
 	# SceneDescription.describe_node), before the first snapshot that names it
 	FX_TEMPLATE,
 	# host -> client: [section (a StateStream constant), revision, body or null (the section has

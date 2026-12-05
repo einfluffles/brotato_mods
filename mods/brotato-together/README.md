@@ -4,19 +4,20 @@ Online co-op for [Brotato](https://store.steampowered.com/app/1942280/Brotato/) 
 networking, in place of Steam Remote Play's video stream. Every player runs the game on their own
 machine, and their own character and menus react at once.
 
-**Status (2026-11-30, protocol 36):** early development. Sessions over Steam with friends work;
-the sessions measured in the implementation notes were played on 2026-11-16. Expect rough edges
-and please report them (see [Reporting problems](#reporting-problems)).
+**Status (2026-12-05, protocol 41):** early development. Sessions over Steam with friends work;
+the sessions measured in the implementation notes were played from 2026-11-16 to 2026-11-29.
+Expect rough edges and please report them (see [Reporting problems](#reporting-problems)).
 
 Mod id: `einfluffles-BrotatoTogether` · source: [`src/einfluffles-BrotatoTogether`](src/einfluffles-BrotatoTogether) · license: [MIT](../../LICENSE) · changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## Requirements
 
 - The Steam version of Brotato. The game ships the Mod Loader, and no port forwarding is needed.
+  The mod was last updated for game version 1.2.0.6 (2026-12-05).
 - Every player subscribes to the mod's Workshop item and unsubscribes from other online co-op
   mods.
 - Every player needs the same game version, the same version of the mod and the same protocol
-  (36 since 2026-11-30). The host refuses a join that differs, and the *Online co-op* page of the
+  (41 since 2026-12-05). The host refuses a join that differs, and the *Online co-op* page of the
   player who tried shows the reason.
 - Every player needs the same other mods in the same versions, also mods that only change the
   interface. The host refuses a join otherwise, and the *Online co-op* page of the player who
@@ -211,12 +212,11 @@ language. How it works: [`docs/implementation.md`](docs/implementation.md#locali
 
 ## Limitations
 
-As of 2026-11-30 (protocol 36):
+As of 2026-12-05 (protocol 41):
 
 - Effects other mods draw in code reach clients as new nodes only: changes such a mod makes to
   existing nodes (a player's flash, an enemy's tint), its HUD overlays, shader effects, custom
   drawing and textures it makes in code stay on the host.
-
 - Not shared with clients yet: the species challenges of Primal Dread (trophy hunter, clever
   girl, egg hunt) and the codex's kill counts.
 - Not tested: whether `+bt_direct` on one side alone changes the route (see
@@ -305,6 +305,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `director` | The local-play director (dev mod) in one process: command files in, answers out, unknown commands and timeouts, keys and buttons pressed through the game's input, the screen state and its matching, and the link commands (set_profile, fail_session, fail_send, stall) on a real emulator. The scenarios themselves need game windows (`tools\play-local.ps1 -Scenario`). |
 | `damage_run` | The damage meter in real waves: the total against the health lost with Giant Belt, Scared Sausage and Greek Fire, in a crowded wave past the game's cap on enemies and for a hit on an enemy the cap removed, the end of the wave before its panels, the run stats over waves, retries, new runs (the game's restart), the hourglass, a resumed run, a wave left for the menus and a host leaving the lobby mid-wave. |
 | `battle_scene` | A breaking weapon, the hole layout, a stomped hole, the host's speed in the own-player prediction, walking into holes. |
+| `dig_site` | The Archaeologist's dig sites on a client: the host's sites where the host has them, the dig as the host digs it (sprite, particles, squash, sound, dug up), the client's own players digging nothing. Then the Poacher's hunting areas: the host's places, the owner's colour, an area the host moves, the mark and flash on a kill. |
 | `fx_mirror` | Visual nodes another mod makes in code during a wave, Kozmik-style (pop sprites, a scripted hazard, auras on a player, tags on an enemy, labels with font and colour overrides, rects, lines): which nodes are mirrored and which not, shared templates, parents and blended values on a client, a puppet's own node standing in for the host's, late textures, sparse values and a refresh after a missed spawn, removal, the wire section and its malformed cases, the client's rules and bounds for a template, and the bandwidth of 85 tweened sprites. |
 | `fx_rules` | What a client accepts in an FX template: the per-class property allowlist (a property outside it is dropped, the node still builds), ranges for particles, sprites and lines, NaN and inf refused, templates that used to freeze a client built in time, inline resources, and the host leaving out a node a client would reject. |
 | `fx_host_perf` | What capturing the FX section costs the host, as relative checks: a node whose template exists against a full describe, the cap on describes per snapshot leaving no node unsent, values read rarely still arriving within a refresh, no capture without a ready client. |
@@ -316,6 +317,7 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `selection` | The host's selection screens, end of run and co-op resume screen on a client, colours and join hints, the shared character grid, wheel and right stick, a locked-in cursor and a player who leaves after the pick, the host's player joining first. |
 | `state_stream` | The state stream on a fake session: change keys, resyncs, states held for a full send queue, malformed messages. |
 | `shop_change` | Change detection of the shop's run state and what a check costs. |
+| `shop_gear_change` | A client's shop applying the host's states late in a run (2 / 4 players, 250 items each): the gear rows updated in place, timed against the old rebuild, the client report's "shop panels" mark, and another player's cursor racing the state that changes its gear. |
 | `run_parts` | The run state in parts: which parts each change sends, the client building the same run, resyncs. |
 | `battle_start` | A wave's start sending only the run parts a client lacks. |
 | `cursor_key` | The change key of the cursors on the co-op shop. |
@@ -328,10 +330,18 @@ The suites are the entries of `SUITES` in the test mod's `mod_main.gd`:
 | `emulator` | The local-play dev mod's Steam stand-in (`dev/einfluffles-TogetherLocal`) on the in-process wire: fake ids, lobbies, sessions, send results, pacing, latency, loss, reordering, stalls, failures, connection info; the dev mod staying inert outside local play. |
 | `emulator_transport` | The real transport and session of a host and two clients on that stand-in: hosting, joining, the handshake, messages both ways, send results and the full resync, leaving, kicking, a game that is gone, a failed session and its restart, another version's lobby. |
 | `emulator_wire` | The wire between local-play game processes (`wire_tcp.gd`) with real sockets on 127.0.0.1: framing, the handshake and its token, the host's lobbies reaching the clients, a join, messages both ways (300 KB in one), a client reaching another through the host, a client and the host leaving; every dev mod script compiles. |
+| `emulator_profiles` | The Steam stand-in's link profiles on the in-process wire: each profile's ping, delay, loss, retransmits, rate, stalls and relay changes, switching at run time, forced failures; the mod's path, slow answer, traffic and gap lines under "bad" and none of them under "lan". |
 | `progress` | What the host's run earns for a client's own save. |
 | `client_report` | A client's frame, stall and correction reports and the host's log lines for them. |
 | `axolotl` | The Axolotl's text in the state the game's own roll leaves in co-op, and the Mod Loader's backup of every extended game script. |
 | `own_pickups` | The own player's pickups shown at once on a client. |
+| `wave_start` | The start of a late endless wave on the host, replayed on a client twice: the battle scene's entry with and without the session's hold of `main.tscn`, the second battle starting with the puppets the first one needed (warm pools), what the client's mirror spends its frames on and what each freshly instanced puppet costs. |
+| `late_load` | Crowded late waves on the host replayed on a client (400 enemies; the mix of the real late sessions at 420, 800 and 1300 entities): what the snapshots cost on the wire and on both sides, with every position and with the position budget. |
+| `input_hints` | A player's key hints for the device that player really uses (keyboard or pad), on the host and on another client, and a switch while the panels are open. |
+| `cursed_weapon` | A plain and a cursed Molotov thrown on the host without the game's "Node not found" errors. |
+| `gear_links` | The host's level-up panel of a remote player: after its client switched its input type on the gear page, a recycled or combined crate weapon leaves the rows no neighbour that names a freed element. |
+| `level_up_options` | A client rebuilding every level-up option the host's panels show: Baby's weapon slot upgrade, Captain's scaled options. |
+| `non_finite` | A NaN or infinite number in the run state: 0 in the JSON texts the host sends, as it is in run parts, and a client keeping its run state when a part cannot be read. |
 | `l10n` | The mod's texts in the game's languages: `translations.csv` (header, keys, placeholders), its loader, the game's keys the mod uses, the title screen's lobby frame, the lobby page, the client's waiting screen, the pause banner, the options' damage meter switch and the damage board switched from English to German (character selection: `lobby_menu`). |
 | `runtime_scenes` | A scene another mod packed in memory (an enemy with stats of its own): which scenes count, sent once per client before the message that names it, rebuilt on a client from its description, every enemy of the game's waves and a TreasureCastle-like enemy that way (compared node by node), a type defined before its scene, what the host does not send, the limits per description, message and session, and the descriptions a client refuses without running anything of them (inline scripts, scripts and scenes outside the scene folders, node classes off the list, connections to methods of a class, inline animations and scenes, unlisted properties, objects, paths out of `res://` as resources and as strings the game's code loads, a scene rebuilt from a description inside another). |
 | `run_oracle` | The run state oracle and replay (`dev/einfluffles-RunStateReplay`) on a fixture run with both DLCs, a cursed item, a mutated item, a weapon with `dmg_dealt_last_wave` and another mod's item with a field of its own: exact through the production pipeline, a changed value, a lost field and an item the game drops found, parsed structures compared where texts of equal states differ (`active_sets`), the shop and level-up sequences exact after every state. |
