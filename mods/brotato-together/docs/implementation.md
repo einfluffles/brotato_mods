@@ -1976,10 +1976,10 @@ ids of their own ([Code-made visual nodes](#code-made-visual-nodes-fx-mirror)).
       frame before touching it); the instance kept to tell an unseen scene's kind is freed, also
       when the `WarmPools` is dropped mid-fill. What was planned still counts for the next
       battle's counts.
-    - **Open:** validated headless only; needs `tools\check-window.ps1 -Suites
-      battle_perf,wave_start` (real GPU waits) and a real session. In the host's log, the
-      ClientReport "entered main.tscn" stall line's "puppet setup" should drop to `_freeze` and
-      the plan (a few ms). The fill's later frames mark "puppet setup" in their own frames, which
+    - **Real sessions (2026-12-05, waves 34 to 47):** the ClientReport "entered main.tscn"
+      stall line's "puppet setup" was 1 to 9 ms, and the whole stall 238 to 274 ms. A run of
+      `tools\check-window.ps1 -Suites battle_perf,wave_start` is still to be reported. The fill's
+      later frames mark "puppet setup" in their own frames, which
       reach the host only as a 10 s window's worst marks when that frame took 50 ms or more: so a
       window whose worst frame names "puppet setup" in the first seconds of a wave is a fill frame
       that paid a wait. The client's own log has the fill's line: "Prepared N puppets and effects
@@ -2237,8 +2237,11 @@ Kozmik's hazards hit them without a telegraph.
   "Held C.p in an FX template to what a client takes".
 - **Bandwidth.** 85 tweened sprites (scale and alpha change every snapshot, Kozmik's cap per
   helper) make 1050 B of FX section per snapshot (12.4 B per node), 30.8 KB/s per client at
-  30 Hz, and 2637 B in the snapshot that spawns them all (suite `fx_mirror`, headless). Not yet
-  measured with the real Kozmik bundle.
+  30 Hz, and 2637 B in the snapshot that spawns them all (suite `fx_mirror`, headless). In a real
+  session with the Kozmik bundle (2026-12-05, waves 1 to 14, up to 126 FX nodes) a whole snapshot
+  averaged at most 1354 B (2220 largest), about 40 KB/s per client at 30 Hz. The FX part of the
+  host's build averaged at most 0.38 ms a 10 s window (worst 4.9 ms), and the client's mirror
+  took at most 3.1 ms a frame.
 - **Not covered.** Changes to nodes that exist already (Phoenix Core tweens the player's
   `modulate`, enemy tints; `Looks`' byte is full), HUD overlays on a `CanvasLayer` (zone banners,
   off-screen pointers), shader parameters animated in code, custom `_draw`, a value outside
@@ -2969,9 +2972,10 @@ about 1 ms more client mirror a frame (their tracks). At 1300 the oldest-first e
 counted with the priority picks costs about 250 B a snapshot (before the gate fixes 4167 B). No moving entity's position was older than 8
 snapshots, every enemy shot that moved near a player for 5 snapshots was in the snapshot, the
 players' own were at most 4 snapshots old, the positions forced for their age spread over the
-snapshots, and the host's byte count matched the wire in every engaged snapshot. The plan's gate
-(one real session of T1 data before S2) is still open: S2 was built on S0's headless and
-game-engine numbers.
+snapshots, and the host's byte count matched the wire in every engaged snapshot. S2 was built on
+S0's headless and game-engine numbers, before the plan's gate (one real session of T1 data). The
+first real session after it (2026-12-05, waves 34 to 47) peaked at 564 entities with a build of
+2.7 to 2.9 ms on average and 2.6 to 2.8 KB a snapshot: the budget never engaged.
 
 ### Snapshot time and render delay
 
@@ -4727,7 +4731,7 @@ calls `Keys.hash_to_string[stats_swapped[1]].to_upper()` on null.
 - **Diagnostics.** A warning (`einfluffles-BrotatoTogether:Axolotl`) where such a state is met, with
   the effect's instance id, player, wave, the field values and whether the object is the shared
   original. The first 5 are logged, later ones at most once a minute.
-- Only this `get_args` in the game indexes `Keys.hash_to_string`. The suite `axolotl_tests.gd`
+- Only this `get_args` in the game indexes `Keys.hash_to_string`. The suite `axolotl`
   reproduces the state with the game's own roll.
 - **Boot error.** `Effect` defines its own `duplicate()`, so the Mod Loader's backup of the game's
   script before the extension (`script.duplicate()`) logged `Can't call non-static function
@@ -4985,8 +4989,8 @@ lower bound.
 | 2026-11-17 or earlier (fix ec3c80b) | online endless run, wave 36 | the host crashed natively when the co-op shop opened | [Axolotl crash](#axolotl-crash) |
 | 2026-11-17 or earlier (fix 736a4a2) | online endless run | the game logged "combine: no inventory element ..., the weapons row is out of sync" at shop entry | [Anvil at shop entry](#anvil-at-shop-entry) |
 
-Not measured in a real session as of 2026-11-19: the effect of the 512 KB/s send rate (the
-slow-answer lines' `rate` should read 524288 B/s).
+The 512 KB/s send rate holds in real sessions: on 2026-12-05 every slow-answer and missing-input
+line read `rate 524288 B/s`, with the send queue, pending and unacked bytes at 0.
 
 ## 13. Known gaps
 
@@ -4996,8 +5000,7 @@ As of 2026-12-05, protocol 41.
 
 - Of the visual nodes other mods make in code: changes to nodes that exist already (Phoenix
   Core's player flash, enemy tints), HUD overlays, shader parameters, `_draw`, and the rest
-  [Code-made visual nodes](#code-made-visual-nodes-fx-mirror) lists. The FX section's rate is not
-  measured with the real Kozmik bundle yet.
+  [Code-made visual nodes](#code-made-visual-nodes-fx-mirror) lists.
 - A `TYPE_DEF` for a battle whose `BATTLE_START` a client holds queued (another battle's scene
   still loading) is dropped (older than the FX mirror): a type defined after the start was sent
   stays unresolved for that battle, an entity type and an FX node's texture alike. Templates

@@ -22,8 +22,9 @@ Deviations from the proposal:
 - Textures go through the type table, which now also loads `tres` and `res` files: Kozmik's
   sounds play on clients as a side effect.
 - The FX section goes at 30 Hz with the snapshot: 85 tweened sprites cost 30.8 KB/s per client,
-  measured headless with a Kozmik-like load (above the estimate of 25 KB/s). The measurement with
-  the real Kozmik bundle (step 3) is still open.
+  measured headless with a Kozmik-like load (above the estimate of 25 KB/s). With the real
+  Kozmik bundle (step 3, a session on 2026-12-05) a whole snapshot averaged at most 1354 B, about
+  40 KB/s per client: see implementation.md, Code-made visual nodes.
 
 ## Problem
 
