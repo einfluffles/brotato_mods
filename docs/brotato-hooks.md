@@ -443,5 +443,11 @@ Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), g
   subclasses compiled before the extension.
 - **Hook, pool:** swap `ItemService.banned_items_for_endless` around a super call of
   `_get_rand_item_for_wave` (no `yield`).
+- **Hook, run settings:** an extension of `run_data.gd` that adds a namespaced key in `get_state`
+  and reads it in `resume_from_state` carries it through the save, Continue, retry wave and
+  brotato:together's run state. A new run starts in `difficulty_selection.gd ::
+  _on_element_pressed` (`difficulty_selected` is true after it); a restart is
+  `RunData.reset(true)`, which keeps `is_endless_run`. The shop offers endless where
+  `RunData.get_next_wave() == 20`, the shop after wave 19.
 - None of `main.gd`, `item_service.gd` and `charm_enemy_effect_behavior.gd` defines `duplicate()`;
   `DLCData` does (section 6).

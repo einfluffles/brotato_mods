@@ -5,7 +5,10 @@ extends Node
 const MOD_ID := "einfluffles-BrotatoEndless"
 const MOD_DIR := "res://mods-unpacked/einfluffles-BrotatoEndless/"
 const LOG_NAME := MOD_ID + ":Main"
-const EXTENSIONS := []
+const EXTENSIONS := [
+	"extensions/singletons/run_data.gd",
+	"extensions/ui/difficulty_selection.gd",
+]
 const L10n := preload("res://mods-unpacked/einfluffles-BrotatoEndless/l10n.gd")
 
 

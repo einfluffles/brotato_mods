@@ -2,11 +2,15 @@ extends Node
 # Headless tests of brotato:endless++, run by tools/check.sh (suites and shards: see there).
 
 const DIR := "res://mods-unpacked/einfluffles-EndlessTests/"
-const SUITES := ["settings"]
+const SUITES := ["settings", "together"]
 const WATCHDOG_SEC := 120.0
+const TOGETHER := "/root/ModLoader/einfluffles-BrotatoTogether"
+const FIRST_DEVICE := 1  # device 0 is the keyboard to CoopService
+const LAST_RULES := "user://einfluffles-BrotatoEndless/last_rules.json"
 
 var _failures := []
 var _suite = null  # the running suite's object, kept alive across its yields
+var _last_rules = null  # the remembered choice before the tests (null: none)
 
 
 func _ready() -> void:
@@ -18,6 +22,7 @@ func _run() -> void:
 	yield(get_tree().create_timer(1.0), "timeout")
 	print("MOD-TESTS: START")
 	get_tree().create_timer(WATCHDOG_SEC).connect("timeout", self, "_on_watchdog")
+	_last_rules = _read(LAST_RULES)
 	for suite in _selected_suites():
 		var started := OS.get_ticks_msec()
 		_suite = load(DIR + suite + "_tests.gd").new()
@@ -38,6 +43,34 @@ func _selected_suites() -> Array:
 	for suite in wanted:
 		check(suite in SUITES, "suite %s exists" % suite)
 	return selected
+
+
+# A run in its shop state: `count` players (co-op on pads from 2), the run started.
+func run_of(count: int) -> void:
+	get_tree().paused = false
+	CoopService.clear_coop_players()
+	if count > 1:
+		for i in count:
+			CoopService.connected_players.push_back(
+				[FIRST_DEVICE + i, CoopService.PlayerType.GAMEPAD_XBOX]
+			)
+	RunData.reset()
+	RunData.set_coop_run(count > 1)
+	RunData.set_player_count(count)
+	for i in count:
+		RunData.add_character(ItemService.characters[i], i)
+	RunData.set("einfluffles_endless_started", true)
+	RunData.current_wave = 2
+
+
+func open_shop():
+	get_tree().change_scene(RunData.get_shop_scene_path())
+	yield(frames(3), "completed")
+	return get_tree().current_scene
+
+
+func same(a, b) -> bool:
+	return typeof(a) == typeof(b) and var2bytes(a) == var2bytes(b)
 
 
 func frames(count: int):
@@ -61,5 +94,25 @@ func _on_watchdog() -> void:
 
 
 func _finish() -> void:
+	_restore(LAST_RULES, _last_rules)
 	print("MOD-TESTS: %s" % ("PASS" if _failures.empty() else "FAIL %s" % [_failures]))
 	get_tree().quit(0 if _failures.empty() else 1)
+
+
+func _read(path: String):
+	var file := File.new()
+	if not file.file_exists(path) or file.open(path, File.READ) != OK:
+		return null
+	var text := file.get_as_text()
+	file.close()
+	return text
+
+
+func _restore(path: String, text) -> void:
+	if text == null:
+		Directory.new().remove(path)
+		return
+	var file := File.new()
+	if file.open(path, File.WRITE) == OK:
+		file.store_string(text)
+		file.close()
