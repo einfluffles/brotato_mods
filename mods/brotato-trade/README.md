@@ -6,8 +6,9 @@ weapon of your own in the shop, pass on the item of a crate you open after a wav
 item for another player.
 
 **Status (2026-12-05):** all three ways to trade and the trade key are covered by headless
-tests (7 suites), and the mod was played in every two-player online playtest up to 2026-12-05
-without issues. What is still open is listed under [Limitations](#limitations).
+tests (7 suites), and the mod was played in every online playtest up to 2026-12-05, with two
+and with four players, without issues. What is still open is listed under
+[Limitations](#limitations).
 
 Workshop: [item 3841589038](https://steamcommunity.com/sharedfiles/filedetails/?id=3841589038) · mod id: `einfluffles-BrotatoTrade` · source: [`src/einfluffles-BrotatoTrade`](src/einfluffles-BrotatoTrade) · license: [MIT](../../LICENSE)
 
@@ -165,9 +166,6 @@ placeholders as English, every character in the game's fonts, and the widths.
 
 As of 2026-12-05:
 
-- Played with two players only. Unseen with more: the popup's height with four players, and the
-  crate panel's list with four players and its crate weapons below. The hint line and the mod's
-  key glyphs were seen with three players in a real window (`tools\check-window.ps1`).
 - The automated tests check an online crate trade on the host and on a client's side of panels
   set up by hand, not between two running games.
 - Online, a cursor on a *Trade* button is shown only to players who have the mod too.
