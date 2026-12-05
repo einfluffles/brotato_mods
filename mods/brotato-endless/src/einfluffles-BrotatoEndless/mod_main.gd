@@ -8,6 +8,8 @@ const LOG_NAME := MOD_ID + ":Main"
 const EXTENSIONS := [
 	"extensions/singletons/run_data.gd",
 	"extensions/ui/difficulty_selection.gd",
+	"extensions/main_economy.gd",
+	"extensions/singletons/item_service.gd",
 ]
 const L10n := preload("res://mods-unpacked/einfluffles-BrotatoEndless/l10n.gd")
 

@@ -451,3 +451,18 @@ Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), g
   `RunData.get_next_wave() == 20`, the shop after wave 19.
 - None of `main.gd`, `item_service.gd` and `charm_enemy_effect_behavior.gd` defines `duplicate()`;
   `DLCData` does (section 6).
+- **brotato:endless++:** `extensions/main_economy.gd` (paths relative to
+  `mods/brotato-endless/src/einfluffles-BrotatoEndless/`) overrides
+  `main.gd :: _on_HarvestingTimer_timeout` (while `harvesting` acts: the growth branch, copied, for
+  every player; no super) and `main.gd :: _on_EntitySpawner_players_spawned` (while `piggy_bank`
+  acts: each player's gold before super, then the game's payout for a positive
+  `gain_pct_gold_start_wave` after it). Other mods may extend `main.gd` next to it: the Mod Loader
+  chains the extensions.
+- **brotato:endless++:** `extensions/singletons/item_service.gd` overrides
+  `_get_rand_item_for_wave` and swaps `banned_items_for_endless` for a copy without Crown and/or
+  Piggy Bank around super. The extension of the `ItemService` autoload takes effect (the `pool`
+  suite rolls through it).
+- **brotato:endless++:** on a brotato:together client, `main._ready` emits
+  `EntitySpawner.players_spawned` before `BattleClient._freeze`, so the game's Piggy Bank payout
+  runs there too (the host's gold comes with the snapshots); `_freeze` disconnects the
+  `HarvestingTimer` callback. Both hooks run the game's code unchanged on a client.

@@ -2,7 +2,7 @@ extends Node
 # Headless tests of brotato:endless++, run by tools/check.sh (suites and shards: see there).
 
 const DIR := "res://mods-unpacked/einfluffles-EndlessTests/"
-const SUITES := ["settings", "together"]
+const SUITES := ["settings", "together", "economy", "pool", "together_economy"]
 const WATCHDOG_SEC := 120.0
 const TOGETHER := "/root/ModLoader/einfluffles-BrotatoTogether"
 const FIRST_DEVICE := 1  # device 0 is the keyboard to CoopService
