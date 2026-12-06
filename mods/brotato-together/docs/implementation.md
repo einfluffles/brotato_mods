@@ -2736,8 +2736,10 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   stores it before it loads the scene. The extension of `generation_zone_manager.gd` seeds the
   generator with it, generates, then calls `randomize()`, and logs the decor's count and a hash of
   places and textures, sorted ("Zone decor from seed"; a structure spawned on the ground is
-  regrouped by texture instance id), the same on host and client. It also numbers the ferns in
-  generation order (`ZoneLayout.FERN_META`), alike on every machine. A battle the host started
+  regrouped by texture instance id), the same on host and client. It also numbers the ferns among
+  the entities in generation order (`ZoneLayout.FERN_META`, at most 4096), alike on every machine;
+  ferns of a structure spawned on the ground (none in the base game) get no number, since the
+  ground's regrouping by texture instance id differs per machine. A battle the host started
   without a ready peer has no seed (a client joining it places its own decor).
 - **Trampled ferns** (`sync/undergrowth.gd`). A fern (`SpriteDestructible`) stands in the
   entities' YSort, drawn over the consumables, until a body on a layer its area watches (mask
@@ -2748,14 +2750,17 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   in the client report) the client checks the puppets and its players against the upright ferns
   (a 64 px grid) and flattens one that a body reaches: the fern's circle plus the body's
   `_collision` reach (a circle's radius, a capsule's radius plus half its height, a rectangle's
-  longer half; 16 px without one). A fern a hole flattens (the game's own `body_entered`) leaves
-  the count at once, so the checks stop when none stands. No bytes. Trees (neutrals, layer 1)
-  flatten nothing, as on the host.
+  longer half; 16 px without one). Bodies without a layer (projectiles, pickups, trees) return
+  first. A fern a hole flattens (the game's own `body_entered`) leaves the count at once; the
+  checks stop only when none stands, which is rare (ferns at the map's edge are seldom reached).
+  No bytes. Trees (neutrals, layer 1) flatten nothing, as on the host.
 - **Ferns flattened before a client came in.** With its seed, a `BATTLE_START` names the ferns the
-  host has flattened (`zone_flat`: their numbers, read from the host's `_tile_map` when the body
-  is built, nothing kept). A client that joins or resyncs mid-wave lays them down when its scene
-  is ready (`Undergrowth.setup`), or at once when it is already in the battle (`lay_down`).
-  Numbers are taken only with a seed, below 4096, all integers; a malformed list is ignored.
+  host has flattened (`zone_flat`: the numbers of the ferns in the host's `_tile_map` whose area
+  has stopped, read when the body is built, nothing kept). A client that joins or resyncs
+  mid-wave lays them down when its scene is ready (`Undergrowth.setup`), or at once when it is
+  already in the battle (`lay_down`).
+  Numbers are taken only with a seed; of the first 4096 entries, any that is no integer below
+  4096 is skipped. A resync that comes while the scene still loads replaces the list setup uses.
 - **Dig sites.** `DigSiteSceneEffectBehavior._ready` (archaeologist, the dig site item) places them
   at random in main's `_dig_sites_container` (`%DigSites`, game 1.2.0.6; `_gpe_container` before),
   on every machine. The client frees its own in `client_scene_ready`. The host's are static

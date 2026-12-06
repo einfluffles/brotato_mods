@@ -73,17 +73,23 @@ func _test_battle(together: Node):
 	var host_decor := _decor(main)
 	var players: Array = main.get("_players")
 	var picked := _ferns(main, players)
-	t._check(picked.size() >= 2, "the wave has ferns away from the players (%d)" % picked.size())
-	if picked.size() < 2:
+	t._check(picked.size() >= 3, "the wave has ferns away from the players (%d)" % picked.size())
+	if picked.size() < 3:
 		host._end_battle()
 		host.set_process(true)
 		return
 	# A: flattened by the host before the client comes in (a mid-wave join), B: by a player the
-	# client mirrors once it is in.
+	# client mirrors once it is in, C: named by a resync while the client's scene loads.
 	var flat_number: int = picked[0].get_meta(ZoneLayout.FERN_META)
 	var walk_number: int = picked[1].get_meta(ZoneLayout.FERN_META)
+	var late_number: int = picked[2].get_meta(ZoneLayout.FERN_META)
 	var walk_at: Vector2 = picked[1].global_position
+	t._check(
+		not picked[0].get_meta(ZoneLayout.FERN_META) in Array(ZoneLayout.flattened(main)),
+		"an upright fern is not named as flattened"
+	)
 	picked[0].destroy_sprite()  # as the game does when a body enters it
+	yield(tree, "idle_frame")  # its area stops at the end of the frame (set_deferred)
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
 	players[players.size() - 1].global_position = walk_at
 	var snapshot: Array = bytes2var(var2bytes(host._build_snapshot()), false)
@@ -99,6 +105,10 @@ func _test_battle(together: Node):
 	client._on_battle_start(start)
 	# The run it applied names the background, which the headless game does not own.
 	RunData.current_background = background
+	var loading_resync := start.duplicate()
+	var named: Array = Array(flat) if flat is PoolIntArray else []
+	loading_resync["zone_flat"] = PoolIntArray(named + [late_number])
+	client._on_battle_start(loading_resync)  # the scene is still loading
 	yield(client, "battle_entered")
 	var cmain: Node = client._main
 	var client_decor := _decor(cmain)
@@ -110,6 +120,10 @@ func _test_battle(together: Node):
 	t._check(
 		_numbered(cmain, flat_number).get_parent() == ground,
 		"the client lays down the fern the host flattened before it came in"
+	)
+	t._check(
+		_numbered(cmain, late_number).get_parent() == ground,
+		"and the one a resync named while its scene loaded"
 	)
 	yield(_test_client_steps(client, cmain, snapshot, walk_number), "completed")
 	_test_resync(client, cmain, start)
@@ -157,6 +171,11 @@ func _test_resync(client: Node, cmain: Node, start: Dictionary) -> void:
 	var bad := start.duplicate()
 	bad["zone_flat"] = [-1, "x"]
 	t._check(BattleScene.flat_ferns(bad).empty(), "malformed fern numbers are ignored")
+	bad["zone_flat"] = [5, -1, 1 << 20, 7]
+	t._check(
+		BattleScene.flat_ferns(bad).keys() == [5, 7],
+		"out-of-range numbers are skipped, the others kept (%s)" % [BattleScene.flat_ferns(bad).keys()]
+	)
 	bad.erase("zone_seed")
 	bad["zone_flat"] = PoolIntArray([1])
 	t._check(BattleScene.flat_ferns(bad).empty(), "fern numbers without a seed are ignored")
