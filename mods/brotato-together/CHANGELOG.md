@@ -10,6 +10,10 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: in the jungle, clients see the ferns, trees and rocks where the host has them,
+  and ferns flatten when enemies and other players walk through them, so dropped fruit and crates
+  no longer hide under them.
+
 ## 2026-12-06 13:06 UTC
 
 - Online co-op: on a client, a weapon upgraded or combined with the cursor on it (in the shop or

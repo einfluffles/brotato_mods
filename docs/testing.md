@@ -102,7 +102,7 @@ check that.
 `tools/check-pair.sh [-q] [scenario ...]` runs brotato:together's local-play scenarios with a host
 and one or more clients as headless game processes, each scenario in its own container (four at
 once, `PAIR_JOBS`). Without names it runs every scenario in `HEADLESS` of the dev mod's
-`scenarios.gd` (all but `language` and `damage_tiers`, which only take screenshots). The whole set takes about two
+`scenarios.gd` (all but `language`, `damage_tiers` and `jungle_decor`, which only take screenshots). The whole set takes about two
 minutes.
 
 ```
@@ -192,10 +192,11 @@ mechanism: `tools\play-scenarios.ps1` only starts them and collects what they sa
 | `dlc_borrow` | host with every DLC, client with none (`host_dlcs=all client_dlcs=none`) | At the title screen in the lobby the client's game is its own (the borrowed DLC is parked); from character selection on it uses the host's DLC it lacks and its lobby details say "Using the host's DLC for this session: ..." (also on the lobby page, opened from the pause menu in the shop); back at the title screen it is parked again, and after leaving the lobby the client has only its own. |
 | `language` | host, client | Windows only (screenshots): both games switch to German and Russian at the title screen, in character selection, in the wave and in the shop. |
 | `damage_tiers` | host, client | Windows only (screenshots): in wave 1 every player gets a weapon of tier II, III and IV (the director's `debug` with `weapons`); the damage meter at each life bar outlines its sources in their tier's color. |
+| `jungle_decor` | host, client | Windows only (screenshots): wave 2 on the jungle's background (the director's `debug` with `background`): the client shows the ferns, trees and rocks where the host has them, and the ferns the enemies walked through lie flat as on the host, not over the dropped fruit. The host's and the client's logs show the same "Zone decor from seed" line. |
 | `dig_sites` | host, client | The host gets the Archaeologist's dig sites (two a wave from wave 2 on, the director's `debug` with `dig_sites`) and the Poacher's hunting area (one a wave, `poacher_zones`), digs one site up each wave (`dig`) and moves the area as a bonus kill in it does (`poach`); in waves 2 to 4, before and after, the client shows as many sites and areas as the host, each at one of the host's positions (within 4 px) and alike in the rest (dug up or owner, container), so none it rolled itself; after each `poach` the client has shown the same poacher marks as the host (place, the area flashing, container), the wave's own kills in the area included. The shop's Go goes through `debug` with `go`. |
 | `fx_panels` | host, client | In wave 1 the host draws three area telegraphs in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat` in a `Node2D` in the fire puddles container, the director's `debug` with `panels`): the client shows the same Panels (place, size, background and border colour, container) through the FX mirror, and they take no mouse there. |
 
-Every scenario but `language` and `damage_tiers` runs in both places, headless here and in windows; the windows add
+Every scenario but `language`, `damage_tiers` and `jungle_decor` runs in both places, headless here and in windows; the windows add
 a screenshot of every game after every step.
 
 To add a scenario: a function `scenario_<name>(r)` in `scenarios.gd` (the shared steps are in

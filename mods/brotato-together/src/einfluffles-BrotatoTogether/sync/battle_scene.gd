@@ -5,6 +5,7 @@ extends Reference
 # side.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
+const ZoneLayout := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/zone_layout.gd")
 const PF := Snapshot.PlayerField
 # GPESpawner's exported layout lists; which one the game picks depends on the map size effect.
 const HOLE_LAYOUT_LISTS := ["holes_scene", "holes_old_scene", "holes_explorer_scene"]
@@ -198,6 +199,7 @@ static func show_poacher_mark(main: Node, player_index: int, position: Vector2) 
 
 
 func client_start(body: Dictionary) -> void:
+	ZoneLayout.set_seed(body.get("zone_seed"))  # for the scene this start loads (none: at random)
 	var holes = body.get("holes")
 	_start_holes = holes if typeof(holes) == TYPE_STRING else ""
 	_start_slots = []

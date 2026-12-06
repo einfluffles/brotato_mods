@@ -39,6 +39,7 @@ const OwnPickups := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/stream_gaps.gd")
 const WarmPools := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/warm_pools.gd")
 const OwnView := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/own_view.gd")
+const Undergrowth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/undergrowth.gd")
 const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
 const EntityMirror := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/entity_mirror.gd"
@@ -107,6 +108,7 @@ var _render_delay = RenderDelay.new(INTERP_DELAY_MSEC)
 var _snapshot_gaps = StreamGaps.new("snapshot")  # stalls of the host's snapshots, for the log
 var _pickups = OwnPickups.new()  # consumables and gold the own player picks up
 var _view = OwnView.new()  # other players' blockers, the own player's drawn position, the camera
+var _undergrowth = Undergrowth.new()  # the zone's ferns, flattened by the puppets
 var _warm = WarmPools.new()  # puppets made while the battle scene loads; kept across battles
 var _fx = FxClient.new()  # the host's code-made visual nodes
 
@@ -290,6 +292,7 @@ func _reset_battle_state() -> void:
 	_snapshot_gaps.reset()
 	_pickups = OwnPickups.new()
 	_view = OwnView.new()
+	_undergrowth = Undergrowth.new()
 
 
 func _on_node_added(node: Node) -> void:
@@ -316,6 +319,7 @@ func _on_battle_scene_ready(main: Node) -> void:
 	# No battle: it ended while its scene loaded. Frozen until the next screen replaces it.
 	if _battle_id != 0:
 		_battle_scene.client_scene_ready(main)
+		_undergrowth.setup(main)
 		_main = main
 		_main_id = main.get_instance_id()
 		_pickups.set_gold_sounds(main)
@@ -473,6 +477,7 @@ func _process(delta: float) -> void:
 		FeedbackMirror.gold_gone(_main, _entities[id])  # its sparkle, at the player
 		_mirror._drop_entity(id)
 	var pickups_done := OS.get_ticks_usec()
+	_undergrowth.step(_entities, _main.get("_players"), OS.get_ticks_msec())
 	BattleScene.apply_wave_timer(_main, to.wave_time_left)
 	_fire_events(render_t)
 	var done := OS.get_ticks_usec()
