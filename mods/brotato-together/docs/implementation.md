@@ -3530,13 +3530,19 @@ shown until its scene goes.
   and instances every element (~250 late in a run, about 47 ms headless for one player). The gear
   page instead keeps every element that shows the same (item id, tier, cursed / meca / mutant,
   icon), points it at the new object and sets its count, repaints a spare one or instances only
-  for the rest, and frees what is left. A spare element that carries a cursor's focus style
-  (`FocusEmulator` meta `original_stylebox_overrides`) is not repainted but freed, and a new one
-  instanced: when the cursor leaves, the emulator puts back the background it saved, which would
-  be the old item's (a weapon upgraded under the cursor kept its old tier's colour). The cursor
-  is taken off such an element while it is still in the tree: the emulator clears its style
-  through the focus base the element is in, and prints "Focus base not found for control" for
-  one out of the tree. The caller puts the cursor back from the place it noted before. The order
+  for the rest, and frees what is left. A spare element is repainted only without a cursor's
+  focus style (`FocusEmulator` meta `original_stylebox_overrides`): when the cursor leaves, the
+  emulator puts back the background it saved on focus, which would be the old item's (a weapon
+  upgraded under the cursor kept its old tier's colour). The element under the cursor whose item
+  went is first taken off the cursor while it is still in the tree (the emulator clears its
+  style through the focus base the element is in, and prints "Focus base not found for control"
+  for one out of the tree). If an entry without an element follows its item
+  (`UpgradesGear.follows`: the same item shown otherwise, or the same `weapon_id` at another
+  tier, an upgrade or a combine), the element shows that entry and the cursor goes back on it,
+  so the emulator saves the new styles: the cursor stays with the weapon, as the game's
+  `BaseShop._focus_new_weapon_element` focuses the combined weapon. Else it is freed, and the
+  caller (`put_gear_cursor`, `ShopPanels._refresh_gear`) puts the cursor on the element at its
+  place. The order
   is the one `set_elements` leaves (entries reversed, the character and builder turret first,
   `order_of_addition`), then `need_to_sort_inventory` lets the game's sorter order them as it
   would after a rebuild. An empty inventory (new panels) or a locked item takes the game's way.
@@ -3579,9 +3585,10 @@ shown until its scene goes.
     stable sort instead of the game's fails these checks. Also: unchanged rows take the fast
     path and keep every element; every node that defines `_input` before the first state is
     collected and on after the own panel's start. `gear_upgrade_tests.gd` (run from it, and for
-    the shop from `shop_gear_tests.gd` in suite `local_shop`) upgrades a weapon under the own
-    cursor: the cursor leaves the old element before the tree does, lands on the element at its
-    place, and the upgraded weapon shows its new tier's background once the cursor leaves.
+    the shop from `shop_gear_tests.gd` in suite `local_shop`) upgrades (in the shop: combines) a
+    weapon under the own cursor: the cursor stays on the upgraded weapon, which shows its new
+    tier's background once the cursor leaves. Then that weapon goes under the cursor: the cursor
+    leaves its element before the tree does and lands on the element at its place.
     Measured headless with 246 elements: the first state's panels 12 to 18 ms instead of 65 to
     108 ms, the input walk 6 to 15 ms against 0, the prebuild 31 to 53 frames of at most 2 to
     3 ms (326 elements with the copies: 17 ms instead of 87, 46 frames, at most 4.6 ms, a row's

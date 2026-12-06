@@ -1,7 +1,7 @@
 extends Reference
 # The gear page and the crate weapons list of a puppet's level-up / crate panels, rebuilt when
 # the host's run state changes (static helpers of sync/upgrades_sync.gd). The shop's gear rows
-# use sync_gear too (sync/shop_sync.gd). During the wave a client builds the gear rows ahead
+# use sync_gear too (sync/shop_panels.gd). During the wave a client builds the gear rows ahead
 # (sync/gear_prebuild.gd), so the first level-up state of the wave finds them in place.
 
 const BY_ADDITION := SortInventoryButton.SortingType.BYTIMEADDITIONTOINVENTORY
@@ -84,22 +84,20 @@ static func weapon_slot(ui: Node, container: Node, p: int) -> int:
 
 # The gear page after a run change (update_inventory), its elements kept where they show the same
 # thing (sync_inventory). Nothing may keep a freed one (a FocusEmulator with a freed control
-# crashes, a focus neighbour naming one logs "Node not found"), so a cursor on one is taken off
-# and the rows are relinked (relink_gear: this does not go through the panel's update_inventory).
+# crashes, a focus neighbour naming one logs "Node not found"), so sync_gear takes a cursor off
+# one and the rows are relinked (relink_gear: this does not go through the panel's
+# update_inventory).
 # Returns where the cursor was ([] when not in the gear) for put_gear_cursor. items false: only
 # the player's other parts changed (its weapons new objects of the same weapons, or kept).
 static func rebuild_gear(ui: Node, container: Node, p: int, items := true) -> Array:
 	var emulator = container.focus_emulator
 	var cursor := _gear_place(container, emulator.focused_control)
-	var on_gear := not cursor.empty()
-	if not on_gear:
+	if cursor.empty():
 		# In the popup opened from a gear element: the crate list's refresh closes it.
 		cursor = _gear_place(container, ui._popup_manager._elements_pressed[p])
 	var resume := _gear_place(container, container._resume_inventory_control_focus)
 	var gear = container.player_gear_container
 	sync_gear(gear, emulator, RunData.get_player_weapons(p), RunData.get_player_items(p), items)
-	if on_gear and _gear_place(container, emulator.focused_control).empty():
-		emulator.focused_control = null  # its element was freed
 	var resume_control = container._resume_inventory_control_focus
 	if not resume.empty() and _gear_place(container, resume_control).empty():
 		container._resume_inventory_control_focus = _gear_element(container, resume)
@@ -109,9 +107,10 @@ static func rebuild_gear(ui: Node, container: Node, p: int, items := true) -> Ar
 
 # A PlayerGearContainer's rows after a run change, in place where sync_inventory applies, else
 # the game's set_data (set_weapons_data / set_items_data) with the cursor taken off the row first.
-# The level-up panels (rebuild_gear) and the shop (ShopSync._refresh_gear) share it. with_items
-# false: the weapons only. A cursor on an element freed here is taken off it first; the caller
-# puts it back (it noted the place before) and handles a popup opened from that element.
+# The level-up panels (rebuild_gear) and the shop (ShopPanels._refresh_gear) share it. with_items
+# false: the weapons only. A cursor on an element freed here is taken off it first (or follows
+# its weapon's upgrade: sync_inventory); the caller puts it back from the place it noted and
+# handles a popup opened from that element.
 static func sync_gear(gear: Node, emulator, weapons: Array, items: Array, with_items: bool) -> void:
 	if not sync_inventory(gear.weapons_container._elements, weapons, false, false, emulator):
 		_release(emulator, gear.weapons_container._elements)
@@ -136,7 +135,8 @@ static func _release(emulator, inventory: Node) -> void:
 # items): the elements are matched by what they show, pointed at the new objects, only the
 # difference is instanced or freed, and the game's sorter orders them as after set_elements.
 # false where it does not apply (an empty inventory, a locked item): the caller sets the data.
-# emulator: the row's cursor, taken off an element this frees while it is still in the tree.
+# emulator: the row's cursor. On an element whose item went it is taken off while the element is
+# still in the tree, and goes with it when the element shows what follows that item (follows).
 static func sync_inventory(
 	inventory: Node, elements: Array, reverse: bool, first: bool, emulator = null
 ) -> bool:
@@ -175,9 +175,22 @@ static func sync_inventory(
 			# A FocusEmulator puts back the background it saved when the cursor came: on another
 			# item that is the old tier's colour (a weapon upgraded under the cursor).
 			(gone if node.has_meta(FOCUS_SAVED) else left).append(node)
+	var cursor = _cursor_in(emulator, gone)
+	var follow := -1  # the entry the cursor's element shows next
+	if cursor != null:
+		follow = _follow_entry(cursor.item, entries, nodes)
+		# Off while in the tree: the emulator clears its focus style through the focus base the
+		# element is in (it prints "Focus base not found" for one out of the tree). That also
+		# puts back the old item's background before set_element paints the new one.
+		emulator.focused_control = null
+		if follow >= 0:
+			gone.erase(cursor)
+			nodes[follow] = cursor
 	for i in entries.size():
 		var item = entries[i][0]
-		if nodes[i] == null and not left.empty():
+		if i == follow:
+			nodes[i].set_element(item)
+		elif nodes[i] == null and not left.empty():
 			nodes[i] = left.pop_back()
 			nodes[i].set_element(item)
 		elif nodes[i] == null:
@@ -186,12 +199,6 @@ static func sync_inventory(
 			nodes[i].item = item
 			_set_marks(nodes[i])
 		_set_count(nodes[i], entries[i][1])
-	# The cursor leaves before the tree does (only gone can hold it): the emulator clears its
-	# focus style through the focus base the element is in, and prints "Focus base not found"
-	# for an element out of the tree.
-	if emulator != null and is_child_of(emulator.focused_control, inventory):
-		if emulator.focused_control in gone:
-			emulator.focused_control = null
 	for node in left + gone:
 		inventory.remove_child(node)
 		node.queue_free()
@@ -208,7 +215,38 @@ static func sync_inventory(
 	inventory.emit_signal("elements_changed")
 	inventory.queue_set_focus_neighbours()
 	inventory.emit_signal("need_to_sort_inventory")
+	if follow >= 0:
+		# As the game's BaseShop._focus_new_weapon_element after a combine: the cursor stays on
+		# the weapon upgraded or combined under it, and the emulator saves the new styles.
+		emulator.focused_control = cursor
 	return true
+
+
+# The emulator's cursor if it is on one of nodes, else null.
+static func _cursor_in(emulator, nodes: Array):
+	if emulator == null or not is_instance_valid(emulator.focused_control):
+		return null
+	return emulator.focused_control if emulator.focused_control in nodes else null
+
+
+# The first entry without an element that follows old (follows), -1 if none.
+static func _follow_entry(old, entries: Array, nodes: Array) -> int:
+	for i in entries.size():
+		if nodes[i] == null and follows(old, entries[i][0]):
+			return i
+	return -1
+
+
+# Whether a cursor on an element of old goes on with new when old goes: the same item shown
+# otherwise (cursed now), or the same weapon at another tier (an upgrade, a combine).
+static func follows(old, new) -> bool:
+	if old == null or new == null:
+		return false
+	if old.my_id == new.my_id:
+		return true
+	var weapon = old.get("weapon_id")
+	var other = new.get("weapon_id")
+	return weapon is String and other is String and weapon != "" and weapon == other
 
 
 # [element, count] in the order set_elements adds them.
@@ -332,7 +370,10 @@ static func put_gear_cursor(container: Node, place: Array) -> bool:
 		return false
 	var current = container.focus_emulator.focused_control
 	var at := _gear_place(container, current)
-	var element = current if not at.empty() and at[2] == place[2] else null
+	var element = null
+	# Still on its item, or on the weapon upgraded or combined under it (sync_inventory).
+	if not at.empty() and (at[2] == place[2] or follows(place[3], current.item)):
+		element = current
 	if element == null:
 		element = _gear_element(container, place)
 	if element == null or not element.is_visible_in_tree():
@@ -347,13 +388,13 @@ static func _gear_inventories(container: Node) -> Array:
 	return [gear.weapons_container._elements, gear.items_container._elements]
 
 
-# [inventory (0 weapons, 1 items), element index, item id] of a gear element, else [].
+# [inventory (0 weapons, 1 items), element index, item id, item] of a gear element, else [].
 static func _gear_place(container: Node, control) -> Array:
 	var inventories := _gear_inventories(container)
 	for i in inventories.size():
 		if is_child_of(control, inventories[i]):
 			var item = control.item
-			return [i, control.get_index(), item.my_id if item != null else ""]
+			return [i, control.get_index(), item.my_id if item != null else "", item]
 	return []
 
 

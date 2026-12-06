@@ -1,7 +1,7 @@
 extends Reference
 # The shop's weapons row (ui/shop_gear.gd, extensions/ui/coop_shop.gd and shop.gd): the Anvil's
 # upgrade at shop entry, the "WEAPONS (n/m)" label after a new weapon slot, a client's open
-# popup while its weapons row changes and a weapon upgraded under a client's cursor
+# popup while its weapons row changes and a weapon combined under a client's cursor
 # (gear_upgrade_tests.gd). entry() runs in the shop loopback suite and leaves a solo shop behind;
 # the rest runs in the local shop suite.
 
@@ -229,7 +229,7 @@ static func host_popup(s) -> void:
 # Client: the own popup stays open on its SMG while the host's state brings a second one (a trade,
 # a purchase) and takes it again. Its buttons follow, as the game's own popup shows them when it
 # opens: Combine appears and goes, and a cursor on Combine when it goes lands on Cancel. Then a
-# weapon upgraded under the own cursor (GearUpgradeTests.shop).
+# weapon combined under the own cursor (GearUpgradeTests.shop).
 func client_popup(s, shop: Node):
 	yield(s._frames(1), "completed")
 	if not s._states.has("own_pair"):
