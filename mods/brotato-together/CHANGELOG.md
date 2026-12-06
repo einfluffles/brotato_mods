@@ -10,6 +10,12 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: on a client, a weapon upgraded or combined with the cursor on it (in the shop or
+  on the level-up screen) no longer falls back to its old tier's background when the cursor moves
+  off it. When the weapon under the cursor is the one that goes, the cursor now follows the new
+  weapon instead of jumping to the one next to it (with three or more copies it can stay on a
+  copy that remains).
+
 ## 2026-12-05 15:47 UTC
 
 - Online co-op: updated for game version 1.2.0.6. On clients, the Archaeologist's dig sites are

@@ -23,6 +23,9 @@ const UpgradesGear := preload(
 const ClientReport := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/client_report.gd"
 )
+const GearUpgradeTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/gear_upgrade_tests.gd"
+)
 const MARGINS := [MARGIN_LEFT, MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM]
 const PREBUILD_ITEMS := 120  # distinct items more per player for the prebuild's checks
 const PREBUILD_SAMPLES := 3  # of each way to the first level-up state; the fastest counts
@@ -31,6 +34,7 @@ const CURSED_COPIES := 40  # per player, of one item
 const SORT_BY_TIER := SortInventoryButton.SortingType.BYTIERS
 
 var _t: Node = null
+var _upgrade = GearUpgradeTests.new()  # kept alive across its yields
 var _parts := {}  # key -> RunPipeline.entry of the last _with_run
 var _sorts := 0  # items sorts seen by _on_items_sort
 var _sort_dead := []  # margins of the items row naming a freed node when its sort ran
@@ -161,6 +165,7 @@ func run(t: Node, panels: Node, main: Node, msg: Dictionary):
 	_check_neighbours(own, "own panel rebuilt on another page")
 	yield(_tap("rtrigger"), "completed")
 	_check_cursor(emulator, items, start_id, start_index, "own cursor back on the gear page")
+	yield(_upgrade.run(self, panels, main, msg, own), "completed")
 	yield(_first_weapon_goes(panels, main, msg, own), "completed")
 
 	# Safety net (extensions/ui/focus_emulator.gd): an element freed under a cursor that was not moved
