@@ -32,8 +32,12 @@ var rev := 0  # bumped whenever an id of parts changes (but see alone_msec)
 # part key -> msec: a change of only such parts bumps rev at most once per that time since the
 # last bump (the shortest hold of the parts held counts). parts takes the change at once, so any
 # state that goes out for another reason carries it, and the first check after the hold sends
-# what is still held. Empty (the default): every change bumps rev. Only the level-up panels hold.
+# what is still held (unless every peer has it, _release). Empty (the default): every change
+# bumps rev. Only the level-up panels hold.
 var alone_msec := {}
+# WeakRef to the RunSender that last offered parts (RunSender.offer; weak: it holds the cache).
+# Its all_have(ids) tells a held change that every peer has already.
+var sender: WeakRef = null
 var serialized := 0
 var packs := 0  # parts compressed
 var missed := 0  # changes only a forced check or the safety net found
@@ -130,14 +134,18 @@ func update(data: Dictionary, unchanged := false) -> bool:
 	parts = fresh
 	if moved.empty():
 		return _release()
+	var hold := _hold_of(moved)
 	if unchanged:
 		missed += 1
 		last_miss = (
-			"%s run state changed without a change of its fingerprint: %s; sent"
-			% [label, miss_text(miss_paths(before, fresh, gear_ids))]
+			"%s run state changed without a change of its fingerprint: %s; %s"
+			% [
+				label,
+				miss_text(miss_paths(before, fresh, gear_ids)),
+				"sent" if hold == 0 else "held, sent within %d ms" % hold,
+			]
 		)
 		ModLoaderLog.warning(last_miss, LOG_NAME)
-	var hold := _hold_of(moved)
 	if hold > 0:
 		_held_msec = hold if _held_msec == 0 else int(min(_held_msec, hold))
 		return _release()
@@ -151,12 +159,28 @@ func _bump() -> void:
 	_held_msec = 0  # what was held goes with this revision
 
 
-# A held change whose hold has passed since the last bump bumps rev: whether it did.
+# A held change whose hold has passed since the last bump bumps rev: whether it did. Not when
+# every peer has it already (it went with a view change, a resync or a resend): then the hold
+# only starts over, and no state goes out for it.
 func _release() -> bool:
 	if _held_msec == 0 or OS.get_ticks_msec() - _bumped_msec < _held_msec:
 		return false
+	var by = sender.get_ref() if sender != null else null
+	if by != null and by.all_have(_held_ids()):
+		_held_msec = 0
+		_bumped_msec = OS.get_ticks_msec()
+		return false
 	_bump()
 	return true
+
+
+# {key: id} of the parts alone_msec names.
+func _held_ids() -> Dictionary:
+	var ids := {}
+	for key in alone_msec:
+		if parts.has(key):
+			ids[key] = parts[key].id
+	return ids
 
 
 # The hold of a change of these keys: the shortest of theirs, 0 when one of them is not held.

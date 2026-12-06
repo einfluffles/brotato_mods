@@ -141,6 +141,7 @@ func _test_views() -> void:
 	Hold.expect_held(self, "a tracked value (RunData.add_tracked_value)", tracked, false)
 	var mine := funcref(self, "_add_mine")
 	Hold.expect_held(self, "a mine laid by Bot-O-Mine (a pair's second value)", mine, true)
+	Hold.rides(self)
 	Hold.mines(self)
 
 

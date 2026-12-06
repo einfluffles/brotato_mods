@@ -71,9 +71,26 @@ func setup(session: Node, stream: Node = null) -> void:
 	session.transport.connect("lobby_left", self, "reset")
 
 
-# The parts the next run_for offers: the provider's RunCache, right after its refresh.
+# The parts the next run_for offers: the provider's RunCache, right after its refresh. The cache
+# asks back (weakly) whether every peer has a change it holds (all_have).
 func offer(cache) -> void:
 	_cache = cache
+	if cache.sender == null:
+		cache.sender = weakref(self)
+
+
+# Whether every peer with a record has been sent these ids ({key: id}); false with no peer. A
+# peer without a record gets every part with its next state anyway (forget: a resync, a joiner).
+func all_have(ids: Dictionary) -> bool:
+	if _sent.empty():
+		return false
+	for steam_id in _sent:
+		var had: Dictionary = _sent[steam_id]
+		for key in ids:
+			var form = had.get(key)
+			if form == null or not RunParts.same_id(form.id, ids[key]):
+				return false
+	return true
 
 
 func run_for(steam_id: int) -> Dictionary:
@@ -82,7 +99,6 @@ func run_for(steam_id: int) -> Dictionary:
 	var has := {}
 	var bases := {}
 	var patches := 0
-	var sizes := []  # [key, bytes, patched] of each part sent and of the bases, for the counters
 	var had: Dictionary = _sent.get(steam_id, {})
 	var whole: Dictionary = _whole.get(steam_id, {})
 	var label := ""
@@ -103,11 +119,9 @@ func run_for(steam_id: int) -> Dictionary:
 			else:
 				part = {"size": form.size, "data": form.data}
 			parts[key] = part
-			sizes.append([key, var2bytes(part).size(), part.has("base")])
 	var run := {"ids": ids, "parts": parts}
 	if not bases.empty():
 		run["bases"] = bases
-		sizes.append(["bases", var2bytes(bases).size(), false])
 	if parts.empty() and not ids.empty() and had.size() == ids.size():
 		run = {}  # what the peer was last sent: the client takes its last ids
 	_offers[steam_id] = {
@@ -116,7 +130,8 @@ func run_for(steam_id: int) -> Dictionary:
 		"has": has,
 		"keys": parts.keys(),
 		"patches": patches,
-		"sizes": sizes,
+		"parts": parts,  # for the counters' largest state (_count)
+		"checks": bases,
 		"bases": bases.keys(),
 		"bytes": var2bytes(run).size(),
 		"frame": Engine.get_idle_frames(),
@@ -378,7 +393,7 @@ func _count(offer: Dictionary, view_bytes: int) -> void:
 	screen.states += 1
 	if bytes > screen.largest:
 		screen.largest = bytes
-		screen.largest_of = _parts_text(offer.sizes, view_bytes)
+		screen.largest_of = _parts_text(offer.parts, offer.checks, view_bytes)
 	if offer.keys.empty():
 		screen.view_bytes += bytes
 		return
@@ -389,12 +404,15 @@ func _count(offer: Dictionary, view_bytes: int) -> void:
 		screen.parts[key] = screen.parts.get(key, 0) + 1
 
 
-# "c 2.1 KB patch, p0 4.2 KB whole, bases 312 B, view 1.9 KB": what a state's bytes were.
-static func _parts_text(sizes: Array, view_bytes: int) -> String:
+# "c 2.1 KB patch, p0 4.2 KB whole, bases 312 B, view 1.9 KB": what a state's bytes were. Only
+# for a screen's largest state so far, so that no other send encodes its parts twice.
+static func _parts_text(parts: Dictionary, bases: Dictionary, view_bytes: int) -> String:
 	var texts := []
-	for entry in sizes:
-		var form := "" if entry[0] == "bases" else (" patch" if entry[2] else " whole")
-		texts.append("%s %s%s" % [entry[0], _size(entry[1]), form])
+	for key in parts:
+		var form := " patch" if parts[key].has("base") else " whole"
+		texts.append("%s %s%s" % [key, _size(var2bytes(parts[key]).size()), form])
+	if not bases.empty():
+		texts.append("bases %s" % _size(var2bytes(bases).size()))
 	texts.append("view %s" % _size(view_bytes))
 	return ", ".join(PoolStringArray(texts))
 

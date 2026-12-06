@@ -62,8 +62,9 @@ static func expect_held(tests, label: String, change: FuncRef, safety_net: bool)
 # At most one state per hold (and one for the start) goes out, each with t alone, and after each
 # the client's run is the host's (RunOracle). The last mine still held: the next screen's first
 # state (a RunCache of its own, as the shop's and BATTLE_START's, through the shared RunSender)
-# gives the client the host's exact t.
+# gives the client the host's exact t, and the panels then send nothing more for it.
 static func mines(tests) -> void:
+	_only_peer(tests)
 	var cache = tests._cache
 	var hold: int = tests._sync.TRACKED_HOLD_MSEC
 	var states := 0
@@ -113,15 +114,91 @@ static func mines(tests) -> void:
 		"upgrades change: a mine right after a state is held, the client's t one behind"
 	)
 	_next_screen(tests)
-	cache._bumped_msec -= hold  # the panels' stream sends what the peer has now: no part
-	sent = _tick(tests)
-	var parts: Dictionary = sent[0][2].run.get("parts", {}) if sent.size() == 1 else {"-": 0}
-	tests._t._check(
-		parts.empty(), "upgrades change: the panels' held t then goes out without parts"
-	)
-	if sent.size() == 1:
-		tests._run = tests._run_of(sent)
+	_expect_settled(tests, "the next screen", rev)
 	tests._check_client("upgrades change: Bot-O-Mine under the panels")
+
+
+# During a hold, a state sent for another reason carries the held t: a view change (to every
+# peer, rev as it was), a resync (peer_ready) and a resend (RunSender.need). Once the hold has
+# passed, nothing more goes out for it.
+static func rides(tests) -> void:
+	_only_peer(tests)
+	var cache = tests._cache
+	var other = tests._ui._get_player_container(1)
+	_held_mine(tests)
+	var rev: int = cache.rev
+	other.carousel.index = 1 - other.carousel.index
+	var sent: Array = _tick(tests)
+	var keys: Array = sent[0][2].run.get("parts", {}).keys() if sent.size() == 1 else []
+	tests._t._check(
+		sent.size() == 1 and keys == ["t"] and cache.rev == rev and _mismatch(tests).empty(),
+		"upgrades change: a page flip during the hold carries the held t, rev kept (%s)" % [keys]
+	)
+	_expect_settled(tests, "a page flip", rev)
+	_held_mine(tests)
+	rev = cache.rev
+	tests._stream.session.emit_signal("peer_ready", tests.PEER)
+	tests._sync._on_peer_ready(tests.PEER)
+	tests._stream.step(0.0)
+	sent = tests._take()
+	keys = sent[0][2].run.get("parts", {}).keys() if sent.size() == 1 else []
+	tests._t._check(
+		sent.size() == 1 and keys.has("t") and cache.rev == rev and _mismatch(tests).empty(),
+		"upgrades change: a resync during the hold carries the held t, rev kept (%s)" % [keys]
+	)
+	_expect_settled(tests, "a resync", rev)
+	_held_mine(tests)
+	rev = cache.rev
+	var sender = tests._sync.run_sender
+	var stream = sender._stream
+	sender._stream = tests._stream  # the stream the panels go through here
+	sender.need(tests.PEER, ["g0"], [])
+	sender._stream = stream
+	sent = _tick(tests)
+	keys = sent[0][2].run.get("parts", {}).keys() if sent.size() == 1 else []
+	tests._t._check(
+		sent.size() == 1 and keys.has("t") and cache.rev == rev and _mismatch(tests).empty(),
+		"upgrades change: a resend (RunSender.need) during the hold carries the held t (%s)"
+		% [keys]
+	)
+	_expect_settled(tests, "a resend", rev)
+	other.carousel.index = 1 - other.carousel.index
+	sent = _tick(tests)
+	if not sent.empty():
+		tests._run = tests._run_of(sent)
+	tests._check_client("upgrades change: held t riding along")
+
+
+# A mine laid right after a state: held, nothing sent.
+static func _held_mine(tests) -> void:
+	tests._cache._bumped_msec = OS.get_ticks_msec()
+	RunData.add_tracked_value(1, Keys.item_bot_o_mine_hash, 1, 1)
+	tests._t._check(
+		_tick(tests).empty() and tests._cache._held_msec > 0,
+		"upgrades change: a mine right after a state is held"
+	)
+
+
+# The held t went to the peer with another state: once the hold has passed, no state goes out
+# for it and rev stays.
+static func _expect_settled(tests, how: String, rev: int) -> void:
+	tests._cache._bumped_msec -= tests._sync.TRACKED_HOLD_MSEC
+	var sent: Array = _tick(tests)
+	tests._t._check(
+		sent.empty() and tests._cache.rev == rev and tests._cache._held_msec == 0,
+		"upgrades change: after %s the hold ends without another state (%d sent)"
+		% [how, sent.size()]
+	)
+	if not sent.empty():
+		tests._run = tests._run_of(sent)
+
+
+# Records of other suites' peers would keep every hold (RunSender.all_have): PEER is the only one.
+static func _only_peer(tests) -> void:
+	var sender = tests._sync.run_sender
+	for steam_id in sender._sent.keys():
+		if steam_id != tests.PEER:
+			sender._sent.erase(steam_id)
 
 
 # One check of the stream TICK_MSEC later (the hold's and the safety net's clocks aged by it):
@@ -148,6 +225,7 @@ static func _next_screen(tests) -> void:
 	sender.commit(tests.PEER)
 	sender.summary(LABEL)
 	var ingested: bool = tests._client.ingest(run)
+	tests._client_ids = run.get("ids", {})  # what the client's run is now
 	var state: Dictionary = tests._client.state_for(run.get("ids", {}))
 	var exact: Array = RunOracle.mismatch(RunStateCodec.serialize(), state)
 	var want = RunOracle.expected(RunStateCodec.serialize()).get("tracked_item_effects")
