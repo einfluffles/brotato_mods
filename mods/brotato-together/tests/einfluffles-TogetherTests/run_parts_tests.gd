@@ -356,7 +356,13 @@ func _test_close(provider_node: Node, label: String) -> void:
 		"run parts, %s: the shop closed: logged once, cache and counters start over" % label
 	)
 	sender.stats["shop"] = copy
-	print("  info: run parts, %s: shop log line: %s" % [label, sender.summary("shop")])
+	var line: String = sender.summary("shop")
+	var largest: String = line.substr(line.find("largest "))
+	_t._check(
+		largest.find("(c ") > 0 and largest.find(" whole") > 0 and largest.find(", view ") > 0,
+		"run parts, %s: the line names the largest state's parts (%s)" % [label, largest]
+	)
+	print("  info: run parts, %s: shop log line: %s" % [label, line])
 
 
 func _panels(players: int):
@@ -373,8 +379,13 @@ func _panels(players: int):
 	tests._show(crates, levels)
 	_start(StateStream.UPGRADES, provider_node)
 	_first("%d players, panels" % players)
-	RunData.add_tracked_value(0, Keys.item_bot_o_mine_hash, 1, 1)  # a mine laid under the panels
+	# A mine laid under the panels: t alone waits for UpgradesSync.TRACKED_HOLD_MSEC, then goes.
+	RunData.add_tracked_value(0, Keys.item_bot_o_mine_hash, 1, 1)
+	_held("tracked value")
+	provider_node.run_cache._bumped_msec -= provider_node.TRACKED_HOLD_MSEC
 	_change("tracked value", ["t"])
+	RunData.add_tracked_value(0, Keys.item_bot_o_mine_hash, 1, 1)
+	_held("another tracked value")
 	yield(tests._button_delay(), "completed")
 	var p: int = players - 1
 	var container = tests._ui._get_player_container(p)
@@ -382,7 +393,7 @@ func _panels(players: int):
 	var chosen: bool = provider_node.host_apply_intent(tests._ui, p, choose)
 	_t._check(chosen, "run parts: level-up choice applied")
 	var before: Array = _state.players_data.duplicate()
-	_change("level-up choice", ["p%d" % p])
+	_change("level-up choice (the held t with it)", ["p%d" % p, "t"])
 	_check_players("%d players, level-up choice" % players, before, false, p)
 	_end_stream()
 	provider_node.run_sender.close(provider_node.run_cache)
@@ -530,6 +541,18 @@ func _change(change: String, expected, optional := []) -> void:
 		_numbers.append([change, before, now, -1, -1, -1, -1])
 	else:
 		_numbers.append([change, before, now, host_before, host, client_before, client])
+
+
+# One check after a change of t alone under the panels, right after a state: nothing goes out
+# (RunCache.alone_msec).
+func _held(change: String) -> void:
+	_provider.run_cache._bumped_msec = OS.get_ticks_msec()
+	_stream.step(1.0)
+	var sent := _take()
+	_t._check(
+		sent.empty(),
+		"run parts: %s alone under the panels is held (%d sent)" % [change, sent.size()]
+	)
 
 
 # P1's store takes the body's parts and builds its run state (as a handler does on a change).

@@ -19,6 +19,7 @@ const MecaChoice := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const MecaDlc := preload("res://mods-unpacked/einfluffles-TogetherTests/meca_dlc.gd")
 const GearView := preload("res://mods-unpacked/einfluffles-TogetherTests/gear_view.gd")
 const Bodies := preload("res://mods-unpacked/einfluffles-TogetherTests/upgrades_change_bodies.gd")
+const Hold := preload("res://mods-unpacked/einfluffles-TogetherTests/upgrades_change_hold.gd")
 const NonFiniteTests := preload("res://mods-unpacked/einfluffles-TogetherTests/non_finite_tests.gd")
 const FocusTargets := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/ui/focus_targets.gd"
@@ -136,11 +137,16 @@ func _test_views() -> void:
 	_expect_view("panel revision")
 	_t._check(_sync._seqs[0] == seq + 1, "upgrades change: the revision did move")
 	_expect_run("gold (RunData.add_gold)", funcref(self, "_add_gold"))
-	_expect_run("a tracked value (RunData.add_tracked_value)", funcref(self, "_add_tracked"))
-	_expect_run("a mine laid by Bot-O-Mine (a pair's second value)", funcref(self, "_add_mine"))
+	var tracked := funcref(self, "_add_tracked")
+	Hold.expect_held(self, "a tracked value (RunData.add_tracked_value)", tracked, false)
+	var mine := funcref(self, "_add_mine")
+	Hold.expect_held(self, "a mine laid by Bot-O-Mine (a pair's second value)", mine, true)
+	Hold.rides(self)
+	Hold.mines(self)
 
 
-# The battle goes on under the panels: an item's counter moves the fingerprint, no miss.
+# The battle goes on under the panels: an item's counter moves the fingerprint, no miss. Alone it
+# waits for UpgradesSync.TRACKED_HOLD_MSEC (upgrades_change_hold.gd).
 func _add_tracked() -> void:
 	RunData.add_tracked_value(0, Keys.generate_hash("item_piggy_bank"), 1)
 

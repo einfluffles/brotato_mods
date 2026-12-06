@@ -34,6 +34,9 @@ const UpgradeOptions := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/upgrade_options.gd"
 )
 const CHECK_INTERVAL := 0.1
+# A change of the tracked values alone (part t) goes out at most this often (RunCache.alone_msec):
+# a pet like Bot-O-Mine counts a mine every 5 s under the panels, with several about once a second.
+const TRACKED_HOLD_MSEC := 5000
 const PENDING_TIMEOUT_SEC := 30.0
 const ITEM_KINDS := ["take", "discard", "ban"]
 # UpgradesUI._ready: container signal -> UpgradesUI handler (bound to the player index).
@@ -63,7 +66,7 @@ var battle_client: Node = null
 var focus_sync: Node = null
 var input_sync: Node = null
 var last_intent := {}  # client: the last decision sent
-var run_cache = RunCache.new("upgrades")  # host: the run state, serialized on change
+var run_cache = RunCache.new("upgrades", {"t": TRACKED_HOLD_MSEC})  # host: serialized on change
 var run_sender = null  # host: RunSender (sync/run_sender.gd), shared with ShopSync
 var run_store = null  # client: RunStore (sync/run_store.gd), shared with ShopSync
 

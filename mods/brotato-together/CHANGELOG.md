@@ -15,6 +15,10 @@ upload; three of them are marked where the upload may have differed.
   off it. When the weapon under the cursor is the one that goes, the cursor now follows the new
   weapon instead of jumping to the one next to it (with three or more copies it can stay on a
   copy that remains).
+- Online co-op: less data goes to the clients on the level-up panels late in a run when a pet
+  keeps counting there (such as Bot-O-Mine's mines). Such a count alone now goes out at most every
+  5 seconds instead of about every second, so an item's counter in a popup on those panels can be
+  up to 5 seconds behind. The shop and the next wave always get the exact count.
 
 ## 2026-12-05 15:47 UTC
 
