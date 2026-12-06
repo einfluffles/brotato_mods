@@ -110,16 +110,18 @@ static func rebuild_gear(ui: Node, container: Node, p: int, items := true) -> Ar
 # A PlayerGearContainer's rows after a run change, in place where sync_inventory applies, else
 # the game's set_data (set_weapons_data / set_items_data) with the cursor taken off the row first.
 # The level-up panels (rebuild_gear) and the shop (ShopSync._refresh_gear) share it. with_items
-# false: the weapons only. The caller handles a cursor or popup on an element freed here.
+# false: the weapons only. A cursor on an element freed here is taken off it first; the caller
+# puts it back (it noted the place before) and handles a popup opened from that element.
 static func sync_gear(gear: Node, emulator, weapons: Array, items: Array, with_items: bool) -> void:
-	if not sync_inventory(gear.weapons_container._elements, weapons, false, false):
+	if not sync_inventory(gear.weapons_container._elements, weapons, false, false, emulator):
 		_release(emulator, gear.weapons_container._elements)
 		gear.weapons_container.set_data("", Category.WEAPON, weapons)
 	gear._on_weapons_changed()  # what set_weapons_data does after it
 	# The items' sort inherits their row's neighbours: one may name a weapon element freed above.
 	_drop_dead_rows(gear)
-	if with_items and not sync_inventory(gear.items_container._elements, items, true, true):
-		_release(emulator, gear.items_container._elements)
+	var items_row = gear.items_container._elements
+	if with_items and not sync_inventory(items_row, items, true, true, emulator):
+		_release(emulator, items_row)
 		gear.set_items_data(items)
 
 
@@ -134,7 +136,10 @@ static func _release(emulator, inventory: Node) -> void:
 # items): the elements are matched by what they show, pointed at the new objects, only the
 # difference is instanced or freed, and the game's sorter orders them as after set_elements.
 # false where it does not apply (an empty inventory, a locked item): the caller sets the data.
-static func sync_inventory(inventory: Node, elements: Array, reverse: bool, first: bool) -> bool:
+# emulator: the row's cursor, taken off an element this frees while it is still in the tree.
+static func sync_inventory(
+	inventory: Node, elements: Array, reverse: bool, first: bool, emulator = null
+) -> bool:
 	if inventory.get_child_count() == 0:
 		return false
 	for element in elements:
@@ -181,6 +186,12 @@ static func sync_inventory(inventory: Node, elements: Array, reverse: bool, firs
 			nodes[i].item = item
 			_set_marks(nodes[i])
 		_set_count(nodes[i], entries[i][1])
+	# The cursor leaves before the tree does (only gone can hold it): the emulator clears its
+	# focus style through the focus base the element is in, and prints "Focus base not found"
+	# for an element out of the tree.
+	if emulator != null and is_child_of(emulator.focused_control, inventory):
+		if emulator.focused_control in gone:
+			emulator.focused_control = null
 	for node in left + gone:
 		inventory.remove_child(node)
 		node.queue_free()

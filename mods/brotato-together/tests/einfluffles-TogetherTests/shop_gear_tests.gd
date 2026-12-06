@@ -1,16 +1,21 @@
 extends Reference
 # The shop's weapons row (ui/shop_gear.gd, extensions/ui/coop_shop.gd and shop.gd): the Anvil's
-# upgrade at shop entry, the "WEAPONS (n/m)" label after a new weapon slot and a client's open
-# popup while its weapons row changes. entry() runs in the shop loopback suite and leaves a solo
-# shop behind; the rest runs in the local shop suite.
+# upgrade at shop entry, the "WEAPONS (n/m)" label after a new weapon slot, a client's open
+# popup while its weapons row changes and a weapon upgraded under a client's cursor
+# (gear_upgrade_tests.gd). entry() runs in the shop loopback suite and leaves a solo shop behind;
+# the rest runs in the local shop suite.
 
 const PISTOL := "weapon_pistol_1"
 const SMG := "weapon_smg_1"
 const ARM := "item_cybernetic_arm"
+const GearUpgradeTests := preload(
+	"res://mods-unpacked/einfluffles-TogetherTests/gear_upgrade_tests.gd"
+)
 const REMOTE := 1
 const DMG := 321  # last wave's damage of the weapons the Anvil may upgrade
 
 var _t: Node = null
+var _upgrade = GearUpgradeTests.new()  # kept alive across its yields
 var _added := {}  # instance id -> [element, its first inventory] as weakrefs, while a shop loads
 
 
@@ -206,7 +211,7 @@ static func client_anvil(s, host_weapons: Array) -> void:
 
 
 # Host, at the end: the own player (0) with one SMG ("own_single"), then with two ("own_pair"),
-# for client_popup. Its weapons are put back after.
+# for client_popup, and the states of GearUpgradeTests.host_shop. Its weapons are put back after.
 static func host_popup(s) -> void:
 	var weapons: Array = RunData.players_data[0].weapons
 	var kept: Array = weapons.duplicate()
@@ -216,13 +221,15 @@ static func host_popup(s) -> void:
 	s._capture("own_single")
 	RunData.add_weapon(smg, 0)
 	s._capture("own_pair")
+	GearUpgradeTests.host_shop(s)
 	weapons.clear()
 	weapons.append_array(kept)
 
 
 # Client: the own popup stays open on its SMG while the host's state brings a second one (a trade,
 # a purchase) and takes it again. Its buttons follow, as the game's own popup shows them when it
-# opens: Combine appears and goes, and a cursor on Combine when it goes lands on Cancel.
+# opens: Combine appears and goes, and a cursor on Combine when it goes lands on Cancel. Then a
+# weapon upgraded under the own cursor (GearUpgradeTests.shop).
 func client_popup(s, shop: Node):
 	yield(s._frames(1), "completed")
 	if not s._states.has("own_pair"):
@@ -267,6 +274,7 @@ func client_popup(s, shop: Node):
 	)
 	yield(s._tap("ui_cancel"), "completed")
 	t._check(not popup._focused, "(Cancel closes the own popup)")
+	yield(_upgrade.shop(s, shop), "completed")
 	s._receive(s._states.remote_armed if s._states.has("remote_armed") else s._states.start)
 	yield(s._frames(2), "completed")
 

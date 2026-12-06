@@ -10,8 +10,9 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
-- Online co-op: on a client, a weapon upgraded or combined in the shop or on the level-up screen
-  shows its new tier's background in the weapons row right away, not only after the next wave.
+- Online co-op: on a client, a weapon upgraded or combined with the cursor on it (in the shop or
+  on the level-up screen) shows its new tier's background once the cursor moves on, not its old
+  tier's until the next wave.
 
 ## 2026-12-05 15:47 UTC
 
