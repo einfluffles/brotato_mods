@@ -3,9 +3,15 @@ extends Node
 
 const DIR := "res://mods-unpacked/einfluffles-EndlessTests/"
 const SUITES := [
-	"settings", "together", "economy", "pool", "together_economy", "loot", "ui", "together_ui", "l10n"
+	"settings", "together", "economy", "pool", "together_economy", "loot", "ui", "together_ui", "l10n",
+	"late_load"
 ]
+# Run only when named, in no line of shards.txt (heavy): the together suite's line loads
+# brotato:together, so tools/check.sh -s together,late_load mods/brotato-endless
+
+const OPT_IN := ["late_load"]
 const WATCHDOG_SEC := 120.0
+const SLOW_SUITES := {"late_load": 300.0}  # extra watchdog seconds
 const TOGETHER := "/root/ModLoader/einfluffles-BrotatoTogether"
 const FIRST_DEVICE := 1  # device 0 is the keyboard to CoopService
 const LAST_RULES := "user://einfluffles-BrotatoEndless/last_rules.json"
@@ -13,6 +19,7 @@ const LAST_RULES := "user://einfluffles-BrotatoEndless/last_rules.json"
 var _failures := []
 var _suite = null  # the running suite's object, kept alive across its yields
 var _last_rules = null  # the remembered choice before the tests (null: none)
+var _deadline := 0  # msec; on the wall clock: late_load speeds up the game's time
 
 
 func _init() -> void:
@@ -27,9 +34,13 @@ func _ready() -> void:
 func _run() -> void:
 	yield(get_tree().create_timer(1.0), "timeout")
 	print("MOD-TESTS: START")
-	get_tree().create_timer(WATCHDOG_SEC).connect("timeout", self, "_on_watchdog")
+	var suites := _selected_suites()
+	var limit := WATCHDOG_SEC
+	for suite in suites:
+		limit += SLOW_SUITES.get(suite, 0.0)
+	_deadline = OS.get_ticks_msec() + int(limit * 1000)
 	_last_rules = _read(LAST_RULES)
-	for suite in _selected_suites():
+	for suite in suites:
 		var started := OS.get_ticks_msec()
 		_suite = load(DIR + suite + "_tests.gd").new()
 		yield(_suite.run(self), "completed")
@@ -44,7 +55,7 @@ func _selected_suites() -> Array:
 		wanted.append(entry.strip_edges())
 	var selected := []
 	for suite in SUITES:
-		if wanted.empty() or suite in wanted:
+		if suite in wanted or wanted.empty() and not suite in OPT_IN:
 			selected.append(suite)
 	for suite in wanted:
 		check(suite in SUITES, "suite %s exists" % suite)
@@ -155,12 +166,15 @@ func info(text: String) -> void:
 	print("  info: " + text)
 
 
-func _on_watchdog() -> void:
-	check(false, "watchdog: tests did not finish within %d s" % WATCHDOG_SEC)
-	_finish()
+func _process(_delta: float) -> void:
+	if _deadline > 0 and OS.get_ticks_msec() > _deadline:
+		_deadline = 0
+		check(false, "watchdog: tests did not finish in time")
+		_finish()
 
 
 func _finish() -> void:
+	_deadline = 0
 	_restore(LAST_RULES, _last_rules)
 	print("MOD-TESTS: %s" % ("PASS" if _failures.empty() else "FAIL %s" % [_failures]))
 	get_tree().quit(0 if _failures.empty() else 1)
