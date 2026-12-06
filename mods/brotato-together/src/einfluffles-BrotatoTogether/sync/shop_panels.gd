@@ -257,7 +257,8 @@ func _apply_player_locks(shop: Node, p: int, flags: Array) -> void:
 # The rows keep every element that shows the same (UpgradesGear.sync_inventory), so a cursor on
 # one stays, and so does the popup opened from one (its buttons, another mod's menu in it). Only
 # when that element is gone does the popup close; the cursor then goes to the element at its place.
-# A cursor (not a popup) on a weapon upgraded or combined goes on with it, as the game's combine.
+# A cursor (not a popup) on the element an upgrade or combine takes goes on with the new weapon
+# (UpgradesGear.follows).
 # items false: only p's other parts changed, its weapons new objects of the same weapons or kept
 # (the elements and an open popup are pointed at them, as a shop intent names them).
 func _refresh_gear(shop: Node, p: int, items := true) -> void:

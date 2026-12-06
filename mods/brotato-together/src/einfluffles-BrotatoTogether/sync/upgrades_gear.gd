@@ -178,11 +178,14 @@ static func sync_inventory(
 	var cursor = _cursor_in(emulator, gone)
 	var follow := -1  # the entry the cursor's element shows next
 	if cursor != null:
-		follow = _follow_entry(cursor.item, entries, nodes)
 		# Off while in the tree: the emulator clears its focus style through the focus base the
 		# element is in (it prints "Focus base not found" for one out of the tree). That also
 		# puts back the old item's background before set_element paints the new one.
 		emulator.focused_control = null
+		# Still styled (another emulator's focus on it too): freed, so no old background comes
+		# back through the new item.
+		if not cursor.has_meta(FOCUS_SAVED):
+			follow = _follow_entry(cursor.item, entries, nodes)
 		if follow >= 0:
 			gone.erase(cursor)
 			nodes[follow] = cursor
@@ -216,8 +219,8 @@ static func sync_inventory(
 	inventory.queue_set_focus_neighbours()
 	inventory.emit_signal("need_to_sort_inventory")
 	if follow >= 0:
-		# As the game's BaseShop._focus_new_weapon_element after a combine: the cursor stays on
-		# the weapon upgraded or combined under it, and the emulator saves the new styles.
+		# Like the game's BaseShop._focus_new_weapon_element after a combine: the cursor stays on
+		# the weapon its element now shows, and the emulator saves the new styles.
 		emulator.focused_control = cursor
 	return true
 
@@ -238,7 +241,11 @@ static func _follow_entry(old, entries: Array, nodes: Array) -> int:
 
 
 # Whether a cursor on an element of old goes on with new when old goes: the same item shown
-# otherwise (cursed now), or the same weapon at another tier (an upgrade, a combine).
+# otherwise (cursed now), or the same weapon at another tier (an upgrade, a combine). Only the
+# element that goes is followed: with three or more copies the surviving entries keep the first
+# elements (child order), so a cursor on one of those stays on its copy. A weapon that leaves in
+# the same state as another tier of it arrives (sold, another bought) is followed too: rare, and
+# the cursor is then on that weapon's new element.
 static func follows(old, new) -> bool:
 	if old == null or new == null:
 		return false

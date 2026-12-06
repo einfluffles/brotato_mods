@@ -9,14 +9,19 @@ const UpgradesGear := preload(
 const KNIFE := "weapon_knife_1"
 const KNIFE_UP := "weapon_knife_2"
 const SMG := "weapon_smg_1"
-# The own player's weapons in host_shop's states: two knives that combine, then the weapon gone.
+# The own player's weapons in host_shop's states: two knives that combine, then the weapon gone;
+# three knives, two of which combine.
 const SHOP_STATES := {
 	"own_knife": [KNIFE, KNIFE, SMG],
 	"own_knife_up": [KNIFE_UP, SMG],
 	"own_knife_gone": [SMG],
+	"own_three": [KNIFE, KNIFE, KNIFE, SMG],
+	"own_three_up": [KNIFE, SMG, KNIFE_UP],
 }
 
-var _exits_on_cursor := 0  # watched elements that left the tree with the cursor still on them
+# Watched elements (weakrefs) that left the tree with the cursor still on them. The game's sort
+# takes every element out and adds it again, so only one not back (freed) counts: _left().
+var _exits_on_cursor := []
 
 
 # A weapon upgraded under the cursor: the cursor stays on it and its element shows the new tier's
@@ -69,10 +74,11 @@ static func host_shop(s) -> void:
 
 # Client: the same in the own shop panel (ShopPanels._refresh_gear), the host's states bringing a
 # combine of the knife under the cursor (as after the own Combine: the popup closed, the cursor
-# back on the knife), then the weapon gone. The caller puts back its weapons with the next state.
+# back on the knife), then the weapon gone. Then three knives, two of which combine, with the
+# cursor on the first copy. The caller puts back its weapons with the next state.
 func shop(s, shop: Node):
 	yield(s._frames(1), "completed")
-	if not s._states.has("own_knife_gone"):
+	if not s._states.has("own_three_up"):
 		return
 	var t: Node = s._t
 	var emulator = Utils.get_focus_emulator(0, shop)
@@ -89,6 +95,26 @@ func shop(s, shop: Node):
 		s._receive(s._states.own_knife_gone)
 		_check_gone(t, emulator, row, at, "shop")
 		yield(s._frames(2), "completed")
+	yield(_three_copies(s, emulator, row), "completed")
+
+
+# Only the element that goes is followed: the surviving knife takes the first knife element
+# (UpgradesGear.follows), so a cursor on it stays on that copy. The client cannot tell its own
+# combine from another copy upgraded (the Anvil, a trade), so the cursor is left there.
+func _three_copies(s, emulator, row: Node):
+	var t: Node = s._t
+	s._receive(s._states.own_three)
+	yield(s._frames(2), "completed")
+	if not _focus(t, emulator, row, KNIFE, "shop, three knives"):
+		return
+	var first = emulator.focused_control
+	s._receive(s._states.own_three_up)
+	var label := "shop, three knives: a cursor on the first copy stays on it"
+	_check_on(t, emulator, row, KNIFE, label)
+	t._check(emulator.focused_control == first, "%s (the same element)" % label)
+	yield(s._frames(2), "completed")
+	_check_shown(t, emulator, row, "shop, three knives")
+	t._check(_shows_own_tier(first), "%s, and it shows its own tier once the cursor left" % label)
 
 
 static func _set_weapons(t: Node, ids: Array) -> void:
@@ -109,27 +135,43 @@ func _focus(t: Node, emulator, row: Node, id: String, what: String) -> bool:
 	)
 	if element == null:
 		return false
-	_exits_on_cursor = 0
-	element.connect("tree_exiting", self, "_on_tree_exiting", [element, emulator])
+	_exits_on_cursor.clear()
+	# A followed element is watched already.
+	if not element.is_connected("tree_exiting", self, "_on_tree_exiting"):
+		element.connect("tree_exiting", self, "_on_tree_exiting", [element, emulator])
 	return true
 
 
 func _on_tree_exiting(element: Node, emulator) -> void:
 	if emulator.focused_control == element:
-		_exits_on_cursor += 1
+		_exits_on_cursor.append(weakref(element))
+
+
+# Watched elements that left the tree with the cursor on them and are not back in it.
+func _left() -> int:
+	var count := 0
+	for ref in _exits_on_cursor:
+		var element = ref.get_ref()
+		if element == null or element.is_queued_for_deletion() or not element.is_inside_tree():
+			count += 1
+	return count
 
 
 # After the upgrade or combine: the cursor is on the upgraded weapon, as the game's combine
 # focuses the new weapon (BaseShop._focus_new_weapon_element).
 func _check_followed(t: Node, emulator, row: Node, what: String) -> void:
+	var label := "%s: the cursor stays on the weapon upgraded or combined under it" % what
+	_check_on(t, emulator, row, KNIFE_UP, label)
+
+
+# The cursor on a live element of id in row, and no watched element left the tree with it.
+func _check_on(t: Node, emulator, row: Node, id: String, label: String) -> void:
 	var control = emulator.focused_control
 	var live: bool = is_instance_valid(control) and not control.is_queued_for_deletion()
 	t._check(
-		live and control.is_inside_tree() and control.get_parent() == row and _exits_on_cursor == 0
-		and control.item.my_id == KNIFE_UP,
-		"%s: the cursor stays on the weapon upgraded or combined under it (%s)" % [
-			what, control.item.my_id if live and control.get("item") != null else "none"
-		]
+		live and control.is_inside_tree() and control.get_parent() == row and _left() == 0
+		and control.item.my_id == id,
+		"%s (%s)" % [label, control.item.my_id if live and control.get("item") != null else "none"]
 	)
 
 
@@ -139,13 +181,19 @@ func _check_shown(t: Node, emulator, row: Node, what: String) -> void:
 	var upgraded = _element_of(row, KNIFE_UP)
 	emulator.focused_control = upgraded
 	emulator.focused_control = _element_of(row, SMG)
-	var shown = upgraded.get_stylebox("normal").bg_color if upgraded != null else null
-	if upgraded != null:
-		upgraded.update_background_color()  # what the element shows of its item
 	t._check(
-		upgraded != null and shown == upgraded.get_stylebox("normal").bg_color,
+		_shows_own_tier(upgraded),
 		"%s: a weapon upgraded under the cursor shows its new tier once the cursor leaves" % what
 	)
+
+
+# Whether element's background is the one its item gives it.
+static func _shows_own_tier(element) -> bool:
+	if not is_instance_valid(element):
+		return false
+	var shown: Color = element.get_stylebox("normal").bg_color
+	element.update_background_color()  # what the element shows of its item
+	return shown == element.get_stylebox("normal").bg_color
 
 
 # After the weapon went: its element left the tree without the cursor (else the emulator clears
@@ -153,7 +201,7 @@ func _check_shown(t: Node, emulator, row: Node, what: String) -> void:
 # cursor is on the live element at its place.
 func _check_gone(t: Node, emulator, row: Node, at: int, what: String) -> void:
 	t._check(
-		_exits_on_cursor == 0,
+		_left() == 0,
 		"%s: the cursor leaves a gone weapon's element before the tree does" % what
 	)
 	var control = emulator.focused_control
