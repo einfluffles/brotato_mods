@@ -899,7 +899,9 @@ have changed:
   the option each panel processes, its crate item, rerolls and done). Fingerprints compare with
   a NaN equal to a NaN (`RunCache.same_values`): a NaN xp would else make every check serialize.
 - **Force.** The check after an applied intent (`force()`) and after `peer_ready` serializes in any
-  case.
+  case. `force_change()` is for another mod that changes a run state field of its own on purpose
+  (brotato:endless++'s rules in the wave-20 shop): the fingerprint cannot see it, and what the
+  check finds is sent without counting a miss.
 - **Safety net.** Every second, while a peer is ready, the run is serialized without `JSON.print`
   and the dictionary's `hash()` is compared. A change found while the fingerprint stayed the same (a
   stat or effect written directly, for example by another mod) is logged as a warning and sent. The
