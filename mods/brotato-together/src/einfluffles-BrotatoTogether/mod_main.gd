@@ -18,6 +18,7 @@ const EXTENSIONS := [
 	"extensions/singletons/sound_manager.gd",
 	"extensions/singletons/sound_manager_2d.gd",
 	"extensions/singletons/utils.gd",
+	"extensions/singletons/generation_zone_manager.gd",
 	"extensions/entities/brachiosaurus_foot.gd",
 	"extensions/entities/stay_edges_of_map_movement_behavior.gd",
 	"extensions/weapons/fireball.gd",

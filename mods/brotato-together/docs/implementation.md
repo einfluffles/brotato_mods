@@ -499,7 +499,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: a bonus kill in player 1's area as `Enemy.die` signals it (the poacher mark at the kill and the area's flash, then the area moves), `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels`, `background` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: a bonus kill in player 1's area as `Enemy.die` signals it (the poacher mark at the kill and the area's flash, then the area moves), `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`), `background`: the run's background by name (`bg_jungle_1`, any case) from the next wave on, with its decor. Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -2728,6 +2728,39 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   `ZoneService.forbidden_circles` is cleared before that (`Hole._ready` is the only thing that adds
   circles). The swap only takes a child whose scene is one of the spawner's layouts, and it runs
   before any puddle puppet exists. A mid-wave resync keeps the layout.
+- **Zone decor** (`sync/zone_layout.gd`). The jungle backgrounds' `structures_generation` (ferns,
+  trees, rocks, mushrooms) is placed by `GenerationStructureZoneManager._generate_all_structures`
+  from `main._ready`, with the global random generator (`shuffle`, `rand_range`, `pick_random`),
+  so every machine drew its own. The host picks a seed when the battle scene enters its tree (its
+  `_on_node_added`, before `_ready`) and sends it in `BATTLE_START` (`zone_seed`); the client
+  stores it before it loads the scene. The extension of `generation_zone_manager.gd` seeds the
+  generator with it, generates, then calls `randomize()`, and logs the decor's count and a hash of
+  places and textures, sorted ("Zone decor from seed"; a structure spawned on the ground is
+  regrouped by texture instance id), the same on host and client. It also numbers the ferns among
+  the entities in generation order (`ZoneLayout.FERN_META`, at most 4096), alike on every machine;
+  ferns of a structure spawned on the ground (none in the base game) get no number, since the
+  ground's regrouping by texture instance id differs per machine. A battle the host started
+  without a ready peer has no seed (a client joining it places its own decor).
+- **Trampled ferns** (`sync/undergrowth.gd`). A fern (`SpriteDestructible`) stands in the
+  entities' YSort, drawn over the consumables, until a body on a layer its area watches (mask
+  2694: players 2, enemies 4, holes 128, pets 512, structures 2048) enters it: `destroy_sprite`
+  swaps in a flattened sprite and moves it into `_tile_map`. Puppets have no layers, so on a
+  client only the holes flattened ferns and fruit lay under upright ones. `puppetize` keeps a
+  body's layer as meta (`PuppetEntity.LAYER_META`); 30 times a second (booked with the entities
+  in the client report) the client checks the puppets and its players against the upright ferns
+  (a 64 px grid) and flattens one that a body reaches: the fern's circle plus the body's
+  `_collision` reach (a circle's radius, a capsule's radius plus half its height, a rectangle's
+  longer half; 16 px without one). Bodies without a layer (projectiles, pickups, trees) return
+  first. A fern a hole flattens (the game's own `body_entered`) leaves the count at once; the
+  checks stop only when none stands, which is rare (ferns at the map's edge are seldom reached).
+  No bytes. Trees (neutrals, layer 1) flatten nothing, as on the host.
+- **Ferns flattened before a client came in.** With its seed, a `BATTLE_START` names the ferns the
+  host has flattened (`zone_flat`: the numbers of the ferns in the host's `_tile_map` whose area
+  has stopped, read when the body is built, nothing kept). A client that joins or resyncs
+  mid-wave lays them down when its scene is ready (`Undergrowth.setup`), or at once when it is
+  already in the battle (`lay_down`).
+  Numbers are taken only with a seed; of the first 4096 entries, any that is no integer below
+  4096 is skipped. A resync that comes while the scene still loads replaces the list setup uses.
 - **Dig sites.** `DigSiteSceneEffectBehavior._ready` (archaeologist, the dig site item) places them
   at random in main's `_dig_sites_container` (`%DigSites`, game 1.2.0.6; `_gpe_container` before),
   on every machine. The client frees its own in `client_scene_ready`. The host's are static

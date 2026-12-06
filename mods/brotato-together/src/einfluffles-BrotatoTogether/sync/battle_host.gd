@@ -37,6 +37,7 @@ const Facing := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fa
 const Puddles := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/puddles.gd")
 const PetWeapons := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/pet_weapons.gd")
 const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
+const ZoneLayout := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/zone_layout.gd")
 const FxHost := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_host.gd")
 const HostReport := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/host_report.gd")
 const SnapshotBudget := preload(
@@ -113,6 +114,8 @@ var _report = HostReport.new()  # telemetry lines in the host's log
 var _budget = SnapshotBudget.new()  # which positions a snapshot carries
 var _run_cache = RunCache.new("battle")  # the run of the BATTLE_START being sent, in parts
 var _entry_id := 0  # the battle scene whose entry _run_cache holds the run of (0: none)
+var _zone_seed := -1  # the decor seed (sync/zone_layout.gd) of the battle scene _zone_scene
+var _zone_scene := 0  # its instance id
 
 
 func setup(netplay_session: Node, remote_input: Node) -> void:
@@ -267,6 +270,9 @@ func _on_node_added(node: Node) -> void:
 		_run_cache.clear()
 		_run_cache.refresh(self)
 		_entry_id = node.get_instance_id()
+		_zone_scene = _entry_id
+		_zone_seed = ZoneLayout.new_seed()
+		ZoneLayout.set_seed(_zone_seed)  # for this scene's _ready
 		node.connect("ready", self, "_watch_fx", [node], CONNECT_ONESHOT)
 
 
@@ -317,7 +323,7 @@ func _battle_start_body() -> Dictionary:
 		_run_cache.clear()
 		_run_cache.refresh(self)
 	_entry_id = 0
-	return {
+	var body := {
 		"battle_id": _battle_id,
 		"run": _run_cache.all(),
 		"types": types_by_idx,
@@ -325,6 +331,15 @@ func _battle_start_body() -> Dictionary:
 		"holes": BattleScene.hole_layout(_main),
 		"weapon_slots": _battle_scene.start_slots(_main),
 	}
+	# None when the battle started without a ready peer: its decor was placed at random.
+	if is_instance_valid(_main) and _zone_scene == _main.get_instance_id():
+		body["zone_seed"] = _zone_seed
+		# A client that joins (or resyncs) mid-wave lays these down too: read from the scene
+		# when the body is built, nothing kept.
+		var flat := ZoneLayout.flattened(_main)
+		if not flat.empty():
+			body["zone_flat"] = flat
+	return body
 
 
 func _on_peer_ready(steam_id: int) -> void:

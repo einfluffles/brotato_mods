@@ -622,7 +622,7 @@ func _cmd_stall(command: Dictionary):
 
 # Test settings of the game's own DebugService (host): invulnerable, wave_sec (the next waves'
 # length), and in a run xp, gold and weapons for every player, dig sites and hunting areas
-# (_debug_dig_sites).
+# (_debug_dig_sites), the background (_set_background).
 func _cmd_debug(command: Dictionary):
 	yield(get_tree(), "idle_frame")
 	var applied := {}
@@ -648,10 +648,15 @@ func _cmd_debug(command: Dictionary):
 		applied["weapons"] = given
 	_debug_dig_sites(command, applied)
 	_debug_panels(command, applied)
+	if command.has("background"):
+		var found := _set_background(str(command.background))
+		if found == "":
+			return ["no background '%s'" % command.background, {}]
+		applied["background"] = found
 	if applied.empty():
 		var names := (
 			"invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, poacher_zones, poach, go,"
-			+ " panels"
+			+ " panels, background"
 		)
 		return ["nothing to set (%s)" % names, {}]
 	return ["", applied]
@@ -719,6 +724,16 @@ func _debug_dig_sites(command: Dictionary, applied: Dictionary) -> void:
 			if not scene._player_pressed_go_button[p]:
 				scene._on_GoButton_pressed(p)
 		applied["go"] = true
+
+
+# debug's background: the run's background (its name, e.g. bg_jungle_1, any case) from the next
+# wave on, with its decor (the jungle's ferns). Returns the name, "" for none of that name.
+func _set_background(name: String) -> String:
+	for background in ItemService.backgrounds:
+		if background.name.to_lower() == name.to_lower():
+			RunData.current_background = background
+			return background.name
+	return ""
 
 
 # weapons: ids (an array, or one string with commas), added to every player's run and, in a wave,

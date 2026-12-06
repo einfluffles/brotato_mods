@@ -5,6 +5,7 @@ extends Reference
 
 const FLASH_TIMER := "FlashTimer"
 const HEALTH_META := "brotato_together_health"  # Pose.HEALTH_META (pose.gd preloads this file)
+const LAYER_META := "brotato_together_layer"  # a body's layer before puppetize (Undergrowth)
 # Type tag of a spawn marker -> the entity type that decides its colour and sprite.
 const BIRTH_CHARMED := "birth_charmed"
 const BIRTH_TAGS := {
@@ -20,6 +21,8 @@ static func puppetize(node: Node) -> void:
 	_pause_timers(node)  # e.g. enemy retargeting timers would run AI code without a spawner
 	if node is RigidBody2D:
 		node.mode = RigidBody2D.MODE_STATIC
+	if node is PhysicsBody2D and node.collision_layer != 0:  # a pooled puppet keeps its first
+		node.set_meta(LAYER_META, node.collision_layer)
 	if node is CollisionObject2D:
 		node.collision_layer = 0
 		node.collision_mask = 0
