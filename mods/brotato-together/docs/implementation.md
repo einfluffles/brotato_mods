@@ -88,7 +88,7 @@ These facts explain many design choices below. They are stated here once.
 | INPUT `seq` | The number of an `INPUT` message, one per physics step. The snapshot's input ack refers to it. |
 | run state | The game's serialized run (`ProgressData.get_run_state()`), the same data a save file holds. |
 | run part | A piece of the run state: `c` (common), `s` (the shop's own fields), `t` (tracked item effects), `g<p>` (gear of player p: weapons and items), `p<p>` (the rest of player p). |
-| run cache, fingerprint, `rev` | `sync/run_cache.gd` decides when the run must be serialized again. The fingerprint is a cheap value that every game mutation moves. `rev` rises when a part's id changes. |
+| run cache, fingerprint, `rev` | `sync/run_cache.gd` decides when the run must be serialized again. The fingerprint is a cheap value that every game mutation moves. `rev` rises when a part's id changes (on the level-up panels a change of `t` alone at most every 5 s, `alone_msec`). |
 | net id | The host's number for a mirrored battle node (u16). |
 | type table | Per battle, index to scene path. Snapshots name types by index. |
 | rest | An entity that has not moved for 4 snapshots. Its position is left out of most snapshots. |
@@ -776,7 +776,9 @@ positions on those controls.
 **Host.** A provider answers three calls:
 
 - `state_key(section)` returns a text, or "" when the section is inactive. It is checked every
-  interval and should be cheap.
+  interval and should be cheap. It covers everything the body depends on, with one exception: a
+  run part the run cache holds (the level-up panels' `t`, see the hold in
+  [Change detection](#change-detection-run-cache)).
 - `state_body(section)` is built only when something goes out.
 - `state_patch(section, steam_id)` (optional) is merged into a copy of the body per peer, for
   example `you`, the peer's own player index.
@@ -904,6 +906,26 @@ have changed:
   warning names what changed: `RunCache.miss_paths` and `RunParts.changed_paths` list the paths whose
   hash differs, 4 levels deep, at most 6 ("shop run state changed without a change of its
   fingerprint: g0.weapons[0].dmg_dealt_last_wave, p0.effects.stat_max_hp; sent").
+- **Hold** (`alone_msec`, since 2026-12-06). A screen's key starts with the cache's `rev`, and
+  `rev` rises when any part's id changes, so a change of one small part sends the whole view body
+  again. Under the level-up panels `t` moves on its own about once a second late in a run (pets
+  such as Bot-O-Mine count their mines while the battle goes on): in the two-player session of
+  2026-12-05 one panel screen of about 2.5 minutes sent 156 states, at least 142 of them for `t`
+  alone, 295 KB in all. `UpgradesSync` therefore makes its cache with `{"t": 5000}`
+  (`TRACKED_HOLD_MSEC`): when every part whose id changed is held, `parts` takes the new version at
+  once but `rev` rises only when 5 s have passed since its last rise. A held change that is due
+  bumps `rev` at the next check, also on the fingerprint's early return (the path of nearly every
+  check). Any other change bumps `rev` at once and the held part goes with it. Since `parts`
+  always holds the newest `t`, every state that goes out for another reason (a view change, a
+  choice, a resend, a resync) carries it, and the next screen (the shop's first state,
+  `BATTLE_START`) gives the client the host's exact `t` (`upgrades_change_hold.gd`). At most one
+  state per 5 s is for `t` alone, so a popup's tracking line (the only reader of `t` on a client
+  there) is at most 5 s old. The 5 s is one mine per pet. This is the one exception to the state
+  stream's rule that the key covers everything its body depends on: a held `t` changes the body
+  before the key, which does no harm because a client goes by part ids, not revisions. The shop
+  and `BATTLE_START` hold nothing (default `{}`): in the shop `t` moves with rerolls and purchases
+  (Spyglass, Coupon), which send a state anyway. The run state replay calls `update` without a
+  hold, so its numbers are as before.
 
 The cache keeps bytes and ints only (and, once a patch needs it, a part's decoded value). It is
 dropped when its screen closes and on `lobby_left`.
@@ -967,14 +989,19 @@ run change sends only the parts of the run that changed, and only to peers that 
 Ids are content hashes, so parts carry over between screens: the shop's first state after the panels
 sends little more than `c` and `s`. A purchase sends `s`, `p<p>` and `g<p>`, a paid reroll `s` and
 `p<p>`, a lock `s`, a level-up choice `p<p>` only, and a tracked value (a mine laid by the
-Bot-O-Mine pet under the level-up panels) `t` only. Either of the first two also sends `t` when an
+Bot-O-Mine pet under the level-up panels) `t` only, there at most every 5 s or with the next other
+state (see the hold in [Change detection](#change-detection-run-cache)). Either of the first two also sends `t` when an
 item counts what it saved (coupon, spyglass), and a purchase `c` when it completes a challenge.
 Until 2026-11-22 `s` and `t` were in `c`, and `c` (with every player's offered items) went out
 with nearly every shop state.
 
 When the shop or the panels close, the host logs one line per screen, for example "Shop 40: 28
-states, 20 with run parts (501.9 KB: c 11, g0 5, ...), 8 view only (5.3 KB), largest 110.5 KB"
-(`RunSender.close`).
+states, 20 with run parts (501.9 KB: c 11, g0 5, ...), 8 view only (5.3 KB), largest 110.5 KB
+(c 800 B whole, s 304 B whole, t 748 B patch, g0 2.1 KB whole, ..., bases 11.0 KB, view 528 B)"
+(`RunSender.close`). Since 2026-12-06 the parentheses after "largest" name what that state was
+made of: each part with its bytes (`var2bytes`) and whether it went whole or as a patch, the base
+checks, and the view body. The part ids make up the rest. The session of 2026-12-05 had level-up
+states of 13 to 16 KB that the total alone could not explain.
 
 ### Run state pipeline
 
@@ -3497,7 +3524,9 @@ per-player item popup toggle.
 The key is the run cache's `rev` plus the text of the panels (`capture` from `_old_upgrades`,
 `_level`, `_reroll_price`, `_item_data`, `_checkmark_group`; `seqs`, `pages`, golds, meca rolls,
 open popups, `kinds`, battle id). The run travels in parts as in the shop. A run change alone (gold or a fruit
-still flying in) is sent too.
+still flying in) is sent too. A change of the tracked values alone (`t`, a pet counting its mines)
+goes out at most every 5 s, or with the next state sent for another reason
+(`TRACKED_HOLD_MSEC`, see the hold in [Change detection](#change-detection-run-cache)).
 
 **Client.** `apply_state` returns false until the state's battle is the puppet's and its scene is
 ready. `battle_entered` calls `retry()`. The client re-implements `show_upgrades_for_level` without
@@ -4984,6 +5013,7 @@ lower bound.
 | 2026-11-21 | two players, 47 waves | a client lags from the crate item to the level-up page (issue #110); one frame of 50 to 64 ms per wave end and shop, its only mark "apply 2" (the store's parse and deserialize and the panels had none) | kept items, gear in place, marks for every section's run and the level-up panels (0d1ccb3) |
 | 2026-11-22 (log read) | two players, endless to wave 38 | a client's shop frames of 50 ms or more track the gear parts sent (`g`): 20 to 34 per shop from wave 33, up to 169 ms at wave 36; states with only `c` and `p` (rerolls, locks) stayed under 50 ms. The shop still rebuilt every gear element of a changed player. | shop gear in place, the "shop panels" mark (d5db093) |
 | 2026-11-22 | two players, endless to wave 38 | 198 fingerprint misses, all on the level-up panels from wave 18 on, all `c.tracked_item_effects[1].item_bot_o_mine`: the Bot-O-Mine pet lays mines while the panels show | the fingerprint covers `tracked_item_effects` |
+| 2026-12-05 (evening, host log) | two players, two runs | level-up panels of battle 26: 156 states, 295.4 KB, `t` in 152 of them and at least 142 for `t` alone (1.2 to 1.9 KB each, mostly the view body). All level-up screens of run 1: 792 states, 1946.6 KB, `t` in 530. Largest level-up states 13.5 to 16.0 KB, not explained by the log line. | the hold of `t` on the panels and the parts of the largest state in the log line |
 | 2026-11-17 or earlier (fix 055222f) | a real session, late endless waves | client frames of 100 to 205 ms during the level-up panels | per-player rebuild |
 | 2026-11-16 or earlier (fix 1ceb422) | online session | a client crashed natively on the level-up gear page after a run change | [Freed controls under a cursor](#freed-controls-under-a-cursor) |
 | 2026-11-17 or earlier (fix ec3c80b) | online endless run, wave 36 | the host crashed natively when the co-op shop opened | [Axolotl crash](#axolotl-crash) |

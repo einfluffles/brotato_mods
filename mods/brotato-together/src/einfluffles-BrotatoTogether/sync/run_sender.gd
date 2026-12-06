@@ -34,7 +34,8 @@ const MAX_NEED_KEYS := 64  # keys in one RUN_NEED
 const MAX_ID_LENGTH := 128  # characters of an item id a peer asks for in full
 const NEED_LOG_MSEC := 10000  # one RUN_NEED warning per peer in this time
 
-# screen label -> {states, run_states, run_bytes, view_bytes, largest, patches, parts {key: count}}
+# screen label -> {states, run_states, run_bytes, view_bytes, largest, largest_of (its parts as
+# text), patches, parts {key: count}}
 var stats := {}
 var needs := 0  # parts peers asked for again
 var gear_ids = null  # the host's RunGearIds (RunPipeline.host_gear_ids())
@@ -81,6 +82,7 @@ func run_for(steam_id: int) -> Dictionary:
 	var has := {}
 	var bases := {}
 	var patches := 0
+	var sizes := []  # [key, bytes, patched] of each part sent and of the bases, for the counters
 	var had: Dictionary = _sent.get(steam_id, {})
 	var whole: Dictionary = _whole.get(steam_id, {})
 	var label := ""
@@ -101,9 +103,11 @@ func run_for(steam_id: int) -> Dictionary:
 			else:
 				part = {"size": form.size, "data": form.data}
 			parts[key] = part
+			sizes.append([key, var2bytes(part).size(), part.has("base")])
 	var run := {"ids": ids, "parts": parts}
 	if not bases.empty():
 		run["bases"] = bases
+		sizes.append(["bases", var2bytes(bases).size(), false])
 	if parts.empty() and not ids.empty() and had.size() == ids.size():
 		run = {}  # what the peer was last sent: the client takes its last ids
 	_offers[steam_id] = {
@@ -112,6 +116,7 @@ func run_for(steam_id: int) -> Dictionary:
 		"has": has,
 		"keys": parts.keys(),
 		"patches": patches,
+		"sizes": sizes,
 		"bases": bases.keys(),
 		"bytes": var2bytes(run).size(),
 		"frame": Engine.get_idle_frames(),
@@ -248,7 +253,7 @@ func summary(label: String) -> String:
 	for key in screen.parts:
 		parts.append("%s %d" % [key, screen.parts[key]])
 	return (
-		"%d states, %d with run parts (%s: %s; %d patches), %d view only (%s), largest %s"
+		"%d states, %d with run parts (%s: %s; %d patches), %d view only (%s), largest %s (%s)"
 		% [
 			screen.states,
 			screen.run_states,
@@ -258,6 +263,7 @@ func summary(label: String) -> String:
 			screen.states - screen.run_states,
 			_size(screen.view_bytes),
 			_size(screen.largest),
+			screen.largest_of,
 		]
 	)
 
@@ -365,12 +371,14 @@ func _count(offer: Dictionary, view_bytes: int) -> void:
 	if not stats.has(offer.label):
 		stats[offer.label] = {
 			"states": 0, "run_states": 0, "run_bytes": 0, "view_bytes": 0, "largest": 0,
-			"patches": 0, "parts": {},
+			"largest_of": "", "patches": 0, "parts": {},
 		}
 	var screen: Dictionary = stats[offer.label]
 	var bytes: int = offer.bytes + view_bytes
 	screen.states += 1
-	screen.largest = int(max(screen.largest, bytes))
+	if bytes > screen.largest:
+		screen.largest = bytes
+		screen.largest_of = _parts_text(offer.sizes, view_bytes)
 	if offer.keys.empty():
 		screen.view_bytes += bytes
 		return
@@ -379,6 +387,16 @@ func _count(offer: Dictionary, view_bytes: int) -> void:
 	screen.patches += offer.patches
 	for key in offer.keys:
 		screen.parts[key] = screen.parts.get(key, 0) + 1
+
+
+# "c 2.1 KB patch, p0 4.2 KB whole, bases 312 B, view 1.9 KB": what a state's bytes were.
+static func _parts_text(sizes: Array, view_bytes: int) -> String:
+	var texts := []
+	for entry in sizes:
+		var form := "" if entry[0] == "bases" else (" patch" if entry[2] else " whole")
+		texts.append("%s %s%s" % [entry[0], _size(entry[1]), form])
+	texts.append("view %s" % _size(view_bytes))
+	return ", ".join(PoolStringArray(texts))
 
 
 static func _size(bytes: int) -> String:
