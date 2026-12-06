@@ -525,12 +525,12 @@ func _apply_input(steam_id: int, body) -> void:
 	var previous: PoolVector2Array = body[6]
 	for i in previous.size():
 		# Usually already queued from its own packet; else it was lost or is late.
-		if _queue_movement(state, body[0] - previous.size() + i, previous[i].clamped(1.0)):
+		if _queue_movement(state, body[0] - previous.size() + i, previous[i].limit_length(1.0)):
 			state.filled += 1
-	_queue_movement(state, body[0], body[1].clamped(1.0))
+	_queue_movement(state, body[0], body[1].limit_length(1.0))
 	if body[0] <= state.seq:
 		return  # stale / reordered: its movement may still be due, its buttons and aim are old
-	var aim: Vector2 = body[2].clamped(1.0)
+	var aim: Vector2 = body[2].limit_length(1.0)
 	VirtualDevices.set_axis_pair(
 		VirtualDevices.action("rjoy_left", device),
 		VirtualDevices.action("rjoy_right", device),
