@@ -107,7 +107,10 @@ Rules for the code, so brotato:together stays on its fast path:
 Performance to watch (phase 5): with `drops` on, endless waves keep twice as many materials on the
 ground as the game's 50%. Materials are not under the enemy cap and are entities in every
 snapshot. brotato:together measured late endless waves at 1200 to 1300 entities (implementation
-notes, "Position budget"). Measure, do not cap pre-emptively.
+notes, "Position budget"). Measure, do not cap pre-emptively. Measured 2026-12-06
+([audit](audit.md#late-endless-load-phase-5)): materials never exceed the game's own cap of 50
+lying pieces (`MAX_GOLDS`), with the rules off as well; what grows is lying fruit, up to 130 more
+resting entities in a heavy 4-player wave (+233 B and +0.6 ms host build a snapshot).
 
 ## 4. Phases
 
@@ -171,7 +174,9 @@ checked by an `l10n` suite like brotato:trade's.
 - A late-endless measurement with all rules on (wave 40 and wave 60, 2 and 4 players), using
   brotato:together's `late_load` suite and host report: snapshot size, entity count, host build
   time. Compare with the rules off. Report numbers to the maintainer; caps or a material-merge
-  setting are only built if this shows a problem.
+  setting are only built if this shows a problem. Done 2026-12-06 with the opt-in suite
+  `late_load` (its own measurement in `main.tscn`, brotato:together's snapshot code): numbers and
+  findings in the [audit](audit.md#late-endless-load-phase-5); no problem found, no cap built.
 - An online playtest with the maintainer.
 
 ### Phase 6: release
@@ -192,6 +197,7 @@ needs the mod, and that the host's choice applies.
 | `l10n` | As brotato:trade's. |
 | `ui` | The Endless++ button and list in the run options, the solo and co-op wave-20 shops (only player 1, on screen in every language), the rules line in the shop and the pause menu, the tooltips. |
 | `together_ui` | With brotato:together loaded: a client shows the host's rules and cannot change them. |
+| `late_load` | Opt-in (`tools/check.sh -s together,late_load mods/brotato-endless`, about 2.5 min): late endless waves 40 and 60, 2 and 4 players, rules off and on, played by the game's spawner and loot code; what lies on the ground and what brotato:together's snapshots of it cost. |
 
 The rules suites are split by branch: `economy` (harvesting, Piggy Bank), `pool` and
 `together_economy`, and `loot` (drops, crates, health-% damage, charm, with timings).

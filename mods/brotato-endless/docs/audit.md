@@ -141,3 +141,82 @@ shards passed, brotato:together loaded in one of them).
 - Texts for phase 4: `item_service.gd :: get_stat_description_text` (1205-1207,
   `INFO_POS_STAT_HARVESTING_LIMITED`) and Piggy Bank's
   `effect_gain_pct_gold_start_wave_limited` (shows `nb_of_waves` through `effect.gd :: get_text`).
+
+## Late-endless load (phase 5)
+
+Measured 2026-12-06 at a2ae4fe by the opt-in suite `late_load`
+(`tools/check.sh -s together,late_load mods/brotato-endless`, about 2.5 min, headless; the
+`together` suite's line loads brotato:together). Is there more on the ground with the rules on,
+and what does it cost brotato:together's snapshots?
+
+**Method.** The wave is played by the game's own code in `main.tscn`: `WaveManager`'s groups,
+`EntitySpawner`'s queues, births and pace (one spawn per 3 physics frames, two with a long queue),
+`main.gd :: spawn_loot` and `spawn_gold` through the rules' hooks. The wave timer runs on physics
+frames, 40 times faster than real time, so the spawner's pace is the game's (3570 physics frames
+per wave). Then the same scene, wave time frozen, enemies topped up to the game's cap, and
+brotato:together's host builds 30 snapshots a second for 3 s (as its own `late_load` records
+them). Assumptions:
+
+- Every enemy, boss and tree dies in the physics frame after it spawns (killed by player 1): the
+  most kills the spawner allows, the enemy cap never reached during the wave.
+- Nothing is picked up (the players' pickup areas are off) until 0.5 s before the wave's end:
+  the worst case for what lies on the ground. Fruit is the realistic case anyway: the game only
+  attracts it to a player who is hurt (`player.gd :: _on_ItemAttractArea_area_entered`).
+- Danger 5, crash zone, no items. Waves 40 and 60 are both boss waves in endless (wave 20's data:
+  2 bosses, 2 or 4 elites).
+- Two levels: `schedule`, the game's spawn schedule alone, luck 0; `heavy`, +200% enemies
+  (summed; Gentle Alien, Mouse, Loud and the like) and 100 luck per player. Heavy kills 22 to 40
+  enemies a second, as brotato:together's sessions logged (20 to 40); the spawner's queue is
+  then the limit (up to 620 spawns left in it at wave 60 with 4 players).
+- No projectiles, so the snapshots hold enemies, materials and consumables only; the rules add no
+  projectiles. Client mirror was not replayed: the added entities rest, so clients get no
+  positions for them after their first snapshots.
+
+| Level | Wave | Players | Rules | Kills | Materials (value) | Consumables: fruit, crates | Entities | Bytes mean | Packets | Host build mean / p95 ms | Parse ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| schedule | 40 | 2 | off / on | 486 / 441 | 50 (614) / 50 (681) | 3, 1 / 6, 4 legendary | 216 / 222 | 1056 / 1067 | 1 / 1 | 1.92 / 2.08, 1.95 / 2.10 | 0.39 / 0.40 |
+| schedule | 40 | 4 | off / on | 707 / 604 | 50 (937) / 50 (1089) | 2, 4 / 9, 4 legendary | 254 / 261 | 1275 / 1288 | 2 / 2 | 2.34 / 2.52, 2.47 / 2.77 | 0.46 / 0.47 |
+| schedule | 60 | 2 | off / on | 666 / 667 | 50 (799) / 50 (1023) | 5, 2 / 11, 6 legendary | 219 / 229 | 1063 / 1081 | 1 / 1 | 1.96 / 2.12, 2.04 / 2.24 | 0.39 / 0.40 |
+| schedule | 60 | 4 | off / on | 1057 / 1671 | 50 (1748) / 50 (2815) | 4, 3 / 15, 6 legendary | 255 / 269 | 1278 / 1303 | 2 / 2 | 2.39 / 2.67, 2.37 / 2.46 | 0.47 / 0.48 |
+| heavy | 40 | 2 | off / on | 1332 / 1373 | 50 (1449) / 50 (2082) | 8, 4 / 45, 5 | 224 / 262 | 1071 / 1141 | 1 / 1 | 2.00 / 2.24, 2.10 / 2.17 | 0.40 / 0.45 |
+| heavy | 40 | 4 | off / on | 1720 / 2202 | 50 (2169) / 50 (3948) | 14, 4 / 108, 5 | 266 / 361 | 1297 / 1467 | 2 / 2 | 2.36 / 2.54, 2.82 / 2.96 | 0.48 / 0.59 |
+| heavy | 60 | 2 | off / on | 2358 / 2374 | 50 (3065) / 50 (4315) | 3, 5 / 98, 7 | 220 / 317 | 1065 / 1239 | 1 / 2 | 1.94 / 2.13, 2.63 / 3.05 | 0.39 / 0.52 |
+| heavy | 60 | 4 | off / on | 2145 / 2160 | 50 (3450) / 50 (4331) | 1, 6 / 128, 9 | 255 / 385 | 1278 / 1511 | 2 / 2 | 2.72 / 3.02, 3.33 / 3.63 | 0.48 / 0.65 |
+
+The first of two runs; the second (the machine busier) gave the same entities, consumables and
+bytes within a few, host build times up to 1.5 ms higher in some rows. Kills differ between off and
+on with the same seed: the drops' rolls change the random sequence, and the endless groups' sizes
+are random.
+
+| What | Value | Date, commit | Source |
+|---|---|---|---|
+| Materials on the ground at a late wave's end, rules off / on (2 and 4 players, waves 40 and 60, both levels) | 50 / 50 (`main.gd`'s `MAX_GOLDS`; past it a drop raises a lying piece's value); value 1.1 to 1.8 times off's | 2026-12-06, a2ae4fe | `late_load_tests.gd` |
+| Consumables on the ground, off / on: game's schedule; heavy build | 4 to 7 / 10 to 21; 7 to 18 / 50 to 137 (nearly all fruit) | 2026-12-06, a2ae4fe | `late_load_tests.gd` |
+| Snapshot entities and size, off / on, heavy wave 60, 4 players | 255 / 385 entities, 1278 / 1511 B (2 packets each) | 2026-12-06, a2ae4fe | `late_load_tests.gd` |
+| Host build per snapshot (mean), off / on, heavy wave 60, 4 players, headless | 2.7 / 3.3 ms | 2026-12-06, a2ae4fe | `late_load_tests.gd` |
+
+**Findings.**
+
+- **Materials are no problem.** The plan feared twice as many materials (the drops rule keeps the
+  chance at 70% instead of 50%, so 1.4 times as many). But the game never has more than 50 lying
+  material pieces (`main.gd :: spawn_gold`, `MAX_GOLDS`): in every case above the cap is full
+  with the rules off as well, and the extra drops only raise the value of pieces already there.
+  brotato:together's 1300-entity mix already counts 50 materials.
+- **What grows is fruit.** The consumable chance undivided (`drops`) leaves 1 to 2% of kills as a
+  consumable, times 1 + the players' summed luck; with the rules off the endless factor divides
+  it (7.3 at wave 40, 58 at wave 60). With the game's schedule and luck 0 that is 6 to 14 more
+  consumables a wave; with the heavy build up to 130 more, nearly all fruit, which the game only
+  attracts to hurt players. `crates_and_percent_damage` adds no entities: bosses and elites drop a
+  legendary crate instead of a regular one (4 at wave 40, 6 at wave 60).
+- **Cost per added entity.** They rest, so each costs about 1.8 B a snapshot (listing, and a
+  refresh now and then) and about 5 us of host build headless: +233 B and +0.6 ms at 130 more.
+  Against brotato:together's late mix of 1300 entities (8.1 KB, host 11.2 ms headless, budget
+  engaged at about 4.4 KB without events) that is +10% entities, +0.2 KB and about +5% host time,
+  and no extra packet beyond the 7 there. In the waves here one case crosses from 1 to 2 packets
+  (heavy, wave 60, 2 players: 1239 B).
+- `harvesting` and `piggy_bank` cost nothing per frame: `main_economy.gd` runs once at a wave's
+  end (`_on_HarvestingTimer_timeout`) and once at its start (`_on_EntitySpawner_players_spawned`)
+  and only changes numbers in `RunData` (`add_stat`, `add_gold`); they spawn nothing.
+- **Recommendation:** no cap and no material merge. If online playtests show the fruit pile to
+  matter (4 players with high luck, nobody hurt), a cap on lying fruit would be the lever, not
+  materials.
