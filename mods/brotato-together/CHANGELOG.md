@@ -10,6 +10,8 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+## 2026-12-06 13:06 UTC
+
 - Online co-op: on a client, a weapon upgraded or combined with the cursor on it (in the shop or
   on the level-up screen) no longer falls back to its old tier's background when the cursor moves
   off it. When the weapon under the cursor is the one that goes, the cursor now follows the new
