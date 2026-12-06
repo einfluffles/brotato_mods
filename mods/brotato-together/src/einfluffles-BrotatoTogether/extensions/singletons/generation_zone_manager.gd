@@ -18,6 +18,7 @@ func _generate_all_structures() -> void:
 	seed(value)
 	._generate_all_structures()
 	randomize()
+	ZoneLayout.number_ferns(containers, firsts)
 	var made: Dictionary = ZoneLayout.fingerprint(containers, firsts)
 	if made.count > 0:  # a zone without decor (the base game's) logs nothing
 		ModLoaderLog.info(

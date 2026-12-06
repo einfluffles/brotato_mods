@@ -11,6 +11,8 @@ const PuppetEntity := preload(
 )
 const ZoneLayout := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/zone_layout.gd")
 const Undergrowth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/undergrowth.gd")
+const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
+const BattleScene := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/battle_scene.gd")
 
 const JUNGLE := "res://zones/backgrounds/background_data_jungle_1.tres"
 const ENEMY_LAYER := 4  # enemy.tscn: the ferns' areas watch it
@@ -69,10 +71,29 @@ func _test_battle(together: Node):
 	var main := tree.current_scene
 	host._start_battle(main)
 	var host_decor := _decor(main)
+	var players: Array = main.get("_players")
+	var picked := _ferns(main, players)
+	t._check(picked.size() >= 2, "the wave has ferns away from the players (%d)" % picked.size())
+	if picked.size() < 2:
+		host._end_battle()
+		host.set_process(true)
+		return
+	# A: flattened by the host before the client comes in (a mid-wave join), B: by a player the
+	# client mirrors once it is in.
+	var flat_number: int = picked[0].get_meta(ZoneLayout.FERN_META)
+	var walk_number: int = picked[1].get_meta(ZoneLayout.FERN_META)
+	var walk_at: Vector2 = picked[1].global_position
+	picked[0].destroy_sprite()  # as the game does when a body enters it
 	var start: Dictionary = bytes2var(var2bytes(host._battle_start_body()), false)
+	players[players.size() - 1].global_position = walk_at
+	var snapshot: Array = bytes2var(var2bytes(host._build_snapshot()), false)
 	host._end_battle()
 	t._check(typeof(start.get("zone_seed")) == TYPE_INT, "BATTLE_START carries the decor seed")
-	t._check(_ferns(main).size() > 10, "the jungle wave has ferns (%d)" % _ferns(main).size())
+	var flat = start.get("zone_flat")
+	t._check(
+		flat is PoolIntArray and flat_number in Array(flat) and not walk_number in Array(flat),
+		"and the number of the fern the host flattened (%s, A %d)" % [flat, flat_number]
+	)
 
 	var background = RunData.current_background
 	client._on_battle_start(start)
@@ -85,10 +106,68 @@ func _test_battle(together: Node):
 		host_decor.size() > 50 and client_decor == host_decor,
 		"client decor stands where the host's does (%d / %d)" % [client_decor.size(), host_decor.size()]
 	)
+	var ground: Node = cmain.get("_tile_map")
+	t._check(
+		_numbered(cmain, flat_number).get_parent() == ground,
+		"the client lays down the fern the host flattened before it came in"
+	)
+	yield(_test_client_steps(client, cmain, snapshot, walk_number), "completed")
+	_test_resync(client, cmain, start)
 	_test_trample(cmain)
 	client._leave_battle()
 	Puppet.set_active(false)
 	host.set_process(true)
+
+
+# The client's own Undergrowth, set up with the scene and stepped by its frames: a mirrored player
+# that the host moved onto fern B flattens it.
+func _test_client_steps(client: Node, cmain: Node, snapshot: Array, number: int):
+	var growth = client._undergrowth
+	var fern := _numbered(cmain, number)
+	t._check(growth.upright > 0, "the client counts its upright ferns (%d)" % growth.upright)
+	t._check(
+		cmain.get("_players")[0].has_meta(PuppetEntity.LAYER_META),
+		"a puppet player keeps its physics layer as meta"
+	)
+	t._check(fern.area2d.monitoring, "fern B stands before the snapshot")
+	var snap := Snapshot.parse(snapshot[1])
+	snap.t = OS.get_ticks_msec() - 3000  # past the render delay: shown as it is
+	client._on_snapshot(snap)
+	for _i in 4:
+		yield(t.get_tree(), "idle_frame")
+	t._check(
+		fern.get_parent() == cmain.get("_tile_map"),
+		"the client's frames flatten fern B under the mirrored player"
+	)
+
+
+# A resync's BATTLE_START of the running battle names more flattened ferns: laid down at once.
+func _test_resync(client: Node, cmain: Node, start: Dictionary) -> void:
+	var standing := _ferns(cmain, cmain.get("_players"))
+	if standing.empty():
+		t._check(false, "a fern stands for the resync")
+		return
+	var resync := start.duplicate()
+	resync["zone_flat"] = PoolIntArray([standing[0].get_meta(ZoneLayout.FERN_META)])
+	client._on_battle_start(resync)
+	t._check(
+		standing[0].get_parent() == cmain.get("_tile_map"),
+		"a resync lays down the ferns the host flattened since"
+	)
+	var bad := start.duplicate()
+	bad["zone_flat"] = [-1, "x"]
+	t._check(BattleScene.flat_ferns(bad).empty(), "malformed fern numbers are ignored")
+	bad.erase("zone_seed")
+	bad["zone_flat"] = PoolIntArray([1])
+	t._check(BattleScene.flat_ferns(bad).empty(), "fern numbers without a seed are ignored")
+
+
+static func _numbered(main: Node, number: int) -> Node:
+	for container in [main.get("_entities_container"), main.get("_tile_map")]:
+		for child in container.get_children():
+			if child.has_meta(ZoneLayout.FERN_META) and child.get_meta(ZoneLayout.FERN_META) == number:
+				return child
+	return null
 
 
 # Puppets of the host's bodies flatten the ferns they reach; bodies the ferns ignore do not.

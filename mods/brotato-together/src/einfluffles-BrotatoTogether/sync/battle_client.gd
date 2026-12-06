@@ -40,6 +40,7 @@ const StreamGaps := preload("res://mods-unpacked/einfluffles-BrotatoTogether/syn
 const WarmPools := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/warm_pools.gd")
 const OwnView := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/own_view.gd")
 const Undergrowth := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/undergrowth.gd")
+const ZoneLayout := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/zone_layout.gd")
 const FxClient := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/fx_client.gd")
 const EntityMirror := preload(
 	"res://mods-unpacked/einfluffles-BrotatoTogether/sync/entity_mirror.gd"
@@ -191,6 +192,12 @@ func _on_battle_start(body) -> void:
 	var loading := _loading and OS.get_ticks_msec() - _loading_msec < LOADING_TIMEOUT_MSEC
 	if body.battle_id == _battle_id and (loading or is_in_battle()):
 		_adopt_start(body)
+		# The ferns the host has flattened since: laid down now, or when the scene is ready.
+		var flat := BattleScene.flat_ferns(body)
+		if is_in_battle():
+			_undergrowth.lay_down(flat)
+		elif not flat.empty():
+			_battle_scene.start_flat = flat
 		return
 	# Two scene changes in one frame would leave the second one unhooked (a real local battle).
 	if loading:
@@ -221,6 +228,7 @@ func _on_battle_start(body) -> void:
 	if get_tree().change_scene(BATTLE_SCENE) != OK:
 		_loading = false
 		_stop_watching_scenes()
+		ZoneLayout.clear()  # the seed of a scene that never came
 		ModLoaderLog.error("Could not load the battle scene", LOG_NAME)
 	ModLoaderLog.info("Entering battle %s (wave %s)" % [_battle_id, RunData.current_wave], LOG_NAME)
 
@@ -248,6 +256,7 @@ func _leave_battle() -> void:
 func _on_lobby_left() -> void:
 	_reset_battle_state()
 	_warm = WarmPools.new()
+	ZoneLayout.clear()  # a host's seed for a scene this game will not load now
 	if session.transport.was_host:
 		return  # the host's own run (and its co-op slots) goes on: see InputSync._on_lobby_left
 	Puppet.set_active(false)  # restores the client's own saved run (session/puppet.gd)
@@ -319,7 +328,7 @@ func _on_battle_scene_ready(main: Node) -> void:
 	# No battle: it ended while its scene loaded. Frozen until the next screen replaces it.
 	if _battle_id != 0:
 		_battle_scene.client_scene_ready(main)
-		_undergrowth.setup(main)
+		_undergrowth.setup(main, _battle_scene.start_flat)
 		_main = main
 		_main_id = main.get_instance_id()
 		_pickups.set_gold_sounds(main)
@@ -471,13 +480,14 @@ func _process(delta: float) -> void:
 	var players_done := OS.get_ticks_usec()
 	_mirror._apply_entities(from, to, alpha)
 	_fx.apply(_main, _entities, _types, from, to, alpha)  # after the puppets they hang under
+	# The ferns the puppets and players walk through, where they now stand (the entities' cost).
+	_undergrowth.step(_entities, _main.get("_players"), OS.get_ticks_msec())
 	var entities_done := OS.get_ticks_usec()
 	var at := _own_display - _own_error  # without the blend: where the host will have it
 	for id in _pickups.update(_entities, _picker(), at, _own_seq, _buffer[-1], to, delta):
 		FeedbackMirror.gold_gone(_main, _entities[id])  # its sparkle, at the player
 		_mirror._drop_entity(id)
 	var pickups_done := OS.get_ticks_usec()
-	_undergrowth.step(_entities, _main.get("_players"), OS.get_ticks_msec())
 	BattleScene.apply_wave_timer(_main, to.wave_time_left)
 	_fire_events(render_t)
 	var done := OS.get_ticks_usec()

@@ -334,6 +334,11 @@ func _battle_start_body() -> Dictionary:
 	# None when the battle started without a ready peer: its decor was placed at random.
 	if is_instance_valid(_main) and _zone_scene == _main.get_instance_id():
 		body["zone_seed"] = _zone_seed
+		# A client that joins (or resyncs) mid-wave lays these down too: read from the scene
+		# when the body is built, nothing kept.
+		var flat := ZoneLayout.flattened(_main)
+		if not flat.empty():
+			body["zone_flat"] = flat
 	return body
 
 
