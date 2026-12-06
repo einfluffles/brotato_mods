@@ -208,7 +208,8 @@ func _test_commands():
 		"director: text answers a translation in the game's language (%s)" % [text.get("result")]
 	)
 	yield(_test_mods(), "completed")
-	t._check(director.done == 17, "director: every command was handled once (%d)" % director.done)
+	yield(_test_calls(), "completed")
+	t._check(director.done == 23, "director: every command was handled once (%d)" % director.done)
 	local.queue_free()
 	_clear()
 
@@ -235,6 +236,52 @@ func _test_mods():
 		"director: mods {} gives back the real ones (%s)" % [Compat.local_mods()]
 	)
 	t._check(wrong.get("ok") == false, "director: mods refuses an id that is no mod id")
+
+
+# call: a static function of a mod's script by its path; mod_config: only a mod with a config.
+func _test_calls():
+	var compat := "res://mods-unpacked/einfluffles-BrotatoTogether/session/compat.gd"
+	_command("0018-call", {"cmd": "call", "script": compat, "method": "mod_version"})
+	_command("0019-call", {"cmd": "call", "script": compat, "method": "no_such_function"})
+	_command("0020-call", {"cmd": "call", "script": "res://no_such_script.gd", "method": "x"})
+	var off := {"damage_meter": false}
+	_command("0021-config", {"cmd": "mod_config", "mod": Compat.MOD_ID, "data": off})
+	_command("0022-config", {"cmd": "mod_config", "mod": Compat.MOD_ID, "data": {}})
+	_command("0023-config", {"cmd": "mod_config", "mod": "einfluffles-TogetherLocal", "data": off})
+	var answers := []
+	for id in ["0018-call", "0019-call", "0020-call", "0021-config", "0022-config", "0023-config"]:
+		var answer = yield(_answer(id), "completed")
+		answers.append(answer)
+	var configs: Dictionary = ModLoaderStore.mod_data[Compat.MOD_ID].configs
+	t._check(
+		answers[0].get("ok") == true and answers[0].result.value == Compat.mod_version(),
+		"director: call answers with what a mod script's function returned (%s)"
+		% [answers[0].get("result")]
+	)
+	t._check(
+		answers[1].get("ok") == false and answers[2].get("ok") == false,
+		"director: call refuses a function or a script that is not there"
+	)
+	t._check(
+		(
+			answers[3].get("ok") == true
+			and answers[3].result.config == "director"
+			and answers[3].result.data.get("damage_meter") == false
+		),
+		"director: mod_config makes the given data a mod's config (%s)" % [answers[3].get("result")]
+	)
+	t._check(
+		(
+			answers[4].get("ok") == true
+			and ModLoaderStore.mod_data[Compat.MOD_ID].current_config == configs.get("default")
+			and not configs.has("director")
+		),
+		"director: mod_config {} gives back the default (%s)" % [answers[4].get("result")]
+	)
+	t._check(
+		answers[5].get("ok") == false,
+		"director: mod_config refuses a mod without a config (%s)" % answers[5].get("error")
+	)
 
 
 # The link commands (tools\play-local.ps1 -Profile -On, -FailSession, -FailSend, -Stall) act on

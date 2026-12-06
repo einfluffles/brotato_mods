@@ -142,6 +142,10 @@ CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
   is copied.
   `PAIR_CLIENT_REF=<ref>` or `PAIR_HOST_REF=<ref>` replace the ref of such a scenario (the other
   direction: `PAIR_HOST_REF=brotato-together/2026-11-23-1930`).
+  `with=mods/<folder>[,...]` loads more mods of this worktree in every game (as brotato:together:
+  package.sh's zips, with `-u` folders; `-With` in windows), whose translations must load too. Not
+  together with a ref. The scenario reaches such a mod through the director's `call` (a static
+  function of its script, by path) instead of a preload, which would break every other scenario.
 - `BT_LOCAL_SCENARIO`, `BT_LOCAL_RUN` and `BT_LOCAL_PEERS` make each game run its part of the
   scenario from the start (see below), print `PAIR-TESTS: PASS` or `PAIR-TESTS: FAIL <why>` and
   close. A scenario passes when every game prints PASS within `PAIR_TIMEOUT` (420 s), with no

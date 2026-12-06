@@ -40,7 +40,7 @@ function Get-ScenarioDefaults([string]$Name, [string[]]$Given) {
     $defaults = @{}
     if (-not $line.Success) { return $defaults }
     $parameters = @{ clients = "Clients"; host_dlcs = "HostDlcs"; client_dlcs = "ClientDlcs"; no_join = "NoJoin"
-        client_ref = "ClientRef"; host_ref = "HostRef" }
+        client_ref = "ClientRef"; host_ref = "HostRef"; with = "With" }
     foreach ($pair in @($line.Groups[1].Value -split '\s+' | Where-Object { $_ -ne "" })) {
         $key, $value = $pair -split '=', 2
         if (-not $parameters.ContainsKey($key)) { throw "scenarios.gd LAUNCH of ${Name}: unknown setting '$key'" }
@@ -59,6 +59,7 @@ function Get-ScenarioDefaults([string]$Name, [string[]]$Given) {
         $defaults[$parameter] = switch ($parameter) {
             "Clients" { [int]$value }
             "NoJoin" { [switch]($value -eq "1") }
+            "With" { @($value -split ",") }
             default { $value }
         }
     }

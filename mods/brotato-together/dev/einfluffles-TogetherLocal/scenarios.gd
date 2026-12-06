@@ -31,14 +31,17 @@ const HEADLESS := [
 # and client_dlcs (BT_LOCAL_DLCS: all, none or ids), no_join=1 (nobody hosts or joins by itself),
 # client_ref or host_ref (that side runs brotato:together of a git ref; last_release: the newest
 # tag brotato-together/* of another protocol than this worktree's, and without one the launchers
-# skip the scenario). A launcher option given by hand wins over the scenario's setting.
+# skip the scenario), with (more mods of this worktree: mods/<folder>, comma-separated; play-local's
+# -With). A launcher option given by hand wins over the scenario's setting.
 const LAUNCH := {
 	"three_players": "clients=2",
 	"clients_hold_first": "clients=2",
 	"dlc_borrow": "host_dlcs=all client_dlcs=none",
 	"version_mismatch_build": "no_join=1 client_ref=last_release",
 }
-const LAUNCH_KEYS := ["clients", "host_dlcs", "client_dlcs", "no_join", "client_ref", "host_ref"]
+const LAUNCH_KEYS := [
+	"clients", "host_dlcs", "client_dlcs", "no_join", "client_ref", "host_ref", "with"
+]
 const OTHER_VERSION := "0.0.0-pair"
 const EXTRA_MOD := "einfluffles-PairExtra"  # a mod only the client has in mod_mismatch
 const EXTRA_VERSION := "1.0.0"

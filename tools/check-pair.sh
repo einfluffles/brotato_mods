@@ -21,7 +21,9 @@
 # (last_release: the newest tag brotato-together/* whose protocol, net/protocol.gd's VERSION, is
 # not this worktree's; with none such the scenario is skipped with a warning, not failed). Its src/
 # comes from git archive into the run's folder and is mounted, with this worktree's dev mod, over
-# a second mount of the same game at /proj-ref; nothing is copied.
+# a second mount of the same game at /proj-ref; nothing is copied. with=mods/<folder>[,...]: this
+# worktree's build loads those mods too (their src/, packaged or not as brotato:together; not with
+# another build's side), and each game must log their translations as well.
 #
 # A scenario passes when every game prints PASS within PAIR_TIMEOUT, without a script error in mod
 # code. On a failure every log's relevant lines are printed; the folders are kept. The games'
@@ -208,7 +210,7 @@ if [ "$packaged" = 1 ]; then
   done
   zip_folders "$work/zips/dev" "${dev_dirs[@]}" || exit 1
   cp "$work/zips/dev/"*.zip "$work/zips/main/"
-  mounts+=(-v "$work/zips/main:/mods:ro$label" "${PACKAGED_ENV[@]}")
+  mounts+=("${PACKAGED_ENV[@]}")
 else
   for dir in "$MOD"/src/*/ "${dev_dirs[@]}"; do
     mounts+=(-v "${dir%/}:/proj/mods-unpacked/$(basename "$dir"):ro$label")
@@ -246,8 +248,40 @@ prepare_ref() {
   echo "$ref $commit" > "$ref_dir/.complete"
 }
 
+# A scenario's with= (more mods of this worktree): their src/ mod folders in with_dirs_of, one per
+# line, and when packaged a folder of zips, /mods' and theirs, in mods_dir_of.
+prepare_with() {
+  local scenario="$1" folder dir folders=() dirs=() zips
+  IFS=',' read -r -a folders <<< "${with_of[$scenario]}"
+  for folder in "${folders[@]}"; do
+    folder="${folder%/}"
+    if [ "$folder" = mods/brotato-together ] || ! compgen -G "$ROOT/$folder/src/*/" > /dev/null; then
+      echo "scenarios.gd LAUNCH of $scenario: with names no other mod folder with src/ ('$folder')" >&2
+      return 1
+    fi
+    for dir in "$ROOT/$folder"/src/*/; do dirs+=("${dir%/}"); done
+  done
+  with_dirs_of[$scenario]="$(printf '%s\n' "${dirs[@]}")"
+  [ "$packaged" = 1 ] || return 0
+  zips="$work/zips/with-$scenario"
+  rm -rf "$zips" && cp -r "$work/zips/main" "$zips" || return 1
+  for dir in "${dirs[@]}"; do
+    cp "$(src_zip "$work/zips" "$dir")" "$zips/$(basename "$dir").zip" || return 1
+  done
+  mods_dir_of[$scenario]="$zips"
+}
+
+# The mod ids of a scenario's with= mods, one per line.
+with_ids() {
+  local dir
+  while IFS= read -r dir; do
+    [ -z "$dir" ] || basename "$dir"
+  done <<< "${with_dirs_of[$1]:-}"
+}
+
 # Each scenario's launch settings, before any container starts (the refs are unpacked once).
 declare -A clients_of host_dlcs_of client_dlcs_of no_join_of ref_side_of ref_label_of ref_dir_of
+declare -A with_of with_dirs_of mods_dir_of
 declare -A skipped_why  # scenario -> why it does not run (a warning, not a failure)
 declare -A ref_zipped  # ref folder -> 1 once its zips are built (packaged)
 for scenario in "${scenarios[@]}"; do
@@ -259,9 +293,14 @@ for scenario in "${scenarios[@]}"; do
       client_dlcs) client_dlcs_of[$scenario]="$value" ;;
       no_join) no_join_of[$scenario]="$value" ;;
       client_ref | host_ref) side="${key%_ref}" ref="$value" ;;
+      with) with_of[$scenario]="$value" ;;
       *) echo "scenarios.gd LAUNCH of $scenario: unknown setting '$key'" >&2; exit 2 ;;
     esac
   done < <(launch_of "$scenario")
+  if [ -n "${with_of[$scenario]:-}" ]; then
+    [ -z "$side" ] || { echo "scenarios.gd LAUNCH of $scenario: with and a ref together" >&2; exit 2; }
+    prepare_with "$scenario" || exit 1
+  fi
   [ -n "$side" ] || continue
   if [ -n "${PAIR_HOST_REF:-}" ]; then
     side=host ref="$PAIR_HOST_REF"
@@ -302,10 +341,17 @@ start_scenario() {
   rm -rf "$dir" && mkdir -p "$dir"
   date +%s > "$dir/started"
   { echo host; for ((c = 1; c <= clients; c++)); do echo "client$c"; done; } > "$dir/names"
-  # The other build's side: the same game a second time, with that build's mods.
   local more=()
+  if [ "$packaged" = 1 ]; then
+    more=(-v "${mods_dir_of[$1]:-$work/zips/main}:/mods:ro$label")
+  else
+    while IFS= read -r mod; do
+      [ -z "$mod" ] || more+=(-v "$mod:/proj/mods-unpacked/$(basename "$mod"):ro$label")
+    done <<< "${with_dirs_of[$1]:-}"
+  fi
+  # The other build's side: the same game a second time, with that build's mods.
   if [ -n "${ref_side_of[$1]:-}" ]; then
-    more=(-v "$GAME:/proj-ref${label:+:${label#,}}" --tmpfs "/proj-ref${empty_mods#/proj}")
+    more+=(-v "$GAME:/proj-ref${label:+:${label#,}}" --tmpfs "/proj-ref${empty_mods#/proj}")
     more+=(-v "$project:/proj-ref/project.godot:ro$label")
     if [ "$packaged" = 1 ]; then
       more+=(-v "${ref_dir_of[$1]}/zips:/mods-ref:ro$label")
@@ -346,19 +392,21 @@ closing_crash() {
   awk '/^PAIR-TESTS: (PASS|FAIL)/{f=1} f' "$1"     | grep -m1 -E "^handle_crash|Program crashed|SIGSEGV|[Ss]ignal 11" || true
 }
 
-# Translations of this worktree's brotato:together that did not load in a game of the scenario
-# (tools/game-env.sh): nothing when they did, or when the game runs a ref's build.
+# Translations of this worktree's brotato:together (and with= mods) that did not load in a game of
+# the scenario (tools/game-env.sh): nothing when they did, or when the game runs a ref's build.
 untranslated() {
-  local role=host
+  local role=host ids
   [ "$2" = host ] || role=client
   [ "${ref_side_of[$1]:-}" = "$role" ] && return 0
-  translations_unloaded "$work/$1/$2/stdout.log" einfluffles-BrotatoTogether
+  mapfile -t ids < <(with_ids "$1")
+  translations_unloaded "$work/$1/$2/stdout.log" einfluffles-BrotatoTogether "${ids[@]}"
 }
 
 # Prints a scenario's result; true when it passed.
 report() {
-  local scenario="$1" dir="$work/$1" passed=1 checks=0 took name log count errors best="" names
+  local scenario="$1" dir="$work/$1" passed=1 checks=0 took name log count errors best="" names mods
   mapfile -t names < "$dir/names"
+  mods="TogetherLocal|BrotatoTogether$(with_ids "$1" | sed 's/^/|/' | tr -d '\n')"
   took=$(($(cat "$dir/ended") - $(cat "$dir/started")))
   for name in "${names[@]}"; do
     log="$dir/$name/stdout.log"
@@ -393,7 +441,7 @@ report() {
     [ -z "$errors" ] || { echo "   translations not loaded:"; echo "$errors"; }
     errors="$(closing_crash "$log")"
     [ -z "$errors" ] || echo "   crashed while closing, after its verdict: $errors"
-    grep -E "(WARNING|ERROR).*(TogetherLocal|BrotatoTogether)" "$log" | tail -12 | sed 's/^/   /'
+    grep -E "(WARNING|ERROR).*($mods)" "$log" | tail -12 | sed 's/^/   /'
   done
   return 1
 }

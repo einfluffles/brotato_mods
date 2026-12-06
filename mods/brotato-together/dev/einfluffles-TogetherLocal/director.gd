@@ -31,8 +31,9 @@ const RESERVED := ["id", "cmd", "timeout_sec"]
 const COMMANDS := [
 	"screenshot", "press", "button", "wait_for", "query", "host_lobby", "join", "invite", "leave",
 	"kick", "quit", "set_profile", "fail_session", "fail_send", "stall", "debug", "language",
-	"mod_version", "mods", "text", "scenario", "joypad"
+	"mod_version", "mods", "mod_config", "call", "text", "scenario", "joypad"
 ]
+const DIRECTOR_CONFIG := "director"  # mod_config's Mod Loader config
 
 var local: Node = null  # mod_main.gd of the dev mod
 var dir := ""
@@ -221,6 +222,7 @@ func state() -> Dictionary:
 	lobby["tag"] = str(transport.get("_lobby_tag")) if transport != null else ""
 	snapshot["lobby"] = lobby
 	snapshot["session"] = _session_state()
+	snapshot["store"] = _store_state()
 	snapshot["role"] = local.role
 	snapshot["dlcs"] = dlc_state()
 	snapshot["ref"] = OS.get_environment("BT_LOCAL_REF")  # the other build this game runs, or ""
@@ -275,6 +277,23 @@ static func local_mods() -> Dictionary:
 		if method.name == "local_mods":
 			return Compat.local_mods()
 	return {}
+
+
+# The client's RunStore (sync/run_store.gd): run states built on RunApply's fast path (partial),
+# the full way (fallbacks, the last one's why), found unlike a whole deserialize (mismatches), and
+# players deserialized inside partial ones (players_rebuilt, the last one's why).
+func _store_state() -> Dictionary:
+	var together := get_node_or_null(local.TOGETHER_PATH)
+	var shop_sync = together.get("shop_sync") if together != null else null
+	var store = shop_sync.get("run_store") if shop_sync is Object else null
+	if not store is Object:
+		return {}
+	var counts := {}
+	for key in [
+		"partial", "fallbacks", "mismatches", "last_fallback", "players_rebuilt", "last_rebuilt"
+	]:
+		counts[key] = store.get(key)
+	return counts
 
 
 func _on_peer_ready(_steam_id: int) -> void:
@@ -520,6 +539,56 @@ func _cmd_mods(command: Dictionary):
 	return ["", {"mods": local_mods(), "added": _added_mods}]
 
 
+# This game's Mod Loader config of the mod `mod` from now on, as a player picks one in the mod
+# options: `data` as the config "director" (made the first time); {} gives back the default and
+# deletes the director's config.
+func _cmd_mod_config(command: Dictionary):
+	yield(get_tree(), "idle_frame")
+	var mod_id := str(command.get("mod", ""))
+	var mod_data = ModLoaderStore.mod_data.get(mod_id)
+	var configs: Dictionary = mod_data.configs if mod_data != null else {}
+	if not configs.has(ModLoaderConfig.DEFAULT_CONFIG_NAME):
+		return ["no config of the mod '%s'" % mod_id, {}]
+	var data = command.get("data", {})
+	if typeof(data) != TYPE_DICTIONARY:
+		return ["data is not an object: %s" % [data], {}]
+	var config = configs[ModLoaderConfig.DEFAULT_CONFIG_NAME]
+	if data.empty() and configs.has(DIRECTOR_CONFIG):
+		ModLoaderConfig.delete_config(configs[DIRECTOR_CONFIG])
+	elif configs.has(DIRECTOR_CONFIG):
+		configs[DIRECTOR_CONFIG].data = data
+		config = ModLoaderConfig.update_config(configs[DIRECTOR_CONFIG])
+	elif not data.empty():
+		config = ModLoaderConfig.create_config(mod_id, DIRECTOR_CONFIG, data)
+	if config == null:
+		return ["the Mod Loader refused the config %s" % [data], {}]
+	ModLoaderConfig.set_current_config(config)
+	local.log_info("%s's config now %s (director)" % [mod_id, config.name])
+	return ["", {"config": config.name, "data": config.data}]
+
+
+# A static function of a loaded mod's script (`script`: its res://mods-unpacked/ path, `method`,
+# `args`): what a scenario asks of another mod without a preload here, which would need that mod
+# in every game. The result's `value` is what it returned.
+func _cmd_call(command: Dictionary):
+	yield(get_tree(), "idle_frame")
+	var path := str(command.get("script", ""))
+	var method := str(command.get("method", ""))
+	var args = command.get("args", [])
+	if not path.begins_with("res://mods-unpacked/") or not ResourceLoader.exists(path):
+		return ["no mod script '%s'" % path, {}]
+	if typeof(args) != TYPE_ARRAY:
+		return ["args is not a list: %s" % [args], {}]
+	var script = load(path)
+	var found := false
+	if script is Script:
+		for listed in script.get_script_method_list():
+			found = found or listed.name == method
+	if not found:
+		return ["%s has no function '%s'" % [path, method], {}]
+	return ["", {"value": script.callv(method, args)}]
+
+
 static func _added_mod(mod_id: String) -> ModData:
 	var parts := mod_id.split("-", true, 1)
 	var godot := {
@@ -621,8 +690,8 @@ func _cmd_stall(command: Dictionary):
 
 
 # Test settings of the game's own DebugService (host): invulnerable, wave_sec (the next waves'
-# length), and in a run xp, gold and weapons for every player, dig sites and hunting areas
-# (_debug_dig_sites).
+# length), and in a run xp, gold and weapons for every player, wave (RunData.current_wave: in a
+# wave, the shop after it is that wave's), dig sites and hunting areas (_debug_dig_sites).
 func _cmd_debug(command: Dictionary):
 	yield(get_tree(), "idle_frame")
 	var applied := {}
@@ -646,12 +715,15 @@ func _cmd_debug(command: Dictionary):
 		if given is String:
 			return [given, {}]
 		applied["weapons"] = given
+	if command.has("wave") and RunData.get_player_count() > 0:
+		RunData.current_wave = int(command.wave)
+		applied["wave"] = RunData.current_wave
 	_debug_dig_sites(command, applied)
 	_debug_panels(command, applied)
 	if applied.empty():
 		var names := (
-			"invulnerable, wave_sec, xp, gold, weapons, dig_sites, dig, poacher_zones, poach, go,"
-			+ " panels"
+			"invulnerable, wave_sec, xp, gold, weapons, wave, dig_sites, dig, poacher_zones, poach,"
+			+ " go, panels"
 		)
 		return ["nothing to set (%s)" % names, {}]
 	return ["", applied]
