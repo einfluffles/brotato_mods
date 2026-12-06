@@ -257,6 +257,8 @@ func _apply_player_locks(shop: Node, p: int, flags: Array) -> void:
 # The rows keep every element that shows the same (UpgradesGear.sync_inventory), so a cursor on
 # one stays, and so does the popup opened from one (its buttons, another mod's menu in it). Only
 # when that element is gone does the popup close; the cursor then goes to the element at its place.
+# A cursor (not a popup) on the element an upgrade or combine takes goes on with the new weapon
+# (UpgradesGear.follows).
 # items false: only p's other parts changed, its weapons new objects of the same weapons or kept
 # (the elements and an open popup are pointed at them, as a shop intent names them).
 func _refresh_gear(shop: Node, p: int, items := true) -> void:
@@ -280,7 +282,10 @@ func _refresh_gear(shop: Node, p: int, items := true) -> void:
 	if place.empty():
 		return
 	var now := _gear_place(element, inventories)
-	if not now.empty() and now[0] == place[0] and now[2] == place[2]:
+	var kept: bool = not now.empty() and now[0] == place[0] and now[2] == place[2]
+	# The cursor went on with the weapon upgraded or combined under it (sync_inventory).
+	var followed: bool = not in_popup and not now.empty() and emulator.focused_control == element
+	if kept or followed:
 		if in_popup:
 			# Cancel puts the cursor back on the element holding this object.
 			popup._item_data = element.item
@@ -296,13 +301,11 @@ func _refresh_gear(shop: Node, p: int, items := true) -> void:
 	var target: Control = _sync._live_at(inventories[place[0]], place[1])
 	if target == null and _sync.local.active and p == _sync.local.you:
 		target = shop._get_default_focus_control(p)
+	# Out of the popup the cursor is off already: sync_gear took it off the freed element.
 	if emulator != null and target != null and target.is_visible_in_tree():
-		if emulator.focused_control == target:
-			# The same node shows another item now: its focus shows that item's details.
-			emulator.focused_control = null
 		emulator.focused_control = target
-	elif emulator != null and (in_popup or emulator.focused_control == element):
-		emulator.focused_control = null  # never left on a freed element or a hidden popup
+	elif emulator != null and in_popup:
+		emulator.focused_control = null  # never left in a hidden popup
 
 
 # [inventory, element index, what it shows] of a gear element, else [].

@@ -10,6 +10,11 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+- Online co-op: on a client, a weapon upgraded or combined with the cursor on it (in the shop or
+  on the level-up screen) no longer falls back to its old tier's background when the cursor moves
+  off it. When the weapon under the cursor is the one that goes, the cursor now follows the new
+  weapon instead of jumping to the one next to it (with three or more copies it can stay on a
+  copy that remains).
 - Online co-op: less data goes to the clients on the level-up panels late in a run when a pet
   keeps counting there (such as Bot-O-Mine's mines). Such a count alone now goes out at most every
   5 seconds instead of about every second, so an item's counter in a popup on those panels can be

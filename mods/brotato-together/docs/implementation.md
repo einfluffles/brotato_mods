@@ -3562,10 +3562,26 @@ shown until its scene goes.
   and instances every element (~250 late in a run, about 47 ms headless for one player). The gear
   page instead keeps every element that shows the same (item id, tier, cursed / meca / mutant,
   icon), points it at the new object and sets its count, repaints a spare one or instances only
-  for the rest, and frees what is left. The order is the one `set_elements` leaves (entries
-  reversed, the character and builder turret first, `order_of_addition`), then
-  `need_to_sort_inventory` lets the game's sorter order them as it would after a rebuild. An empty
-  inventory (new panels) or a locked item takes the game's way.
+  for the rest, and frees what is left. A spare element is repainted only without a cursor's
+  focus style (`FocusEmulator` meta `original_stylebox_overrides`): when the cursor leaves, the
+  emulator puts back the background it saved on focus, which would be the old item's (a weapon
+  upgraded under the cursor kept its old tier's colour). The element under the cursor whose item
+  went is first taken off the cursor while it is still in the tree (the emulator clears its
+  style through the focus base the element is in, and prints "Focus base not found for control"
+  for one out of the tree). If an entry without an element follows its item
+  (`UpgradesGear.follows`: the same item shown otherwise, or the same `weapon_id` at another
+  tier, an upgrade or a combine), the element shows that entry and the cursor goes back on it,
+  so the emulator saves the new styles: the cursor goes on with the weapon, much as the game's
+  `BaseShop._focus_new_weapon_element` focuses the combined weapon. This needs the element under
+  the cursor to be the one that goes. With three or more copies the copies that remain keep the
+  first elements in child order, so a cursor on one of those stays on its copy (the client cannot
+  tell its own combine from another copy upgraded by the Anvil or a trade). An element still
+  styled after the clear (another emulator's focus) is not followed. Without a follow the element
+  is freed, and the caller (`put_gear_cursor`, `ShopPanels._refresh_gear`) puts the cursor on
+  the element at its place. The order is the one `set_elements` leaves (entries reversed, the
+  character and builder turret first, `order_of_addition`), then `need_to_sort_inventory` lets
+  the game's sorter order them as it would after a rebuild. An empty inventory (new panels) or a
+  locked item takes the game's way.
 - **Gear built during the wave** (`sync/gear_prebuild.gd`, P1 and P3 of the
   [next-wave plan](proposals/next-wave-plan.md)). Every wave has a new `main.tscn` with empty
   panels, so the first level-up state used to instance every player's gear at once (29 to 112 ms
@@ -3604,10 +3620,17 @@ shown until its scene goes.
     tier sorts. Each player has 40 cursed copies of one item, which every sort finds equal: a
     stable sort instead of the game's fails these checks. Also: unchanged rows take the fast
     path and keep every element; every node that defines `_input` before the first state is
-    collected and on after the own panel's start. Measured headless with 246 elements: the
-    first state's panels 12 to 18 ms instead of 65 to 108 ms, the input walk 6 to 15 ms against
-    0, the prebuild 31 to 53 frames of at most 2 to 3 ms (326 elements with the copies: 17 ms
-    instead of 87, 46 frames, at most 4.6 ms, a row's start).
+    collected and on after the own panel's start. `gear_upgrade_tests.gd` (run from it, and for
+    the shop from `shop_gear_tests.gd` in suite `local_shop`) upgrades (in the shop: combines) a
+    weapon under the own cursor: the cursor stays on the upgraded weapon, which shows its new
+    tier's background once the cursor leaves. Then that weapon goes under the cursor: the cursor
+    leaves its element before the tree does and lands on the element at its place. In the shop,
+    of three knives two combine with the cursor on the first copy: it stays on that copy, and
+    both knives show their own tier's background.
+    Measured headless with 246 elements: the first state's panels 12 to 18 ms instead of 65 to
+    108 ms, the input walk 6 to 15 ms against 0, the prebuild 31 to 53 frames of at most 2 to
+    3 ms (326 elements with the copies: 17 ms instead of 87, 46 frames, at most 4.6 ms, a row's
+    start).
 
 **Guard.** On every container the four decision signals lose `UpgradesUI`'s handlers
 (`choose_button_pressed`, `item_take / discard / ban_button_pressed`), the reroll button loses
