@@ -170,7 +170,9 @@ checked by an `l10n` suite like brotato:trade's.
 
 - Pair tests (`tools/check-pair.sh`) with both mods: the host's choice reaches every client's run
   state; a client's own different config changes nothing; a resumed online run keeps the rules;
-  `RunStore.fallbacks` does not grow because of endless++.
+  `RunStore.fallbacks` does not grow because of endless++. Done 2026-12-06: scenarios
+  `endless_rules`, `endless_shop_change` and `endless_resume` ([testing](../../../docs/testing.md)),
+  run by name.
 - A late-endless measurement with all rules on (wave 40 and wave 60, 2 and 4 players), using
   brotato:together's `late_load` suite and host report: snapshot size, entity count, host build
   time. Compare with the rules off. Report numbers to the maintainer; caps or a material-merge
