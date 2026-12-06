@@ -75,14 +75,15 @@ func setup(session: Node, stream: Node = null) -> void:
 # asks back (weakly) whether every peer has a change it holds (all_have).
 func offer(cache) -> void:
 	_cache = cache
-	if cache.sender == null:
+	if cache.sender == null or cache.sender.get_ref() != self:
 		cache.sender = weakref(self)
 
 
-# Whether every peer with a record has been sent these ids ({key: id}); false with no peer. A
-# peer without a record gets every part with its next state anyway (forget: a resync, a joiner).
+# Whether every peer with a record has been sent these ids ({key: id}); false with no peer or no
+# id. A peer without a record gets every part with its next state anyway (forget: a resync, a
+# joiner).
 func all_have(ids: Dictionary) -> bool:
-	if _sent.empty():
+	if _sent.empty() or ids.empty():
 		return false
 	for steam_id in _sent:
 		var had: Dictionary = _sent[steam_id]
@@ -131,8 +132,7 @@ func run_for(steam_id: int) -> Dictionary:
 		"keys": parts.keys(),
 		"patches": patches,
 		"parts": parts,  # for the counters' largest state (_count)
-		"checks": bases,
-		"bases": bases.keys(),
+		"checks": bases,  # {my_id: base check} announced with it
 		"bytes": var2bytes(run).size(),
 		"frame": Engine.get_idle_frames(),
 	}
@@ -155,7 +155,7 @@ func commit(steam_id: int, view_bytes := 0) -> void:
 			now[key] = form
 	_sent[steam_id] = now
 	var announced: Dictionary = _announced.get(steam_id, {})
-	for my_id in offer.bases:
+	for my_id in offer.checks:
 		announced[my_id] = true
 	_announced[steam_id] = announced
 	_count(offer, view_bytes)

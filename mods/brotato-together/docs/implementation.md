@@ -921,14 +921,13 @@ have changed:
   `RunSender` has a record of was already sent the held version (`all_have`, asked through a weak
   reference that `offer` gives the cache), the hold ends without a state. The next screen (the
   shop's first state, `BATTLE_START`) gives the client the host's exact `t`
-  (`upgrades_change_hold.gd`). At most one
-  state per 5 s is for `t` alone, so a popup's tracking line (the only reader of `t` on a client
-  there) is at most 5 s old. The 5 s is one mine per pet. This is the one exception to the state
-  stream's rule that the key covers everything its body depends on: a held `t` changes the body
-  before the key, which does no harm because a client goes by part ids, not revisions. The shop
-  and `BATTLE_START` hold nothing (default `{}`): in the shop `t` moves with rerolls and purchases
-  (Spyglass, Coupon), which send a state anyway. The run state replay calls `update` without a
-  hold, so its numbers are as before.
+  (`upgrades_change_hold.gd`). At most one state per 5 s is for `t` alone, so a popup's tracking
+  line (the only reader of `t` on a client there) is at most 5 s old. The 5 s is one mine per
+  pet. This is the one exception to the state stream's rule that the key covers everything its
+  body depends on: a held `t` changes the body before the key, which does no harm because a
+  client goes by part ids, not revisions. The shop and `BATTLE_START` hold nothing (default
+  `{}`): in the shop `t` moves with rerolls and purchases (Spyglass, Coupon), which send a state
+  anyway. The run state replay calls `update` without a hold, so its numbers are as before.
 
 The cache keeps bytes and ints only (and, once a patch needs it, a part's decoded value). It is
 dropped when its screen closes and on `lobby_left`.
@@ -4950,8 +4949,8 @@ later changes may have moved it.
 | `BATTLE_START` per client after a shop (late 2 / 4) | 3.1 / 3.3 KB, of which run 1.5 / 1.6 KB | 2026-11-17, d188ad5 | `battle_start_tests.gd` |
 | With `s` and `t` split off from `c`, bytes per client (late 2 / 4): lock, paid reroll, purchase; in two runs each of the commit before | 3.1 / 4.4, 10.2 to 10.6 / 11.3 to 11.8, 30.4 to 31.2 / 31.6 to 32.0 KB; before 4.1 / 5.5, 10.8 / 12.0, 30.8 to 31.1 / 32.2 to 32.4 KB | 2026-11-22, 7ecced4 | `run_parts_tests.gd` |
 | The same: a tracked value alone in the shop, under the level-up panels | 1.5 / 1.9, 1.5 / 2.1 KB; before 4.1 / 5.5, 2.1 / 2.6 KB | 2026-11-22, 7ecced4 | `run_parts_tests.gd` |
-| Under the level-up panels since the hold of `t` (at most one such state per 5 s): a tracked value alone once the hold passed; a level-up choice that carries a held `t` (late 2 / 4) | 1.2 / 1.8 KB; 1.4 / 1.9 KB | 2026-12-06, c45916c | `run_parts_tests.gd` |
 | The same: `BATTLE_START` after a shop | 2.6 to 2.7 / 2.8 to 3.0 KB, of which run 1.0 / 1.2 KB; before 3.0 to 3.1 / 3.4 KB, run 1.5 / 1.6 KB | 2026-11-22, 7ecced4 | `battle_start_tests.gd` |
+| Under the level-up panels since the hold of `t` (at most one such state per 5 s), bytes per client (late 2 / 4): a tracked value alone once the hold passed; a level-up choice that carries a held `t` | 1.2 / 1.8 KB; 1.4 / 1.9 KB | 2026-12-06, c45916c | `run_parts_tests.gd` |
 | Client, `_on_battle_start` up to `change_scene` (late 2 / 4) | 87 / 95 ms | 2026-11-17, d188ad5 | `battle_start_tests.gd` |
 | Host, run packed in parts as the battle scene enters (late 2 / 4) | 31 to 36 / 60 to 86 ms | 2026-11-17, d188ad5 | `battle_start_tests.gd` |
 | Client time per applied level-up state: choice, reroll, crate item, new panels (late 2 players) | 40 to 45, 40 to 52, 94 to 149, 171 to 264 ms | 2026-11-17, 055222f | `upgrades_change_tests.gd` |

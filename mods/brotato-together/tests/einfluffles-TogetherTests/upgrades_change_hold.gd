@@ -137,6 +137,9 @@ static func rides(tests) -> void:
 	_expect_settled(tests, "a page flip", rev)
 	_held_mine(tests)
 	rev = cache.rev
+	# A real peer_ready reaches the stream and every provider. The fake session's reaches only the
+	# test stream (its resync), so the panels' handler is called by hand; nothing else listens to
+	# it, so no BattleHost BATTLE_START commits t here.
 	tests._stream.session.emit_signal("peer_ready", tests.PEER)
 	tests._sync._on_peer_ready(tests.PEER)
 	tests._stream.step(0.0)
@@ -193,12 +196,13 @@ static func _expect_settled(tests, how: String, rev: int) -> void:
 		tests._run = tests._run_of(sent)
 
 
-# Records of other suites' peers would keep every hold (RunSender.all_have): PEER is the only one.
+# Records of other suites' peers would keep every hold (RunSender.all_have): PEER is the only one,
+# the others are forgotten as a peer that left is. Later suites must not rely on earlier records.
 static func _only_peer(tests) -> void:
 	var sender = tests._sync.run_sender
 	for steam_id in sender._sent.keys():
 		if steam_id != tests.PEER:
-			sender._sent.erase(steam_id)
+			sender.forget(steam_id)
 
 
 # One check of the stream TICK_MSEC later (the hold's and the safety net's clocks aged by it):
