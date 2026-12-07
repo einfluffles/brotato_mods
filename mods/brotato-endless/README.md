@@ -4,8 +4,10 @@ Endless mode in [Brotato](https://store.steampowered.com/app/1942280/Brotato/) w
 the game puts on harvesting, Piggy Bank, drops and crates after wave 20, so the builds that scale
 on them keep working.
 
-**Status (2026-12-05):** in development, not released. The [plan](docs/plan.md) has the phases;
-the [audit](docs/audit.md) has what the game changes after wave 20.
+**Status (2026-12-07):** all four rules, the UI and the brotato:together support are built and
+had their first playtest; not on the Workshop yet. The [plan](docs/plan.md) has the phases; the
+[audit](docs/audit.md) has what the game changes after wave 20 and what late endless waves cost
+with the rules on.
 
 Mod id: `einfluffles-BrotatoEndless` · source: [`src/einfluffles-BrotatoEndless`](src/einfluffles-BrotatoEndless) · license: [MIT](../../LICENSE)
 
@@ -38,4 +40,12 @@ endless run, once the game's own limit would start.
 ## Tests
 
 `tools/check.sh mods/brotato-endless` runs the headless suites of
-[`tests/einfluffles-EndlessTests`](tests/einfluffles-EndlessTests) ([Testing](../../docs/testing.md)).
+[`tests/einfluffles-EndlessTests`](tests/einfluffles-EndlessTests) ([Testing](../../docs/testing.md)):
+the settings, the rules' economy and loot, the shop pool, the UI and the texts, alone and with
+brotato:together.
+
+- `tools/check.sh -s together,late_load mods/brotato-endless`: the opt-in `late_load` suite, loot
+  and snapshot size of late endless waves with the rules off and on (a few minutes).
+- `tools/check-pair.sh endless_rules endless_shop_change endless_resume`: online with
+  brotato:together, a host and clients as headless games
+  ([Pair tests](../../docs/testing.md#pair-tests)).
