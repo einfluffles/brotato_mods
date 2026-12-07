@@ -28,7 +28,16 @@ var title := ""  # the screen as its provider names it (the log line when it clo
 # RunPipeline.value_of adds value (its bytes decoded), RunSender patches (the patches made to it).
 var parts := {}
 var gear_ids = null  # the RunGearIds it compacts with (null: RunPipeline.host_gear_ids())
-var rev := 0  # bumped whenever an id of parts changes
+var rev := 0  # bumped whenever an id of parts changes (but see alone_msec)
+# part key -> msec: a change of only such parts bumps rev at most once per that time since the
+# last bump (the shortest hold of the parts held counts). parts takes the change at once, so any
+# state that goes out for another reason carries it, and the first check after the hold sends
+# what is still held (unless every peer has it, _release). Empty (the default): every change
+# bumps rev. Only the level-up panels hold.
+var alone_msec := {}
+# WeakRef to the RunSender that last offered parts (RunSender.offer; weak: it holds the cache).
+# Its all_have(ids) tells a held change that every peer has already.
+var sender: WeakRef = null
 var serialized := 0
 var packs := 0  # parts compressed
 var missed := 0  # changes only a forced check or the safety net found
@@ -40,10 +49,13 @@ var _fingerprint := []
 var _checked_msec := 0
 var _force_frame := -1  # a check from this idle frame on, whatever the fingerprint says
 var _force_expected := false  # that check expects a change: not a miss
+var _bumped_msec := 0  # when rev was last bumped
+var _held_msec := 0  # the hold of a held change (alone_msec) that rev does not name yet; 0: none
 
 
-func _init(screen_label := "run") -> void:
+func _init(screen_label := "run", hold := {}) -> void:
 	label = screen_label
+	alone_msec = hold
 
 
 # A full check at the first refresh from frames_ahead idle frames on (1: after deferred game
@@ -67,11 +79,13 @@ func clear() -> void:
 	_fingerprint = []
 	_force_frame = -1
 	_force_expected = false
+	_held_msec = 0
 
 
-# Returns whether parts changed. screen: the node the run state is shown on (another one starts
-# over); save_args: ProgressData.get_run_state's arguments; extra: the caller's part of the
-# fingerprint (ints and floats only).
+# Returns whether rev moved (parts changed and were not held, or a held change is due). screen:
+# the node the run state is shown on (another one starts over); save_args:
+# ProgressData.get_run_state's arguments; extra: the caller's part of the fingerprint (ints and
+# floats only).
 func refresh(screen: Object, save_args := [], extra := []) -> bool:
 	var fingerprint := fingerprint(save_args, extra)
 	var same_screen: bool = screen.get_instance_id() == _screen_id and not parts.empty()
@@ -80,7 +94,7 @@ func refresh(screen: Object, save_args := [], extra := []) -> bool:
 	var now := OS.get_ticks_msec()
 	var unchanged: bool = same_screen and same_values(fingerprint, _fingerprint)
 	if unchanged and not forced and now - _checked_msec < SAFETY_NET_MSEC:
-		return false
+		return _release()  # nearly every check ends here: a held change must not wait on it
 	if not same_screen:
 		clear()
 		_screen_id = screen.get_instance_id()
@@ -97,13 +111,14 @@ func refresh(screen: Object, save_args := [], extra := []) -> bool:
 
 
 # The part loop of refresh for a serialized run state (RunStateCodec.serialize), through the
-# pipeline's host stages: returns whether parts changed. unchanged: the fingerprint did not move
-# (a change is then a miss, logged). The run state replay (dev mod) calls it with captured states.
+# pipeline's host stages: returns whether rev moved (as refresh). unchanged: the fingerprint did not
+# move (a change is then a miss, logged). The run state replay (dev mod) calls it with captured
+# states.
 func update(data: Dictionary, unchanged := false) -> bool:
 	if gear_ids == null:
 		gear_ids = RunPipeline.host_gear_ids()
 	var fresh := {}
-	var changed := false
+	var moved := []  # keys whose id changed, came or went
 	var split := RunPipeline.split(data)
 	_check_keys(split.size())
 	for key in split:
@@ -122,21 +137,73 @@ func update(data: Dictionary, unchanged := false) -> bool:
 		fresh[key]["ids"] = RunGearIds.ids_in(key, part)
 		_check_size(key, bytes.size(), RunPipeline.entry_count(key, part))
 		packs += 1
-		changed = changed or old == null or old.id != fresh[key].id
-	changed = changed or fresh.size() != parts.size()
+		if old == null or old.id != fresh[key].id:
+			moved.append(key)
+	for key in parts:
+		if not fresh.has(key):
+			moved.append(key)
 	var before := parts
 	parts = fresh
-	if not changed:
-		return false
+	if moved.empty():
+		return _release()
+	var hold := _hold_of(moved)
 	if unchanged:
 		missed += 1
 		last_miss = (
-			"%s run state changed without a change of its fingerprint: %s; sent"
-			% [label, miss_text(miss_paths(before, fresh, gear_ids))]
+			"%s run state changed without a change of its fingerprint: %s; %s"
+			% [
+				label,
+				miss_text(miss_paths(before, fresh, gear_ids)),
+				"sent" if hold == 0 else "held, sent within %d ms" % hold,
+			]
 		)
 		ModLoaderLog.warning(last_miss, LOG_NAME)
-	rev += 1
+	if hold > 0:
+		_held_msec = hold if _held_msec == 0 else int(min(_held_msec, hold))
+		return _release()
+	_bump()
 	return true
+
+
+func _bump() -> void:
+	rev += 1
+	_bumped_msec = OS.get_ticks_msec()
+	_held_msec = 0  # what was held goes with this revision
+
+
+# A held change whose hold has passed since the last bump bumps rev: whether it did. Not when
+# every peer has it already (it went with a view change, a resync or a resend): then the hold
+# only starts over, and no state goes out for it.
+func _release() -> bool:
+	if _held_msec == 0 or OS.get_ticks_msec() - _bumped_msec < _held_msec:
+		return false
+	var by = sender.get_ref() if sender != null else null
+	if by != null and by.all_have(_held_ids()):
+		_held_msec = 0
+		_bumped_msec = OS.get_ticks_msec()
+		return false
+	_bump()
+	return true
+
+
+# {key: id} of the parts alone_msec names.
+func _held_ids() -> Dictionary:
+	var ids := {}
+	for key in alone_msec:
+		if parts.has(key):
+			ids[key] = parts[key].id
+	return ids
+
+
+# The hold of a change of these keys: the shortest of theirs, 0 when one of them is not held.
+func _hold_of(keys: Array) -> int:
+	var hold := 0
+	for key in keys:
+		var msec: int = alone_msec.get(key, 0)
+		if msec <= 0:
+			return 0
+		hold = msec if hold == 0 else int(min(hold, msec))
+	return hold
 
 
 # a == b, with a NaN equal to a NaN (a player's current_xp can be one, and NaN != NaN would make

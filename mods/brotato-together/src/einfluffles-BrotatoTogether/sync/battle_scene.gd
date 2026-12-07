@@ -5,6 +5,7 @@ extends Reference
 # side.
 
 const Snapshot := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/snapshot.gd")
+const ZoneLayout := preload("res://mods-unpacked/einfluffles-BrotatoTogether/sync/zone_layout.gd")
 const PF := Snapshot.PlayerField
 # GPESpawner's exported layout lists; which one the game picks depends on the map size effect.
 const HOLE_LAYOUT_LISTS := ["holes_scene", "holes_old_scene", "holes_explorer_scene"]
@@ -21,6 +22,7 @@ const POACHER_TAG := "poacher"  # a hunting area's type key: "<scene>#poacher:<o
 # sound on its AnimationPlayer's audio track; freed when that animation ends.
 const POACHER_MARK := preload("res://entities/gpe/poacher_zone/poacher_mark.tscn")
 
+var start_flat := {}  # BATTLE_START's flattened ferns (ZoneLayout.parse_flat), for Undergrowth
 var _wave_weapons := {}  # player index -> instance ids of its weapons at wave start
 var _speeds := {}  # player index -> [speed (px/s, integer), snapshot count of the last change]
 var _start_slots := []  # BATTLE_START's weapon_slots, validated; [] when absent
@@ -198,6 +200,8 @@ static func show_poacher_mark(main: Node, player_index: int, position: Vector2) 
 
 
 func client_start(body: Dictionary) -> void:
+	ZoneLayout.set_seed(body.get("zone_seed"))  # for the scene this start loads (none: at random)
+	start_flat = flat_ferns(body)
 	var holes = body.get("holes")
 	_start_holes = holes if typeof(holes) == TYPE_STRING else ""
 	_start_slots = []
@@ -209,6 +213,13 @@ func client_start(body: Dictionary) -> void:
 			_start_slots = []
 			return
 		_start_slots.append(Array(entry))
+
+
+# The ferns the host has flattened, by number: only with its seed (else the layouts differ).
+static func flat_ferns(body: Dictionary) -> Dictionary:
+	if typeof(body.get("zone_seed")) != TYPE_INT:
+		return {}
+	return ZoneLayout.parse_flat(body.get("zone_flat"))
 
 
 static func _valid_slots(slots) -> bool:

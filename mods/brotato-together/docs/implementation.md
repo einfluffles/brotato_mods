@@ -88,7 +88,7 @@ These facts explain many design choices below. They are stated here once.
 | INPUT `seq` | The number of an `INPUT` message, one per physics step. The snapshot's input ack refers to it. |
 | run state | The game's serialized run (`ProgressData.get_run_state()`), the same data a save file holds. |
 | run part | A piece of the run state: `c` (common), `s` (the shop's own fields), `t` (tracked item effects), `g<p>` (gear of player p: weapons and items), `p<p>` (the rest of player p). |
-| run cache, fingerprint, `rev` | `sync/run_cache.gd` decides when the run must be serialized again. The fingerprint is a cheap value that every game mutation moves. `rev` rises when a part's id changes. |
+| run cache, fingerprint, `rev` | `sync/run_cache.gd` decides when the run must be serialized again. The fingerprint is a cheap value that every game mutation moves. `rev` rises when a part's id changes (on the level-up panels a change of `t` alone at most every 5 s, `alone_msec`). |
 | net id | The host's number for a mirrored battle node (u16). |
 | type table | Per battle, index to scene path. Snapshots name types by index. |
 | rest | An entity that has not moved for 4 snapshots. Its position is left out of most snapshots. |
@@ -499,7 +499,7 @@ from separate calls keep their order. Menus are driven as a player drives them: 
 | `fail_session` | `peer` (default: every live session), `reason` (5003), `debug`, `both` (true) | The emulator's `fail_session` / `fail_sessions`: Steam reports the session as failed, at both ends unless `both` is false; the next send opens a new one. Fails when there is no session. |
 | `fail_send` | `count` (1) | The next reliable send(s) answer LimitExceeded (`fail_next_sends`): on the host, the Session runs a full resync for that client. |
 | `stall` | `msec` | Nothing this game sends moves for that long (`stall`); the queues keep it. |
-| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `wave`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `wave`: `RunData.current_wave` (set in a wave, the shop after it is that wave's: `wave` 19 gives the wave-20 shop); `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: a bonus kill in player 1's area as `Enemy.die` signals it (the poacher mark at the kill and the area's flash, then the area moves), `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`). Host. |
+| `debug` | `invulnerable`, `wave_sec`, `xp`, `gold`, `weapons`, `wave`, `dig_sites`, `dig`, `poacher_zones`, `poach`, `go`, `panels`, `background` | The game's own test settings (`DebugService.invulnerable`, `custom_wave_duration`; read at run start and wave start) and, in a run, XP and gold for every player; `wave`: `RunData.current_wave` (set in a wave, the shop after it is that wave's: `wave` 19 gives the wave-20 shop); `dig_sites`: that many dig sites a wave from the next one on (player 1's periodic dig site effect), `dig`: player 1 on a site that is all but dug up, `poacher_zones`: that many of the Poacher's hunting areas a wave for player 1 from the next one on (so many kills apart that no kill moves one), `poach`: a bonus kill in player 1's area as `Enemy.die` signals it (the poacher mark at the kill and the area's flash, then the area moves), `go`: every player's Go in the co-op shop, `panels`: that many area telegraphs drawn in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat`), `background`: the run's background by name (`bg_jungle_1`, any case) from the next wave on, with its decor. Host. |
 | `language` | `locale` (`de`, `ru`, ... of `ProgressData.languages`) | What the options' language choice calls (`ProgressData.change_language`). |
 | `text` | `key`, `args` | What this game shows for a translation key with its arguments in its language now (the game's `Text.text`): a scenario's expected text in another game's language. Fails for a key no translation has. |
 | `kick` | `peer` (a steam id; default every other member), `timeout_sec` | Host: what the lobby page's kick does (`LobbyMenu.kick`, `Session.kick`), then waits until the transport no longer lists the player. |
@@ -778,7 +778,9 @@ positions on those controls.
 **Host.** A provider answers three calls:
 
 - `state_key(section)` returns a text, or "" when the section is inactive. It is checked every
-  interval and should be cheap.
+  interval and should be cheap. It covers everything the body depends on, with one exception: a
+  run part the run cache holds (the level-up panels' `t`, see the hold in
+  [Change detection](#change-detection-run-cache)).
 - `state_body(section)` is built only when something goes out.
 - `state_patch(section, steam_id)` (optional) is merged into a copy of the body per peer, for
   example `you`, the peer's own player index.
@@ -908,6 +910,28 @@ have changed:
   warning names what changed: `RunCache.miss_paths` and `RunParts.changed_paths` list the paths whose
   hash differs, 4 levels deep, at most 6 ("shop run state changed without a change of its
   fingerprint: g0.weapons[0].dmg_dealt_last_wave, p0.effects.stat_max_hp; sent").
+- **Hold** (`alone_msec`, since 2026-12-06). A screen's key starts with the cache's `rev`, and
+  `rev` rises when any part's id changes, so a change of one small part sends the whole view body
+  again. Under the level-up panels `t` moves on its own about once a second late in a run (pets
+  such as Bot-O-Mine count their mines while the battle goes on): in the two-player session of
+  2026-12-05 one panel screen of about 2.5 minutes sent 156 states, at least 142 of them for `t`
+  alone, 295 KB in all. `UpgradesSync` therefore makes its cache with `{"t": 5000}`
+  (`TRACKED_HOLD_MSEC`): when every part whose id changed is held, `parts` takes the new version at
+  once but `rev` rises only when 5 s have passed since its last rise. A held change that is due
+  bumps `rev` at the next check, also on the fingerprint's early return (the path of nearly every
+  check). Any other change bumps `rev` at once and the held part goes with it. Since `parts`
+  always holds the newest `t`, every state that goes out for another reason (a view change, a
+  choice, a resend, a resync) carries it. When the hold has passed and every peer the shared
+  `RunSender` has a record of was already sent the held version (`all_have`, asked through a weak
+  reference that `offer` gives the cache), the hold ends without a state. The next screen (the
+  shop's first state, `BATTLE_START`) gives the client the host's exact `t`
+  (`upgrades_change_hold.gd`). At most one state per 5 s is for `t` alone, so a popup's tracking
+  line (the only reader of `t` on a client there) is at most 5 s old. The 5 s is one mine per
+  pet. This is the one exception to the state stream's rule that the key covers everything its
+  body depends on: a held `t` changes the body before the key, which does no harm because a
+  client goes by part ids, not revisions. The shop and `BATTLE_START` hold nothing (default
+  `{}`): in the shop `t` moves with rerolls and purchases (Spyglass, Coupon), which send a state
+  anyway. The run state replay calls `update` without a hold, so its numbers are as before.
 
 The cache keeps bytes and ints only (and, once a patch needs it, a part's decoded value). It is
 dropped when its screen closes and on `lobby_left`.
@@ -971,14 +995,20 @@ run change sends only the parts of the run that changed, and only to peers that 
 Ids are content hashes, so parts carry over between screens: the shop's first state after the panels
 sends little more than `c` and `s`. A purchase sends `s`, `p<p>` and `g<p>`, a paid reroll `s` and
 `p<p>`, a lock `s`, a level-up choice `p<p>` only, and a tracked value (a mine laid by the
-Bot-O-Mine pet under the level-up panels) `t` only. Either of the first two also sends `t` when an
-item counts what it saved (coupon, spyglass), and a purchase `c` when it completes a challenge.
+Bot-O-Mine pet under the level-up panels) `t` only, there at most every 5 s or with the next other
+state (see the hold in [Change detection](#change-detection-run-cache)). Either of the first two
+also sends `t` when an item counts what it saved (coupon, spyglass), and a purchase `c` when it
+completes a challenge.
 Until 2026-11-22 `s` and `t` were in `c`, and `c` (with every player's offered items) went out
 with nearly every shop state.
 
 When the shop or the panels close, the host logs one line per screen, for example "Shop 40: 28
-states, 20 with run parts (501.9 KB: c 11, g0 5, ...), 8 view only (5.3 KB), largest 110.5 KB"
-(`RunSender.close`).
+states, 20 with run parts (501.9 KB: c 11, g0 5, ...), 8 view only (5.3 KB), largest 110.5 KB
+(c 800 B whole, s 304 B whole, t 748 B patch, g0 2.1 KB whole, ..., bases 11.0 KB, view 528 B)"
+(`RunSender.close`). Since 2026-12-06 the parentheses after "largest" name what that state was
+made of: each part with its bytes (`var2bytes`) and whether it went whole or as a patch, the base
+checks, and the view body. The part ids make up the rest. The session of 2026-12-05 had level-up
+states of 13 to 16 KB that the total alone could not explain.
 
 ### Run state pipeline
 
@@ -2702,6 +2732,39 @@ The client's explosion puppet never runs `start_explosion`, so the fire puddle a
   `ZoneService.forbidden_circles` is cleared before that (`Hole._ready` is the only thing that adds
   circles). The swap only takes a child whose scene is one of the spawner's layouts, and it runs
   before any puddle puppet exists. A mid-wave resync keeps the layout.
+- **Zone decor** (`sync/zone_layout.gd`). The jungle backgrounds' `structures_generation` (ferns,
+  trees, rocks, mushrooms) is placed by `GenerationStructureZoneManager._generate_all_structures`
+  from `main._ready`, with the global random generator (`shuffle`, `rand_range`, `pick_random`),
+  so every machine drew its own. The host picks a seed when the battle scene enters its tree (its
+  `_on_node_added`, before `_ready`) and sends it in `BATTLE_START` (`zone_seed`); the client
+  stores it before it loads the scene. The extension of `generation_zone_manager.gd` seeds the
+  generator with it, generates, then calls `randomize()`, and logs the decor's count and a hash of
+  places and textures, sorted ("Zone decor from seed"; a structure spawned on the ground is
+  regrouped by texture instance id), the same on host and client. It also numbers the ferns among
+  the entities in generation order (`ZoneLayout.FERN_META`, at most 4096), alike on every machine;
+  ferns of a structure spawned on the ground (none in the base game) get no number, since the
+  ground's regrouping by texture instance id differs per machine. A battle the host started
+  without a ready peer has no seed (a client joining it places its own decor).
+- **Trampled ferns** (`sync/undergrowth.gd`). A fern (`SpriteDestructible`) stands in the
+  entities' YSort, drawn over the consumables, until a body on a layer its area watches (mask
+  2694: players 2, enemies 4, holes 128, pets 512, structures 2048) enters it: `destroy_sprite`
+  swaps in a flattened sprite and moves it into `_tile_map`. Puppets have no layers, so on a
+  client only the holes flattened ferns and fruit lay under upright ones. `puppetize` keeps a
+  body's layer as meta (`PuppetEntity.LAYER_META`); 30 times a second (booked with the entities
+  in the client report) the client checks the puppets and its players against the upright ferns
+  (a 64 px grid) and flattens one that a body reaches: the fern's circle plus the body's
+  `_collision` reach (a circle's radius, a capsule's radius plus half its height, a rectangle's
+  longer half; 16 px without one). Bodies without a layer (projectiles, pickups, trees) return
+  first. A fern a hole flattens (the game's own `body_entered`) leaves the count at once; the
+  checks stop only when none stands, which is rare (ferns at the map's edge are seldom reached).
+  No bytes. Trees (neutrals, layer 1) flatten nothing, as on the host.
+- **Ferns flattened before a client came in.** With its seed, a `BATTLE_START` names the ferns the
+  host has flattened (`zone_flat`: the numbers of the ferns in the host's `_tile_map` whose area
+  has stopped, read when the body is built, nothing kept). A client that joins or resyncs
+  mid-wave lays them down when its scene is ready (`Undergrowth.setup`), or at once when it is
+  already in the battle (`lay_down`).
+  Numbers are taken only with a seed; of the first 4096 entries, any that is no integer below
+  4096 is skipped. A resync that comes while the scene still loads replaces the list setup uses.
 - **Dig sites.** `DigSiteSceneEffectBehavior._ready` (archaeologist, the dig site item) places them
   at random in main's `_dig_sites_container` (`%DigSites`, game 1.2.0.6; `_gpe_container` before),
   on every machine. The client frees its own in `client_scene_ready`. The host's are static
@@ -3501,7 +3564,9 @@ per-player item popup toggle.
 The key is the run cache's `rev` plus the text of the panels (`capture` from `_old_upgrades`,
 `_level`, `_reroll_price`, `_item_data`, `_checkmark_group`; `seqs`, `pages`, golds, meca rolls,
 open popups, `kinds`, battle id). The run travels in parts as in the shop. A run change alone (gold or a fruit
-still flying in) is sent too.
+still flying in) is sent too. A change of the tracked values alone (`t`, a pet counting its mines)
+goes out at most every 5 s, or with the next state sent for another reason
+(`TRACKED_HOLD_MSEC`, see the hold in [Change detection](#change-detection-run-cache)).
 
 **Client.** `apply_state` returns false until the state's battle is the puppet's and its scene is
 ready. `battle_entered` calls `retry()`. The client re-implements `show_upgrades_for_level` without
@@ -3534,10 +3599,26 @@ shown until its scene goes.
   and instances every element (~250 late in a run, about 47 ms headless for one player). The gear
   page instead keeps every element that shows the same (item id, tier, cursed / meca / mutant,
   icon), points it at the new object and sets its count, repaints a spare one or instances only
-  for the rest, and frees what is left. The order is the one `set_elements` leaves (entries
-  reversed, the character and builder turret first, `order_of_addition`), then
-  `need_to_sort_inventory` lets the game's sorter order them as it would after a rebuild. An empty
-  inventory (new panels) or a locked item takes the game's way.
+  for the rest, and frees what is left. A spare element is repainted only without a cursor's
+  focus style (`FocusEmulator` meta `original_stylebox_overrides`): when the cursor leaves, the
+  emulator puts back the background it saved on focus, which would be the old item's (a weapon
+  upgraded under the cursor kept its old tier's colour). The element under the cursor whose item
+  went is first taken off the cursor while it is still in the tree (the emulator clears its
+  style through the focus base the element is in, and prints "Focus base not found for control"
+  for one out of the tree). If an entry without an element follows its item
+  (`UpgradesGear.follows`: the same item shown otherwise, or the same `weapon_id` at another
+  tier, an upgrade or a combine), the element shows that entry and the cursor goes back on it,
+  so the emulator saves the new styles: the cursor goes on with the weapon, much as the game's
+  `BaseShop._focus_new_weapon_element` focuses the combined weapon. This needs the element under
+  the cursor to be the one that goes. With three or more copies the copies that remain keep the
+  first elements in child order, so a cursor on one of those stays on its copy (the client cannot
+  tell its own combine from another copy upgraded by the Anvil or a trade). An element still
+  styled after the clear (another emulator's focus) is not followed. Without a follow the element
+  is freed, and the caller (`put_gear_cursor`, `ShopPanels._refresh_gear`) puts the cursor on
+  the element at its place. The order is the one `set_elements` leaves (entries reversed, the
+  character and builder turret first, `order_of_addition`), then `need_to_sort_inventory` lets
+  the game's sorter order them as it would after a rebuild. An empty inventory (new panels) or a
+  locked item takes the game's way.
 - **Gear built during the wave** (`sync/gear_prebuild.gd`, P1 and P3 of the
   [next-wave plan](proposals/next-wave-plan.md)). Every wave has a new `main.tscn` with empty
   panels, so the first level-up state used to instance every player's gear at once (29 to 112 ms
@@ -3576,10 +3657,17 @@ shown until its scene goes.
     tier sorts. Each player has 40 cursed copies of one item, which every sort finds equal: a
     stable sort instead of the game's fails these checks. Also: unchanged rows take the fast
     path and keep every element; every node that defines `_input` before the first state is
-    collected and on after the own panel's start. Measured headless with 246 elements: the
-    first state's panels 12 to 18 ms instead of 65 to 108 ms, the input walk 6 to 15 ms against
-    0, the prebuild 31 to 53 frames of at most 2 to 3 ms (326 elements with the copies: 17 ms
-    instead of 87, 46 frames, at most 4.6 ms, a row's start).
+    collected and on after the own panel's start. `gear_upgrade_tests.gd` (run from it, and for
+    the shop from `shop_gear_tests.gd` in suite `local_shop`) upgrades (in the shop: combines) a
+    weapon under the own cursor: the cursor stays on the upgraded weapon, which shows its new
+    tier's background once the cursor leaves. Then that weapon goes under the cursor: the cursor
+    leaves its element before the tree does and lands on the element at its place. In the shop,
+    of three knives two combine with the cursor on the first copy: it stays on that copy, and
+    both knives show their own tier's background.
+    Measured headless with 246 elements: the first state's panels 12 to 18 ms instead of 65 to
+    108 ms, the input walk 6 to 15 ms against 0, the prebuild 31 to 53 frames of at most 2 to
+    3 ms (326 elements with the copies: 17 ms instead of 87, 46 frames, at most 4.6 ms, a row's
+    start).
 
 **Guard.** On every container the four decision signals lose `UpgradesUI`'s handlers
 (`choose_button_pressed`, `item_take / discard / ban_button_pressed`), the reroll button loses
@@ -4922,6 +5010,7 @@ later changes may have moved it.
 | With `s` and `t` split off from `c`, bytes per client (late 2 / 4): lock, paid reroll, purchase; in two runs each of the commit before | 3.1 / 4.4, 10.2 to 10.6 / 11.3 to 11.8, 30.4 to 31.2 / 31.6 to 32.0 KB; before 4.1 / 5.5, 10.8 / 12.0, 30.8 to 31.1 / 32.2 to 32.4 KB | 2026-11-22, 7ecced4 | `run_parts_tests.gd` |
 | The same: a tracked value alone in the shop, under the level-up panels | 1.5 / 1.9, 1.5 / 2.1 KB; before 4.1 / 5.5, 2.1 / 2.6 KB | 2026-11-22, 7ecced4 | `run_parts_tests.gd` |
 | The same: `BATTLE_START` after a shop | 2.6 to 2.7 / 2.8 to 3.0 KB, of which run 1.0 / 1.2 KB; before 3.0 to 3.1 / 3.4 KB, run 1.5 / 1.6 KB | 2026-11-22, 7ecced4 | `battle_start_tests.gd` |
+| Under the level-up panels since the hold of `t` (at most one such state per 5 s), bytes per client (late 2 / 4): a tracked value alone once the hold passed; a level-up choice that carries a held `t` | 1.2 / 1.8 KB; 1.4 / 1.9 KB | 2026-12-06, c45916c | `run_parts_tests.gd` |
 | Client, `_on_battle_start` up to `change_scene` (late 2 / 4) | 87 / 95 ms | 2026-11-17, d188ad5 | `battle_start_tests.gd` |
 | Host, run packed in parts as the battle scene enters (late 2 / 4) | 31 to 36 / 60 to 86 ms | 2026-11-17, d188ad5 | `battle_start_tests.gd` |
 | Client time per applied level-up state: choice, reroll, crate item, new panels (late 2 players) | 40 to 45, 40 to 52, 94 to 149, 171 to 264 ms | 2026-11-17, 055222f | `upgrades_change_tests.gd` |
@@ -4988,6 +5077,7 @@ lower bound.
 | 2026-11-21 | two players, 47 waves | a client lags from the crate item to the level-up page (issue #110); one frame of 50 to 64 ms per wave end and shop, its only mark "apply 2" (the store's parse and deserialize and the panels had none) | kept items, gear in place, marks for every section's run and the level-up panels (0d1ccb3) |
 | 2026-11-22 (log read) | two players, endless to wave 38 | a client's shop frames of 50 ms or more track the gear parts sent (`g`): 20 to 34 per shop from wave 33, up to 169 ms at wave 36; states with only `c` and `p` (rerolls, locks) stayed under 50 ms. The shop still rebuilt every gear element of a changed player. | shop gear in place, the "shop panels" mark (d5db093) |
 | 2026-11-22 | two players, endless to wave 38 | 198 fingerprint misses, all on the level-up panels from wave 18 on, all `c.tracked_item_effects[1].item_bot_o_mine`: the Bot-O-Mine pet lays mines while the panels show | the fingerprint covers `tracked_item_effects` |
+| 2026-12-05 (evening, host log) | two players, two runs | level-up panels of battle 26: 156 states, 295.4 KB, `t` in 152 of them and at least 142 for `t` alone (1.2 to 1.9 KB each, mostly the view body). All level-up screens of run 1: 792 states, 1946.6 KB, `t` in 530. Largest level-up states 13.5 to 16.0 KB, not explained by the log line. | the hold of `t` on the panels and the parts of the largest state in the log line |
 | 2026-11-17 or earlier (fix 055222f) | a real session, late endless waves | client frames of 100 to 205 ms during the level-up panels | per-player rebuild |
 | 2026-11-16 or earlier (fix 1ceb422) | online session | a client crashed natively on the level-up gear page after a run change | [Freed controls under a cursor](#freed-controls-under-a-cursor) |
 | 2026-11-17 or earlier (fix ec3c80b) | online endless run, wave 36 | the host crashed natively when the co-op shop opened | [Axolotl crash](#axolotl-crash) |

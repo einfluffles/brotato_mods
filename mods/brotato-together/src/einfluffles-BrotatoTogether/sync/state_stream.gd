@@ -73,7 +73,9 @@ func step(delta: float) -> void:
 # The provider object has
 #   state_key(section) -> String: the section's state right now, "" = inactive. Called every
 #     interval, so it must be cheap, and it must cover everything the body depends on, the
-#     per-peer part included.
+#     per-peer part included. One exception: a run part that RunCache.alone_msec holds (the
+#     panels' t) changes the body before the key; it goes with the next state, or when its hold
+#     ends. Harmless: a client goes by the run's part ids, not by revisions.
 #   state_body(section): plain data, built only when something is sent, shared by every peer.
 #   state_patch(section, steam_id) -> Dictionary (optional): merged into a copy of the body for
 #     that peer. Needs a Dictionary body.

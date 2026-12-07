@@ -34,7 +34,8 @@ const MAX_NEED_KEYS := 64  # keys in one RUN_NEED
 const MAX_ID_LENGTH := 128  # characters of an item id a peer asks for in full
 const NEED_LOG_MSEC := 10000  # one RUN_NEED warning per peer in this time
 
-# screen label -> {states, run_states, run_bytes, view_bytes, largest, patches, parts {key: count}}
+# screen label -> {states, run_states, run_bytes, view_bytes, largest, largest_of (its parts as
+# text), patches, parts {key: count}}
 var stats := {}
 var needs := 0  # parts peers asked for again
 var gear_ids = null  # the host's RunGearIds (RunPipeline.host_gear_ids())
@@ -70,9 +71,27 @@ func setup(session: Node, stream: Node = null) -> void:
 	session.transport.connect("lobby_left", self, "reset")
 
 
-# The parts the next run_for offers: the provider's RunCache, right after its refresh.
+# The parts the next run_for offers: the provider's RunCache, right after its refresh. The cache
+# asks back (weakly) whether every peer has a change it holds (all_have).
 func offer(cache) -> void:
 	_cache = cache
+	if cache.sender == null or cache.sender.get_ref() != self:
+		cache.sender = weakref(self)
+
+
+# Whether every peer with a record has been sent these ids ({key: id}); false with no peer or no
+# id. A peer without a record gets every part with its next state anyway (forget: a resync, a
+# joiner).
+func all_have(ids: Dictionary) -> bool:
+	if _sent.empty() or ids.empty():
+		return false
+	for steam_id in _sent:
+		var had: Dictionary = _sent[steam_id]
+		for key in ids:
+			var form = had.get(key)
+			if form == null or not RunParts.same_id(form.id, ids[key]):
+				return false
+	return true
 
 
 func run_for(steam_id: int) -> Dictionary:
@@ -112,7 +131,8 @@ func run_for(steam_id: int) -> Dictionary:
 		"has": has,
 		"keys": parts.keys(),
 		"patches": patches,
-		"bases": bases.keys(),
+		"parts": parts,  # for the counters' largest state (_count)
+		"checks": bases,  # {my_id: base check} announced with it
 		"bytes": var2bytes(run).size(),
 		"frame": Engine.get_idle_frames(),
 	}
@@ -135,7 +155,7 @@ func commit(steam_id: int, view_bytes := 0) -> void:
 			now[key] = form
 	_sent[steam_id] = now
 	var announced: Dictionary = _announced.get(steam_id, {})
-	for my_id in offer.bases:
+	for my_id in offer.checks:
 		announced[my_id] = true
 	_announced[steam_id] = announced
 	_count(offer, view_bytes)
@@ -248,7 +268,7 @@ func summary(label: String) -> String:
 	for key in screen.parts:
 		parts.append("%s %d" % [key, screen.parts[key]])
 	return (
-		"%d states, %d with run parts (%s: %s; %d patches), %d view only (%s), largest %s"
+		"%d states, %d with run parts (%s: %s; %d patches), %d view only (%s), largest %s (%s)"
 		% [
 			screen.states,
 			screen.run_states,
@@ -258,6 +278,7 @@ func summary(label: String) -> String:
 			screen.states - screen.run_states,
 			_size(screen.view_bytes),
 			_size(screen.largest),
+			screen.largest_of,
 		]
 	)
 
@@ -365,12 +386,14 @@ func _count(offer: Dictionary, view_bytes: int) -> void:
 	if not stats.has(offer.label):
 		stats[offer.label] = {
 			"states": 0, "run_states": 0, "run_bytes": 0, "view_bytes": 0, "largest": 0,
-			"patches": 0, "parts": {},
+			"largest_of": "", "patches": 0, "parts": {},
 		}
 	var screen: Dictionary = stats[offer.label]
 	var bytes: int = offer.bytes + view_bytes
 	screen.states += 1
-	screen.largest = int(max(screen.largest, bytes))
+	if bytes > screen.largest:
+		screen.largest = bytes
+		screen.largest_of = _parts_text(offer.parts, offer.checks, view_bytes)
 	if offer.keys.empty():
 		screen.view_bytes += bytes
 		return
@@ -379,6 +402,19 @@ func _count(offer: Dictionary, view_bytes: int) -> void:
 	screen.patches += offer.patches
 	for key in offer.keys:
 		screen.parts[key] = screen.parts.get(key, 0) + 1
+
+
+# "c 2.1 KB patch, p0 4.2 KB whole, bases 312 B, view 1.9 KB": what a state's bytes were. Only
+# for a screen's largest state so far, so that no other send encodes its parts twice.
+static func _parts_text(parts: Dictionary, bases: Dictionary, view_bytes: int) -> String:
+	var texts := []
+	for key in parts:
+		var form := " patch" if parts[key].has("base") else " whole"
+		texts.append("%s %s%s" % [key, _size(var2bytes(parts[key]).size()), form])
+	if not bases.empty():
+		texts.append("bases %s" % _size(var2bytes(bases).size()))
+	texts.append("view %s" % _size(view_bytes))
+	return ", ".join(PoolStringArray(texts))
 
 
 static func _size(bytes: int) -> String:

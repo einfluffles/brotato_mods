@@ -14,7 +14,9 @@ enum Msg {
 	INPUT,
 	# host -> client: battle_id, run (the parts the client lacks, sync/run_parts.gd),
 	# types {idx: scene_path}, colors (palette index per slot), holes (hole layout scene,
-	# "": none), weapon_slots (per player), you (the client's player slot, -1: spectator)
+	# "": none), weapon_slots (per player), you (the client's player slot, -1: spectator),
+	# zone_seed (the zone decor's, sync/zone_layout.gd; absent: placed at random), zone_flat (the
+	# numbers of the ferns the host has flattened, with zone_seed only; absent: none)
 	BATTLE_START,
 	BATTLE_END,  # host -> client: battle_id
 	TYPE_DEF,  # host -> client: battle_id, idx, path

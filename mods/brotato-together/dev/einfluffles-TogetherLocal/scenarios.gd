@@ -19,10 +19,11 @@ const NAMES := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "language", "three_players", "dlc_borrow",
 	"version_mismatch_build", "damage_tiers", "dig_sites", "clients_hold_first", "fx_panels",
-	"endless_rules", "endless_shop_change", "endless_resume"
+	"jungle_decor", "endless_rules", "endless_shop_change", "endless_resume"
 ]
-# What tools/check-pair.sh runs by default: every scenario with checks (language and damage_tiers
-# have none) that needs no other mod (the endless_ ones load brotato:endless++: name them).
+# What tools/check-pair.sh runs by default: every scenario with checks (language, damage_tiers
+# and jungle_decor have none) that needs no other mod (the endless_ ones load brotato:endless++:
+# name them).
 const HEADLESS := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "three_players", "dlc_borrow",
@@ -279,7 +280,7 @@ func scenario_resume_leave_rejoin(r):
 		]
 	)
 	yield(r.step("client_takes_saved_player_1"), "completed")
-	yield(take_saved_player_1(r), "completed")
+	yield(_take_saved_player_1(r), "completed")
 	yield(r.step("client_leaves"), "completed")
 	yield(r.on(C, {"cmd": "leave"}), "completed")
 	var back := {"cmd": "wait_for", "lobby.members": 1, "players": 0, "resume_shown": 0}
@@ -298,7 +299,7 @@ func scenario_resume_leave_rejoin(r):
 	yield(r.on(H, {"cmd": "wait_for", "lobby.members": 2}), "completed")
 	yield(r.pause(1.0), "completed")
 	yield(r.step("client_takes_saved_player_1_again"), "completed")
-	yield(take_saved_player_1(r), "completed")
+	yield(_take_saved_player_1(r), "completed")
 	yield(r.step("host_takes_saved_player_2"), "completed")
 	yield(join_hold(r, H), "completed")
 	yield(r.on(BOTH, {"cmd": "wait_for", "scene": "coop_shop"}), "completed")
@@ -312,7 +313,7 @@ func scenario_resume_leave_rejoin(r):
 	)
 
 
-func take_saved_player_1(r):
+func _take_saved_player_1(r):
 	yield(join_hold(r, C), "completed")
 	var taken := {"cmd": "wait_for", "resume_shown": 1, "timeout_sec": 10}
 	yield(r.on(H, _with(taken, {"players": 1})), "completed")
@@ -763,6 +764,25 @@ func scenario_damage_tiers(r):
 	yield(r.on(H, {"cmd": "debug", "weapons": weapons}), "completed")
 	yield(r.pause(10.0), "completed")
 	yield(r.step("hud"), "completed")
+	yield(r.pause(1.0), "completed")
+
+
+# Windows only (screenshots): wave 2 on the jungle's background (the director's debug with
+# background), with its ferns, trees and rocks. The client shows the decor where the host has it,
+# and the ferns the enemies walk through lie flat as on the host, not over the dropped fruit.
+func scenario_jungle_decor(r):
+	var wave_sec := 25
+	yield(lobby_step(r, wave_sec), "completed")
+	yield(character_join_step(r), "completed")
+	yield(select_until(r, "main"), "completed")
+	yield(r.on(H, {"cmd": "debug", "background": "bg_jungle_1"}), "completed")
+	yield(wave_to_shop(r, wave_sec), "completed")
+	yield(r.on(H, {"cmd": "debug", "go": true}), "completed")
+	yield(r.on("all", {"cmd": "wait_for", "scene": "main"}), "completed")
+	yield(r.pause(2.0), "completed")
+	yield(r.step("jungle_start"), "completed")
+	yield(r.pause(12.0), "completed")
+	yield(r.step("jungle_trampled"), "completed")
 	yield(r.pause(1.0), "completed")
 
 

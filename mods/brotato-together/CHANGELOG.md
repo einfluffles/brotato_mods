@@ -10,6 +10,24 @@ upload; three of them are marked where the upload may have differed.
 
 ## Unreleased
 
+## 2026-12-06 20:22 UTC
+
+- Online co-op: in the jungle, clients see the ferns, trees and rocks where the host has them,
+  and ferns flatten when enemies and other players walk through them, also the ones flattened
+  before a player joined mid-wave, so dropped fruit and crates no longer hide under them.
+
+## 2026-12-06 13:06 UTC
+
+- Online co-op: on a client, a weapon upgraded or combined with the cursor on it (in the shop or
+  on the level-up screen) no longer falls back to its old tier's background when the cursor moves
+  off it. When the weapon under the cursor is the one that goes, the cursor now follows the new
+  weapon instead of jumping to the one next to it (with three or more copies it can stay on a
+  copy that remains).
+- Online co-op: less data goes to the clients on the level-up panels late in a run when a pet
+  keeps counting there (such as Bot-O-Mine's mines). Such a count alone now goes out at most every
+  5 seconds instead of about every second, so an item's counter in a popup on those panels can be
+  up to 5 seconds behind. The shop and the next wave always get the exact count.
+
 ## 2026-12-05 15:47 UTC
 
 - Online co-op: updated for game version 1.2.0.6. On clients, the Archaeologist's dig sites are
