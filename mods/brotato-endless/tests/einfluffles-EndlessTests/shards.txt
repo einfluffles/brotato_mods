@@ -1,0 +1,12 @@
+# One game process per line (tools/check.sh), each running the comma-separated suites of
+# mod_main.gd's SUITES. "+<mod folder>" also loads that mod: the together suite needs
+# brotato:together, the others run without it.
+settings
+together +brotato-together
+economy
+pool
+together_economy +brotato-together
+loot
+ui
+together_ui +brotato-together
+l10n

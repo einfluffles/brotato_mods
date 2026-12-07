@@ -30,7 +30,7 @@
 #                                   tools/check-pair.sh), every step screenshotted; then the games
 #                                   are closed and it ends with PASS (exit 0) or FAIL (exit 1). A
 #                                   scenario's own launch settings (scenarios.gd's LAUNCH: clients,
-#                                   DLCs, another build, no join) apply unless given.
+#                                   DLCs, another build, no join, -With) apply unless given.
 # Commands to the running games, each one director command (director.gd), answered by each game:
 #        tools\play-local.ps1 -Screenshot <name> [-On <instance>]
 #                                   each running game saves its window to <inst>\shots\<name>.png

@@ -401,3 +401,103 @@ same shop or the same upgrades. **brotato:together** applies all of these on the
 - `available_dlc_ids` and `active_update_data` are not saved. `save()` writes the unlock lists,
   `difficulties_unlocked`, the stats, the run and `deactivated_update_data`
   (`ProgressData._set_loader_properties`).
+
+## 16. Endless mode (after wave 20)
+
+Audited for brotato:endless++ ([audit](../mods/brotato-endless/docs/audit.md), game 1.2.0.6).
+
+- No player-side code checks `RunData.is_endless_run`. Every limit compares `RunData.current_wave`
+  with `RunData.nb_of_waves` (always 20; only a save state writes it). `current_wave` is a plain
+  `int` without setget and moves on when the shop is left (`base_shop.gd`), so it is N during
+  wave N and the shop after it.
+- `RunData.get_endless_factor(p_wave = -1)`: 0 up to wave 20, then
+  `w * (w + 1) / 200 * (2 + max(0, (wave - 35) * 0.2))` with `w = wave - 20`. It scales enemies,
+  prices and i-frames, and divides a few player-side chances (below).
+- **Harvesting:** `main.gd :: _on_HarvestingTimer_timeout`, once at the end of a wave for all
+  players. After wave 20 it removes `ceil(h * RunData.ENDLESS_HARVESTING_DECREASE / 100)` (20%);
+  up to wave 20 it adds `ceil(h * harvesting_growth / 100)` (5% base, Crown +8, Farmer +3) and
+  Crown's tracked value. The payout (`manage_harvesting`) has no wave limit.
+- **Piggy Bank:** `main.gd :: _on_EntitySpawner_players_spawned`, at the start of a wave.
+  `gain_pct_gold_start_wave` pays only up to wave 20; after it a negative sum (Entrepreneur) is
+  forced to -100%.
+- **Shop pool:** `item_service.gd :: _get_rand_item_for_wave` (every item roll, per player). From
+  wave 20 on (`current_wave < nb_of_waves` is false) it drops `banned_items_for_endless` (Piggy
+  Bank, Crown) and lifts the character's own item bans. The player's ban tokens apply always.
+- **Drops:** `main.gd :: spawn_loot`, per enemy death on the host. Material chance
+  `max(0.5, 1 - 0.015 * wave)` from wave 5, for the whole run (no endless switch).
+  `item_service.gd :: get_consumable_to_drop` divides the consumable chance by
+  `1 + endless_factor` after wave 20 and gives a Boss a legendary crate only up to wave 20.
+  `main.gd :: spawn_consumables` guarantees a crate for always-drop units (elites, bosses,
+  looters) only up to wave 20.
+- **Health-% damage:** `enemy.gd :: init_current_stats` sets `_health_bonus_endless_divisor =
+  max(1, factor * 0.2)` per spawn; `get_damage_value` (per hit) divides Chainsaw, Giant Belt and
+  Greek Fire damage by it.
+- **Other:** charm chance `/ max(1, factor / 2)` (`charm_enemy_effect_behavior.gd`); DLC2
+  mutation fruit chance falls every 10 waves (`dlc_2_data.gd :: get_mutation_fruit_base_chance`);
+  DLC1 cursed and DLC2 mutated item modifiers stop growing at wave 21.
+- **Hook, wave swap:** set `RunData.current_wave = RunData.nb_of_waves` around a super call and
+  restore it (`spawn_loot`, `spawn_consumables`, `spawn_mutation_fruit`). Their wave reads come
+  before any `yield`. Do not swap around `RunData.add_stat`: it emits `stat_added`.
+- **Hook, health-% divisor:** connect `EntitySpawner.enemy_respawned` (emitted for new and pooled
+  enemies) and reset `enemy._health_bonus_endless_divisor`. Extending `enemy.gd` would not reach
+  subclasses compiled before the extension.
+- **Hook, pool:** swap `ItemService.banned_items_for_endless` around a super call of
+  `_get_rand_item_for_wave` (no `yield`).
+- **Hook, run settings:** an extension of `run_data.gd` that adds a namespaced key in `get_state`
+  and reads it in `resume_from_state` carries it through the save, Continue, retry wave and
+  brotato:together's run state. A new run starts in `difficulty_selection.gd ::
+  _on_element_pressed` (`difficulty_selected` is true after it); a restart is
+  `RunData.reset(true)`, which keeps `is_endless_run`. The shop offers endless where
+  `RunData.get_next_wave() == 20`, the shop after wave 19.
+- None of `main.gd`, `item_service.gd` and `charm_enemy_effect_behavior.gd` defines `duplicate()`;
+  `DLCData` does (section 6).
+- **brotato:endless++:** `extensions/main_economy.gd` (paths relative to
+  `mods/brotato-endless/src/einfluffles-BrotatoEndless/`) overrides
+  `main.gd :: _on_HarvestingTimer_timeout` (while `harvesting` acts: the growth branch, copied, for
+  every player; no super) and `main.gd :: _on_EntitySpawner_players_spawned` (while `piggy_bank`
+  acts: each player's gold before super, then the game's payout for a positive
+  `gain_pct_gold_start_wave` after it). Other mods may extend `main.gd` next to it: the Mod Loader
+  chains the extensions. Extensions in one chain must not declare the same member or constant: the
+  later one fails to parse ("already exists in a parent class") and the Mod Loader skips it.
+- **brotato:endless++:** `extensions/singletons/item_service.gd` overrides
+  `_get_rand_item_for_wave` and swaps `banned_items_for_endless` for a copy without Crown and/or
+  Piggy Bank around super. The extension of the `ItemService` autoload takes effect (the `pool`
+  suite rolls through it).
+- **brotato:endless++:** on a brotato:together client, `main._ready` emits
+  `EntitySpawner.players_spawned` before `BattleClient._freeze`, so the game's Piggy Bank payout
+  runs there too (the host's gold comes with the snapshots); `_freeze` disconnects the
+  `HarvestingTimer` callback. Both hooks run the game's code unchanged on a client.
+- **brotato:endless++:** `extensions/main_loot.gd` (`extends "res://main.gd"`) swaps the wave in
+  `spawn_loot` (rule `drops`: materials, and the mutation fruit, which only `spawn_loot` calls) and
+  in `spawn_consumables` (always-drop units by `crates_and_percent_damage`, the others by `drops`;
+  a unit whose rule is off inside the other rule's swap gets the real wave back through
+  `begin_wave_swap(false)` of `rules/settings.gd`). Every wave read of both comes before their
+  first `yield`.
+- **brotato:endless++:** the health-% divisor is reset in an extension of main's own
+  `_on_EntitySpawner_enemy_respawned` (main.tscn connects it; the spawner emits
+  `enemy_respawned` for new and pooled enemies and bosses after `init_current_stats`). No extra
+  connection, no `enemy.gd` extension. A brotato:together client never emits it: its puppets are
+  instanced by `sync/entity_mirror.gd`, not by `EntitySpawner.spawn_entity`.
+- **brotato:endless++:** `extensions/effect_behaviors/charm_enemy_effect_behavior.gd` swaps the
+  wave in `on_hurt` and `on_taken_damage`; `charm()` gets the real wave back (it rescales the
+  enemy's damage with `RunData.current_wave`). The extension applies although the behaviour's
+  scene comes from the `EffectBehaviorService` autoload: autoloads after `ModLoader` load their
+  scenes after the extensions are installed (proved by the `loot` suite). Client puppets never run
+  `Enemy.init`, so they carry no effect behaviours.
+- **brotato:endless++:** `extensions/singletons/text.gd` (the `Text` autoload) swaps the key in
+  `Text.text`: `INFO_POS_STAT_HARVESTING_LIMITED` (the Harvesting stat's tooltip, from
+  `ItemService.get_stat_description_text`) for its own `BEN_INFO_POS_STAT_HARVESTING` without the
+  wave limit, and Piggy Bank's `EFFECT_GAIN_PCT_GOLD_START_WAVE_LIMITED` (from `Effect.get_text`)
+  for the game's `EFFECT_GAIN_PCT_GOLD_START_WAVE`, while the rule will act (endless run, switch
+  on). `keys_needing_percent` and `keys_needing_operator` are looked up by `key.to_lower()`, so a
+  new key needs its own entry. Hooking the lookup avoids extending `Effect` (`duplicate()`).
+- **brotato:endless++:** the UI. `extensions/ui/run_options_panel.gd` adds the Endless++ button
+  below `_endless_button` (in co-op only FocusEmulator1 has the run options as a focus base).
+  `extensions/ui/shop.gd` (solo) puts it in the title row next to `%Title` and the read-only line
+  as a child of `%Title`, below it: the stats column has about 23 px left in the wave-20 shop.
+  `extensions/ui/coop_shop_player_container.gd` puts both into `carousel` above `_endless_button`
+  (player 1's panel, through `update_endless_button`). `extensions/ui/ingame_main_menu.gd` adds the
+  line below the buttons in `init` (endless runs). The list is a `PopupMenu`: in co-op the button
+  sets `FocusEmulator.focused_control` back to itself after `popup()`, as the game does for
+  `OptionButton`, and the emulator drives the modal list. Esc is `ui_cancel` and `ui_pause`; the
+  shop pauses on its release, so the button swallows the release after closing the list.

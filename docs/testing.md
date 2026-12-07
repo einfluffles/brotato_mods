@@ -102,12 +102,14 @@ check that.
 `tools/check-pair.sh [-q] [scenario ...]` runs brotato:together's local-play scenarios with a host
 and one or more clients as headless game processes, each scenario in its own container (four at
 once, `PAIR_JOBS`). Without names it runs every scenario in `HEADLESS` of the dev mod's
-`scenarios.gd` (all but `language`, `damage_tiers` and `jungle_decor`, which only take screenshots). The whole set takes about two
-minutes.
+`scenarios.gd` (all but `language`, `damage_tiers` and `jungle_decor`, which only take
+screenshots, and the `endless_` ones, which load brotato:endless++ and run when named). The whole
+set takes about two minutes.
 
 ```
 CONTAINER=docker tools/check-pair.sh                  # all of them
 CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
+tools/check-pair.sh endless_rules endless_shop_change endless_resume  # with brotato:endless++
 ```
 
 - The game is the one `tools/check.sh` boots (`reference/` or its copy), with its `project.godot`
@@ -142,6 +144,13 @@ CONTAINER=docker tools/check-pair.sh kick bad_resync  # some
   is copied.
   `PAIR_CLIENT_REF=<ref>` or `PAIR_HOST_REF=<ref>` replace the ref of such a scenario (the other
   direction: `PAIR_HOST_REF=brotato-together/2026-11-23-1930`).
+  `with=mods/<folder>[,...]` loads more mods of this worktree in every game (as brotato:together:
+  package.sh's zips, with `-u` folders; `-With` in windows), whose translations must load too. Not
+  together with a ref. The scenario reaches such a mod through the director's `call` (a static
+  function of its script, by path) instead of a preload, which would break every other scenario.
+- A client's `RunStore.fallbacks` is not 0 in a normal pair run: a gear part that came whole
+  (`part gN came whole`, RunStore's expected reason) falls back one to three times in a short one,
+  with or without other mods. Check the reason (`store.last_fallback`), not the count.
 - `BT_LOCAL_SCENARIO`, `BT_LOCAL_RUN` and `BT_LOCAL_PEERS` make each game run its part of the
   scenario from the start (see below), print `PAIR-TESTS: PASS` or `PAIR-TESTS: FAIL <why>` and
   close. A scenario passes when every game prints PASS within `PAIR_TIMEOUT` (420 s), with no
@@ -195,6 +204,9 @@ mechanism: `tools\play-scenarios.ps1` only starts them and collects what they sa
 | `jungle_decor` | host, client | Windows only (screenshots): wave 2 on the jungle's background (the director's `debug` with `background`): the client shows the ferns, trees and rocks where the host has them, and the ferns the enemies walked through lie flat as on the host, not over the dropped fruit. The host's and the client's logs show the same "Zone decor from seed" line. |
 | `dig_sites` | host, client | The host gets the Archaeologist's dig sites (two a wave from wave 2 on, the director's `debug` with `dig_sites`) and the Poacher's hunting area (one a wave, `poacher_zones`), digs one site up each wave (`dig`) and moves the area as a bonus kill in it does (`poach`); in waves 2 to 4, before and after, the client shows as many sites and areas as the host, each at one of the host's positions (within 4 px) and alike in the rest (dug up or owner, container), so none it rolled itself; after each `poach` the client has shown the same poacher marks as the host (place, the area flashing, container), the wave's own kills in the area included. The shop's Go goes through `debug` with `go`. |
 | `fx_panels` | host, client | In wave 1 the host draws three area telegraphs in code as Kozmik does (a `Panel` with an inline `StyleBoxFlat` in a `Node2D` in the fire puddles container, the director's `debug` with `panels`): the client shows the same Panels (place, size, background and border colour, container) through the FX mirror, and they take no mouse there. |
+| `endless_rules` | host, two clients, all with brotato:endless++ (`clients=2 with=mods/brotato-endless`) | The host's player 1 picks rules (remembered on its machine); client1 remembers other ones, client2 has them as its Mod Loader config (the director's `mod_config`). In wave 1 and the shop after it every game's run has the host's rules (the director's `call` of the mod's `rules/settings.gd`), nobody can change them and a client's `set_rules` is refused and changes nothing; each client built its run states on RunApply's fast path (the `store` in the state: partial ones, no mismatch, a fallback only for a gear part that came whole, as without the mod). |
+| `endless_shop_change` | host, two clients, with brotato:endless++ | Wave 1 ends as wave 19 (the director's `debug` with `wave`): in the wave-20 shop only the host's player 1 can change the rules, a client's `set_rules` is refused; the host's change reaches every client's run (its fingerprint does not see it: brotato:endless++ forces a refresh) and its machine remembers it. In wave 20 the rules are fixed and still the changed ones everywhere; the fast path as in `endless_rules`. |
+| `endless_resume` | host, client, with brotato:endless++ | Wave 1 into the shop with the host's rules; the host quits to the title screen, its machine now remembers other rules, and it continues the saved run with the client (as `resume_leave_rejoin`): every game's run has the saved rules, nobody can change them; the fast path as in `endless_rules`. |
 
 Every scenario but `language`, `damage_tiers` and `jungle_decor` runs in both places, headless here and in windows; the windows add
 a screenshot of every game after every step.

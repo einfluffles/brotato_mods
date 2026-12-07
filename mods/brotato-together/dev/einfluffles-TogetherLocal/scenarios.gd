@@ -1,3 +1,4 @@
+# gdlint: disable=max-public-methods
 extends "res://mods-unpacked/einfluffles-TogetherLocal/scenario_steps.gd"
 # The scenarios of local play, one coroutine each (scenario_<name>), run by scenario_runner.gd in
 # every game of a session at once: in game windows by tools\play-local.ps1 -Scenario <name> (with a
@@ -18,10 +19,11 @@ const NAMES := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "language", "three_players", "dlc_borrow",
 	"version_mismatch_build", "damage_tiers", "dig_sites", "clients_hold_first", "fx_panels",
-	"jungle_decor"
+	"jungle_decor", "endless_rules", "endless_shop_change", "endless_resume"
 ]
 # What tools/check-pair.sh runs by default: every scenario with checks (language, damage_tiers
-# and jungle_decor have none).
+# and jungle_decor have none) that needs no other mod (the endless_ ones load brotato:endless++:
+# name them).
 const HEADLESS := [
 	"join", "join_wave_shop", "resume_leave_rejoin", "host_quits", "client_quits", "kick",
 	"version_mismatch", "mod_mismatch", "bad_resync", "three_players", "dlc_borrow",
@@ -32,18 +34,37 @@ const HEADLESS := [
 # and client_dlcs (BT_LOCAL_DLCS: all, none or ids), no_join=1 (nobody hosts or joins by itself),
 # client_ref or host_ref (that side runs brotato:together of a git ref; last_release: the newest
 # tag brotato-together/* of another protocol than this worktree's, and without one the launchers
-# skip the scenario). A launcher option given by hand wins over the scenario's setting.
+# skip the scenario), with (more mods of this worktree: mods/<folder>, comma-separated; play-local's
+# -With). A launcher option given by hand wins over the scenario's setting.
 const LAUNCH := {
 	"three_players": "clients=2",
 	"clients_hold_first": "clients=2",
 	"dlc_borrow": "host_dlcs=all client_dlcs=none",
 	"version_mismatch_build": "no_join=1 client_ref=last_release",
+	"endless_rules": "clients=2 with=mods/brotato-endless",
+	"endless_shop_change": "clients=2 with=mods/brotato-endless",
+	"endless_resume": "with=mods/brotato-endless",
 }
-const LAUNCH_KEYS := ["clients", "host_dlcs", "client_dlcs", "no_join", "client_ref", "host_ref"]
+const LAUNCH_KEYS := [
+	"clients", "host_dlcs", "client_dlcs", "no_join", "client_ref", "host_ref", "with"
+]
 const OTHER_VERSION := "0.0.0-pair"
 const EXTRA_MOD := "einfluffles-PairExtra"  # a mod only the client has in mod_mismatch
 const EXTRA_VERSION := "1.0.0"
 const DIG_SITE_PX := 4.0  # dig_sites: how far a client's site may be from the host's
+# brotato:endless++ (endless_ scenarios): its rules model, called through the director (call), not
+# preloaded: the other scenarios run without the mod.
+const ENDLESS_MOD := "einfluffles-BrotatoEndless"
+const ENDLESS_SETTINGS := "res://mods-unpacked/einfluffles-BrotatoEndless/rules/settings.gd"
+const ENDLESS_HOST := {
+	"harvesting": true, "piggy_bank": false, "drops": true, "crates_and_percent_damage": false
+}
+const ENDLESS_OWN := {
+	"harvesting": false, "piggy_bank": true, "drops": false, "crates_and_percent_damage": true
+}
+const ENDLESS_CHANGED := {
+	"harvesting": false, "piggy_bank": false, "drops": true, "crates_and_percent_damage": true
+}
 
 
 # --- Scenarios ---
@@ -763,3 +784,204 @@ func scenario_jungle_decor(r):
 	yield(r.pause(12.0), "completed")
 	yield(r.step("jungle_trampled"), "completed")
 	yield(r.pause(1.0), "completed")
+
+
+# --- With brotato:endless++ (LAUNCH: with=mods/brotato-endless) ---
+
+
+# The host's player 1 picks the rules (ENDLESS_HOST, remembered on its machine), client1 remembers
+# other ones, client2 has them as its Mod Loader config. Every game's run has the host's rules, in
+# the wave and in the shop; nobody can change them there, a client's set_rules is refused; the
+# clients' run states come on RunApply's fast path. LAUNCH: clients=2.
+func scenario_endless_rules(r):
+	var wave_sec := 12
+	r.check(r.peers.size() >= 3, "a host and at least two clients (%s)" % [r.peers])
+	yield(lobby_step(r, wave_sec), "completed")
+	yield(_endless_choices_step(r), "completed")
+	yield(character_join_step(r), "completed")
+	yield(select_until(r, "main"), "completed")
+	yield(r.step("endless_wave"), "completed")
+	yield(_endless_rules_step(r, ENDLESS_HOST, "in wave 1"), "completed")
+	yield(_endless_locked_step(r, "in wave 1"), "completed")
+	yield(wave_to_shop(r, wave_sec), "completed")
+	yield(r.step("endless_shop"), "completed")
+	yield(_endless_rules_step(r, ENDLESS_HOST, "in the shop"), "completed")
+	yield(_endless_locked_step(r, "in the shop after wave 1"), "completed")
+	yield(_endless_store_step(r), "completed")
+
+
+# The wave-20 shop (the director's debug wave 19 in wave 1): only the host's player 1 can change
+# the rules; its change reaches every client although the run's fingerprint does not see it. In
+# wave 20 they are fixed. LAUNCH: clients=2.
+func scenario_endless_shop_change(r):
+	var wave_sec := 10
+	r.check(r.peers.size() >= 3, "a host and at least two clients (%s)" % [r.peers])
+	yield(lobby_step(r, wave_sec), "completed")
+	yield(_endless_choices_step(r), "completed")
+	yield(character_join_step(r), "completed")
+	yield(select_until(r, "main"), "completed")
+	yield(r.step("endless_wave_19"), "completed")
+	yield(r.on(H, {"cmd": "debug", "wave": 19}), "completed")
+	yield(wave_to_shop(r, wave_sec), "completed")
+	yield(r.step("endless_wave_20_shop"), "completed")
+	var shop = yield(_endless_call(r, "all", "is_wave_20_shop"), "completed")
+	var can = yield(_endless_call(r, "all", "can_change"), "completed")
+	for i in r.peers.size():
+		r.check(shop[i].result.value, "%s is in the wave-20 shop" % r.peers[i])
+		r.check(
+			can[i].result.value == (r.peers[i] == H),
+			"%s: %s" % [
+				r.peers[i],
+				"player 1 can change the rules" if r.peers[i] == H else "cannot change them"
+			]
+		)
+	var refused = yield(_endless_call(r, clients(r), "set_rules", [ENDLESS_OWN]), "completed")
+	for i in refused.size():
+		r.check(not refused[i].result.value, "%s's set_rules is refused" % clients(r)[i])
+	yield(_endless_rules_step(r, ENDLESS_HOST, "before the change"), "completed")
+	yield(r.step("endless_host_changes"), "completed")
+	var changed = yield(_endless_call(r, H, "set_rules", [ENDLESS_CHANGED]), "completed")
+	r.check(changed[0].result.value, "the host's player 1 changes the rules")
+	yield(_endless_rules_step(r, ENDLESS_CHANGED, "after the change"), "completed")
+	var chosen = yield(_endless_call(r, H, "chosen"), "completed")
+	r.check(
+		same_rules(chosen[0].result.value, ENDLESS_CHANGED),
+		"the host's machine remembers the change (%s)" % [chosen[0].result.value]
+	)
+	yield(r.step("endless_wave_20"), "completed")
+	yield(r.on(H, {"cmd": "debug", "go": true}), "completed")
+	yield(r.on("all", {"cmd": "wait_for", "scene": "main"}), "completed")
+	yield(r.pause(2.0), "completed")
+	yield(_endless_rules_step(r, ENDLESS_CHANGED, "in wave 20"), "completed")
+	yield(_endless_locked_step(r, "in wave 20"), "completed")
+	yield(_endless_store_step(r), "completed")
+
+
+# Wave 1 into the shop with the host's rules; the host quits to the title screen, its machine now
+# remembers other rules, and it continues the saved run with the client (as resume_leave_rejoin):
+# every game's run has the saved rules again.
+func scenario_endless_resume(r):
+	var wave_sec := 10
+	yield(lobby_step(r, wave_sec), "completed")
+	yield(_endless_choices_step(r), "completed")
+	yield(character_join_step(r), "completed")
+	yield(select_until(r, "main"), "completed")
+	yield(wave_to_shop(r, wave_sec), "completed")
+	yield(_endless_rules_step(r, ENDLESS_HOST, "before the host quits"), "completed")
+	yield(r.step("host_quits_to_title"), "completed")
+	yield(host_quits_run(r), "completed")
+	var remembered = yield(_endless_call(r, H, "remember", [ENDLESS_CHANGED]), "completed")
+	r.check(remembered[0].result.value, "the host's machine now remembers other rules")
+	yield(r.step("host_continues"), "completed")
+	yield(r.on(H, {"cmd": "button", "name": "ContinueButton"}), "completed")
+	yield(r.on(BOTH, {"cmd": "wait_for", "scene": "coop_resume"}), "completed")
+	yield(r.pause(1.5), "completed")
+	yield(take_saved_player_1(r), "completed")
+	yield(join_hold(r, H), "completed")
+	yield(r.on(BOTH, {"cmd": "wait_for", "scene": "coop_shop"}), "completed")
+	yield(r.pause(2.0), "completed")
+	yield(r.step("endless_resumed"), "completed")
+	yield(_endless_rules_step(r, ENDLESS_HOST, "in the resumed run"), "completed")
+	yield(_endless_locked_step(r, "in the resumed shop"), "completed")
+	yield(_endless_store_step(r), "completed")
+
+
+# brotato:endless++ in every game; this machine's choice: the host's player 1 picks ENDLESS_HOST
+# (remembered), client1 remembers ENDLESS_OWN, client2 and on have it as their Mod Loader config.
+func _endless_choices_step(r):
+	yield(r.step("endless_choices"), "completed")
+	var answers = yield(r.on("all", {"cmd": "query"}), "completed")
+	for i in r.peers.size():
+		r.check(
+			ENDLESS_MOD in answers[i].state.session.mods,
+			"%s has brotato:endless++ (%s)" % [r.peers[i], answers[i].state.session.mods]
+		)
+	var commands := {H: _endless_command("remember", [ENDLESS_HOST])}
+	for name in clients(r):
+		commands[name] = _endless_command("remember", [ENDLESS_OWN])
+		if name != C:
+			commands[name] = {"cmd": "mod_config", "mod": ENDLESS_MOD, "data": ENDLESS_OWN}
+	yield(r.on(r.peers, commands), "completed")
+	var chosen = yield(_endless_call(r, "all", "chosen"), "completed")
+	for i in r.peers.size():
+		var want: Dictionary = ENDLESS_HOST if r.peers[i] == H else ENDLESS_OWN
+		r.check(
+			same_rules(chosen[i].result.value, want),
+			"%s's own choice is %s (%s)" % [r.peers[i], want, chosen[i].result.value]
+		)
+
+
+# Every game's run has `rules` (a client's once the host's run state is in), looked at up to
+# `tries` times a second apart.
+func _endless_rules_step(r, rules: Dictionary, when: String, tries := 10):
+	var answers := []
+	for i in tries:
+		if i > 0:
+			yield(r.pause(1.0), "completed")
+		answers = yield(_endless_call(r, "all", "run_rules"), "completed")
+		var all_same := true
+		for answer in answers:
+			all_same = all_same and same_rules(answer.result.value, rules)
+		if all_same:
+			break
+	for i in r.peers.size():
+		r.check(
+			same_rules(answers[i].result.value, rules),
+			"%s %s: the run's rules are %s (%s)" % [r.peers[i], when, rules, answers[i].result.value]
+		)
+
+
+# Nobody can change the rules now, and a client's set_rules (its own choice) changes nothing.
+func _endless_locked_step(r, when: String):
+	var can = yield(_endless_call(r, "all", "can_change"), "completed")
+	for i in r.peers.size():
+		r.check(not can[i].result.value, "%s cannot change the rules %s" % [r.peers[i], when])
+	var before = yield(_endless_call(r, "all", "run_rules"), "completed")
+	var refused = yield(_endless_call(r, clients(r), "set_rules", [ENDLESS_OWN]), "completed")
+	var after = yield(_endless_call(r, "all", "run_rules"), "completed")
+	for i in refused.size():
+		r.check(not refused[i].result.value, "%s's set_rules is refused" % clients(r)[i])
+	for i in r.peers.size():
+		r.check(
+			same_rules(after[i].result.value, before[i].result.value),
+			"%s's rules stay as they were (%s)" % [r.peers[i], after[i].result.value]
+		)
+
+
+# Every client built its run states on RunApply's fast path, none unlike a whole deserialize, and
+# none the full way for brotato:endless++: a fallback only for a gear part that came whole
+# (RunStore's expected one, as without the mod), no player deserialized for a mod's extension.
+func _endless_store_step(r):
+	var answers = yield(r.on(clients(r), {"cmd": "query"}), "completed")
+	for i in answers.size():
+		var store: Dictionary = answers[i].state.get("store", {})
+		var why := str(store.get("last_fallback", ""))
+		r.check(
+			(
+				float(store.get("partial", 0)) > 0
+				and store.get("mismatches") == 0.0
+				and (why == "" or why.begins_with("part g") and why.ends_with("came whole"))
+				and not "extends" in str(store.get("last_rebuilt", ""))
+			),
+			"%s's run states on the fast path (%s)" % [clients(r)[i], store]
+		)
+
+
+# brotato:endless++'s rules model (ENDLESS_SETTINGS) on `actors`. Yields; the answers.
+func _endless_call(r, actors, method: String, args := []):
+	var answers = yield(r.on(actors, _endless_command(method, args)), "completed")
+	return answers
+
+
+static func _endless_command(method: String, args := []) -> Dictionary:
+	return {"cmd": "call", "script": ENDLESS_SETTINGS, "method": method, "args": args}
+
+
+# Rules by id (from JSON), the same switches as `want`.
+static func same_rules(rules, want: Dictionary) -> bool:
+	if typeof(rules) != TYPE_DICTIONARY or rules.size() != want.size():
+		return false
+	for id in want:
+		if rules.get(id) != want[id]:
+			return false
+	return true

@@ -5,7 +5,7 @@
 # loads every .zip / .pck in the item's folder) and runs steamcmd's workshop_build_item. The VDF
 # leaves out title, description, preview and visibility: the item keeps what its page has.
 # Usage: tools/release.sh [-y] [--dry-run] [--from-dir DIR] <mod> <tag> local|live
-#   <mod>         folder in mods/ (brotato-together, brotato-trade)
+#   <mod>         folder in mods/ (brotato-together, ...)
 #   <tag>         the release's tag, <mod>/<YYYY-MM-DD-HHMM>
 #   local         no upload: the release's zip into this PC's copy of the subscribed item (as
 #                 tools/deploy.sh does), to try exactly that file in the game first
@@ -45,6 +45,7 @@ json_value() { sed -n 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"\{0,1\}\
 zip="$(json_value zip)"
 item="$(json_value live)"
 [ -n "$zip" ] || { echo "no \"zip\" in $config" >&2; exit 1; }
+[ -n "$item" ] || { echo "no \"live\" in $config: the mod has no Workshop item yet (the maintainer creates it once)" >&2; exit 1; }
 [[ "$item" =~ ^[0-9]+$ ]] || { echo "\"live\" in $config is not a Workshop id: $item" >&2; exit 1; }
 
 work="$(mktemp -d)"

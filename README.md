@@ -7,6 +7,7 @@ Mods for [Brotato](https://store.steampowered.com/app/1942280/Brotato/), built o
 |---|---|---|
 | [brotato:together](mods/brotato-together) | `einfluffles-BrotatoTogether` | Online co-op through Steam's networking, in place of Steam Remote Play's video stream. |
 | [brotato:trade](mods/brotato-trade) | `einfluffles-BrotatoTrade` | Give, pass on or buy items and weapons for other players in co-op. |
+| [brotato:endless++](mods/brotato-endless) | `einfluffles-BrotatoEndless` | Endless mode without the limits after wave 20 on harvesting, Piggy Bank, drops and crates (not on the Workshop yet). |
 
 Each mod's README says how to play it, what it does not do yet and what its tests cover.
 
