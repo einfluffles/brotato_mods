@@ -34,6 +34,8 @@ with stronger enemies:
 - **Unlocking:** Beyond I unlocks for a character that won Danger 5 (or Nightmare) in that zone,
   each further tier when the character also won the one before in that zone. A locked tier says what
   unlocks it. In co-op one player's character is enough, as for the game's own difficulties.
+  Unlike the game's difficulties, which unlock for every character once any character won the one
+  before, the tiers unlock per character, so each badge is earned with that character.
 - **Records:** a won tier is recorded for every player's character. The character selection
   shows the highest tier beaten as a badge in the corner of the character's icon. The icon keeps
   the game's colour (highest danger beaten) and Nightmare frame. For a random zone the badge
@@ -57,8 +59,6 @@ client's own records, while the icon colours are the host's (brotato:together se
 
 ## Limitations
 
-- The unlock is per character and zone, while the game unlocks its own difficulties for every
-  character once any character won the one before.
 - Endless records are the game's (as Danger 5); the mod keeps no endless record per tier.
 - A tier record keeps no run options: a tier won with the enemy sliders of the options lowered
   reads as "Beyond II" in the info panel, without the game's note on the scaling.
