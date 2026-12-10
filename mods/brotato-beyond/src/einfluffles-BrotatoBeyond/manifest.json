@@ -1,0 +1,22 @@
+{
+	"name": "BrotatoBeyond",
+	"namespace": "einfluffles",
+	"version_number": "0.1.0",
+	"description": "brotato:beyond: three difficulty tiers past Danger 5, with tougher enemies and no Nightmare events.",
+	"website_url": "",
+	"dependencies": [],
+	"extra": {
+		"godot": {
+			"authors": ["einfluffles"],
+			"optional_dependencies": ["einfluffles-BrotatoTogether"],
+			"compatible_game_version": [],
+			"compatible_mod_loader_version": ["6.3.0"],
+			"incompatibilities": [],
+			"load_before": [],
+			"tags": ["Balance"],
+			"config_schema": {},
+			"description_rich": "",
+			"image": null
+		}
+	}
+}

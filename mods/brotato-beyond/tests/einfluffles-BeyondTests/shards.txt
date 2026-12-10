@@ -1,0 +1,5 @@
+# One game process per line (tools/check.sh), each running the comma-separated suites of
+# mod_main.gd's SUITES. The together suite needs brotato:together, the others run without it.
+tiers,progress,win,labels,l10n
+selection,grid
+together +brotato-together
