@@ -7,6 +7,7 @@ const MOD_DIR := "res://mods-unpacked/einfluffles-BrotatoBeyond/"
 const LOG_NAME := MOD_ID + ":Main"
 const EXTENSIONS := [
 	"extensions/singletons/run_data.gd",
+	"extensions/singletons/progress_data.gd",
 	"extensions/ui/difficulty_selection.gd",
 	"extensions/ui/character_selection_inventory.gd",
 	"extensions/ui/character_info_panel.gd",

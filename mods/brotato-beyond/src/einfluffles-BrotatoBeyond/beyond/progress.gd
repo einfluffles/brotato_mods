@@ -6,6 +6,7 @@ extends Reference
 # File: {"version": 1, "beaten": {character my_id: {zone id: tier}},
 #        "selected": {character my_id: {zone id: tier}}} (the tier picked last, for the cursor).
 
+const Tiers := preload("res://mods-unpacked/einfluffles-BrotatoBeyond/beyond/tiers.gd")
 const VERSION := 1
 const FILE_NAME := "/beyond_v1_%d.json"
 const NODE_PATH := "/root/ModLoader/einfluffles-BrotatoBeyond"
@@ -30,11 +31,14 @@ static func shared():
 	return node.progress if node != null else null
 
 
+static func is_mirroring() -> bool:
+	return Engine.has_meta(PUPPET_META) and Engine.get_meta(PUPPET_META)
+
+
 static func may_write() -> bool:
 	if DebugService.disable_saving:
 		return false
-	var puppet: bool = Engine.has_meta(PUPPET_META) and Engine.get_meta(PUPPET_META)
-	if puppet or Engine.has_meta(DLC_BORROW_META):
+	if is_mirroring() or Engine.has_meta(DLC_BORROW_META):
 		return Engine.has_meta(OWN_PROGRESS_META)
 	return true
 
@@ -88,8 +92,30 @@ func save() -> void:
 
 
 func file_path() -> String:
+	return profile_path(ProgressData.current_profile_id)
+
+
+func profile_path(profile_id: int) -> String:
 	var dir: String = save_dir_override if save_dir_override != "" else ProgressData.SAVE_DIR
-	return dir + FILE_NAME % ProgressData.current_profile_id
+	return dir + FILE_NAME % profile_id
+
+
+# The game reset a profile (ProgressData.reset_save_profile): its records go too.
+func reset_profile(profile_id: int) -> void:
+	var dir := Directory.new()
+	if dir.file_exists(profile_path(profile_id)):
+		dir.remove(profile_path(profile_id))
+	_path = ""
+
+
+# The game copied a profile (ProgressData.copy_save_profile): the records come along.
+func copy_profile(from_id: int, to_id: int) -> void:
+	var dir := Directory.new()
+	if dir.file_exists(profile_path(from_id)):
+		dir.copy(profile_path(from_id), profile_path(to_id))
+	elif dir.file_exists(profile_path(to_id)):
+		dir.remove(profile_path(to_id))
+	_path = ""
 
 
 # Reads the file again when the profile (or the save dir) changed since the last read.
@@ -106,7 +132,8 @@ func _load() -> void:
 	var parsed = parse_json(file.get_as_text())
 	file.close()
 	if typeof(parsed) != TYPE_DICTIONARY:
-		ModLoaderLog.warning("%s is no JSON object: starting empty" % path, LOG_NAME)
+		ModLoaderLog.warning("%s is no JSON object: kept as .bad, starting empty" % path, LOG_NAME)
+		Directory.new().copy(path, path + ".bad")
 		return
 	_beaten = _read_table(parsed.get("beaten"))
 	_selected = _read_table(parsed.get("selected"))
@@ -128,7 +155,7 @@ static func _read_table(value) -> Dictionary:
 				continue
 			if not table.has(character_id):
 				table[character_id] = {}
-			table[character_id][zone] = int(tier)
+			table[character_id][zone] = int(clamp(tier, 0, Tiers.COUNT))
 	return table
 
 

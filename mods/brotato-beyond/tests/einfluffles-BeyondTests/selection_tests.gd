@@ -81,6 +81,23 @@ func run(t: Node):
 		_t.check(progress.selected(id, 0) == 0, "a game difficulty clears the tier cursor")
 		yield(_leave(), "completed")
 
+	t.solo_run(0)
+	t.set_danger_beaten(0, 4)
+	scene = yield(_open(), "completed")
+	_t.check(
+		str(_unlocked(_tiers(scene))) == str([]),
+		"a tier record without the game's D5 unlocks nothing (%s)" % [_unlocked(_tiers(scene))]
+	)
+	t.set_danger_beaten(0, 5)
+	Engine.set_meta("brotato_together_puppet", true)
+	var listed := 0
+	for hash_id in scene._get_unlocked_elements(0):
+		for tier in range(1, Tiers.COUNT + 1):
+			listed += 1 if hash_id == Tiers.item_of(tier).my_id_hash else 0
+	Engine.remove_meta("brotato_together_puppet")
+	_t.check(listed == 0, "a brotato:together client adds no tier of its own save")
+	yield(_leave(), "completed")
+
 	t.coop_run(2)
 	t.set_danger_beaten(0, 3)
 	t.set_danger_beaten(1, 5)

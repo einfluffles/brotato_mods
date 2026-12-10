@@ -1,7 +1,8 @@
 extends "res://ui/menus/run/difficulty_selection/difficulty_selection.gd"
 # The tiers in the game's difficulty grid, after Danger 5 and Nightmare: each with Danger 5's icon
 # and its badge, unlocked for a character that beat Danger 5 (tier 1) or the tier before, in this
-# zone. As the game does for its difficulties, one player's character is enough in co-op.
+# zone (every tier also needs the game's Danger 5 record). As the game does for its difficulties,
+# one player's character is enough in co-op.
 
 const BeyondTiers := preload("res://mods-unpacked/einfluffles-BrotatoBeyond/beyond/tiers.gd")
 const BeyondProgress := preload(
@@ -37,6 +38,8 @@ func _beyond_queue_badges() -> void:
 
 func _get_unlocked_elements(player_index: int) -> Array:
 	var unlocked: Array = ._get_unlocked_elements(player_index)
+	if BeyondProgress.is_mirroring():
+		return unlocked  # a brotato:together client shows the host's list
 	for tier in range(1, BeyondTiers.COUNT + 1):
 		var item = BeyondTiers.item_of(tier)
 		if item != null and not item.my_id_hash in unlocked and beyond_is_unlocked(tier):
@@ -52,15 +55,15 @@ func beyond_is_unlocked(tier: int) -> bool:
 		var character = player_data.current_character
 		if character == null:
 			continue
+		var info = ProgressData.get_character_difficulty_info(
+			character.my_id_hash, RunData.current_zone
+		)
+		if info.max_difficulty_beaten.difficulty_value < BeyondTiers.BASE_DIFFICULTY:
+			continue
 		if tier == 1:
-			var info = ProgressData.get_character_difficulty_info(
-				character.my_id_hash, RunData.current_zone
-			)
-			if info.max_difficulty_beaten.difficulty_value >= BeyondTiers.BASE_DIFFICULTY:
-				return true
-		elif progress != null:
-			if progress.max_beaten(character.my_id, RunData.current_zone) >= tier - 1:
-				return true
+			return true
+		if progress != null and progress.max_beaten(character.my_id, RunData.current_zone) >= tier - 1:
+			return true
 	return false
 
 

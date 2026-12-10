@@ -32,7 +32,7 @@ with stronger enemies:
 | **Beyond III** | +90% | +90% | +15% |
 
 - **Unlocking:** Beyond I unlocks for a character that won Danger 5 (or Nightmare) in that zone,
-  each further tier when the character won the one before in that zone. A locked tier says what
+  each further tier when the character also won the one before in that zone. A locked tier says what
   unlocks it. In co-op one player's character is enough, as for the game's own difficulties.
 - **Records:** a won tier is recorded for every player's character. The character selection
   shows the highest tier beaten as a badge in the corner of the character's icon. The icon keeps
@@ -42,6 +42,8 @@ with stronger enemies:
 - **During the run:** the pause menu and the end of run screen name the tier instead of Danger 5.
   *Restart* keeps the tier. The cursor of the difficulty selection comes back to the tier you
   picked last (solo).
+- **Profiles:** resetting a profile in the options clears its tier records too, and copying a
+  profile copies them.
 - **The game's own progress:** a won tier also counts as a won Danger 5 run for the game (its
   records, challenges and the Nightmare unlock), since it is Danger 5 with stronger enemies.
 
@@ -58,6 +60,8 @@ client's own records, while the icon colours are the host's (brotato:together se
 - The unlock is per character and zone, while the game unlocks its own difficulties for every
   character once any character won the one before.
 - Endless records are the game's (as Danger 5); the mod keeps no endless record per tier.
+- A tier record keeps no run options: a tier won with the enemy sliders of the options lowered
+  reads as "Beyond II" in the info panel, without the game's note on the scaling.
 - Another mod that changes `danger_enemy_health`, `_damage` or `_speed` would make a tier run
   read as Danger 5 (see [How it works](#how-it-works)).
 
@@ -78,13 +82,16 @@ client's own records, while the icon colours are the host's (brotato:together se
   never into the game's save. `RunData.apply_run_won` records the tier for each player's
   character. A brotato:together client writes only inside the host's PROGRESS message (the
   `brotato_together_own_progress` flag), never while it mirrors the run otherwise.
-- **The badge** (`beyond/badge.gd`) is a `Panel` added to the game's `InventoryElement`, by
-  `CharacterSelectionInventory.update_elements_color` and by the difficulty selection whenever its
-  grid changes (also when brotato:together builds a client's grid again).
+- **The badge** (`beyond/badge.gd`) is a `Panel` added to the game's `InventoryElement` whenever
+  a grid's elements change or the character grid is coloured. The game builds the character grid
+  again after colouring it (`init_coop_service`, a player joining), and brotato:together builds a
+  client's grids itself, so the badges follow the inventory's `elements_changed`. A client's
+  difficulty grid keeps the host's unlocked tiers.
 
 | Game script | Extension | What for |
 |---|---|---|
 | `singletons/run_data.gd` | `extensions/singletons/run_data.gd` | Restart keeps the tier, a win records it |
+| `singletons/progress_data.gd` | `extensions/singletons/progress_data.gd` | A profile's reset and copy take the records along |
 | `difficulty_selection.gd` | `extensions/ui/difficulty_selection.gd` | Unlocking, starting a tier run, badges, the unlock hint, the cursor |
 | `character_selection_inventory.gd` | `extensions/ui/character_selection_inventory.gd` | Badges |
 | `character_info_panel.gd` | `extensions/ui/character_info_panel.gd` | The tier as *Max difficulty beaten* |

@@ -15,10 +15,16 @@ func run(t: Node):
 	var second = t.character(1)
 	progress.record(first.my_id, 0, 2)
 	t.solo_run(0)
+	ProgressData.settings.zone_is_random = false
+	ProgressData.settings.zone_selected = 0
 	t.get_tree().change_scene(MenuData.character_selection_scene)
 	yield(t.frames(3), "completed")
 	var scene = t.get_tree().current_scene
 	var grid = scene._inventory1
+	_t.check(_badge(grid, first) == 2, "the screen as the game opens it shows tier 2")
+	scene._set_base_ui_player_count(1, false, true)
+	yield(t.frames(2), "completed")
+	_t.check(_badge(grid, first) == 2, "after the game builds the grid again")
 
 	grid.update_elements_color(0)
 	_t.check(_badge(grid, first) == 2, "zone 0: the first character shows tier 2")

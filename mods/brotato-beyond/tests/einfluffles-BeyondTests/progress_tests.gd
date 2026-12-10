@@ -60,6 +60,36 @@ func run(t: Node):
 	)
 	_t.check(partly.selected("x", 0) == 0, "a bad table reads as empty")
 
+	file.open(progress.file_path(), File.WRITE)
+	file.store_string("{\"beaten\": {\"x\": {\"0\": 99, \"1\": -4}}}")
+	file.close()
+	var clamped = Progress.new()
+	clamped.save_dir_override = t.SAVE_DIR
+	_t.check(
+		clamped.max_beaten("x", 0) == 3 and clamped.max_beaten("x", 1) == 0,
+		"values outside the tiers are clamped"
+	)
+	file.open(progress.file_path(), File.WRITE)
+	file.store_string("not json")
+	file.close()
+	var kept = Progress.new()
+	kept.save_dir_override = t.SAVE_DIR
+	_t.check(kept.max_beaten("x", 0) == 0, "an unreadable file reads as empty")
+	_t.check(File.new().file_exists(progress.file_path() + ".bad"), "and is kept as .bad")
+
+	var profiles = Progress.new()
+	profiles.save_dir_override = t.SAVE_DIR
+	profiles.record("y", 0, 2)
+	profiles.save()
+	var current: int = ProgressData.current_profile_id
+	var other := current + 1
+	profiles.copy_profile(current, other)
+	_t.check(File.new().file_exists(profiles.profile_path(other)), "a copied profile has the file")
+	profiles.reset_profile(current)
+	_t.check(not File.new().file_exists(profiles.file_path()), "a reset profile loses it")
+	_t.check(profiles.max_beaten("y", 0) == 0, "and its records in memory")
+	profiles.reset_profile(other)
+
 	_t.check(Progress.may_write(), "writes outside brotato:together")
 	Engine.set_meta(PUPPET, true)
 	_t.check(not Progress.may_write(), "no write while mirroring the host's run")
