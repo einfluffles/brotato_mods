@@ -10,7 +10,7 @@ tests (7 suites), and the mod was played in every online playtest up to 2026-12-
 and with four players, without issues. What is still open is listed under
 [Limitations](#limitations).
 
-Workshop: [item 3841589038](https://steamcommunity.com/sharedfiles/filedetails/?id=3841589038) · mod id: `einfluffles-BrotatoTrade` · source: [`src/einfluffles-BrotatoTrade`](src/einfluffles-BrotatoTrade) · license: [MIT](../../LICENSE)
+Workshop: [item 3841589038](https://steamcommunity.com/sharedfiles/filedetails/?id=3841589038) · mod id: `einfluffles-BrotatoTrade` · source: [`src/einfluffles-BrotatoTrade`](src/einfluffles-BrotatoTrade) · license: [MITNC-1.0](../../LICENSE)
 
 ## Requirements
 
