@@ -7,6 +7,7 @@ Mods for [Brotato](https://store.steampowered.com/app/1942280/Brotato/), built o
 |---|---|---|
 | [brotato:together](mods/brotato-together) | `einfluffles-BrotatoTogether` | Online co-op through Steam's networking, in place of Steam Remote Play's video stream. |
 | [brotato:trade](mods/brotato-trade) | `einfluffles-BrotatoTrade` | Give, pass on or buy items and weapons for other players in co-op. |
+| [brotato:beyond](mods/brotato-beyond) | `einfluffles-BrotatoBeyond` | Three difficulty tiers past Danger 5, with tougher enemies and no Nightmare events, and a badge per character. |
 
 Each mod's README says how to play it, what it does not do yet and what its tests cover.
 
