@@ -53,7 +53,9 @@ The tests and reading the game need your own decompiled copy of the game in `ref
 
 ## License
 
-[MIT](LICENSE), covering everything in this repository. Packaged mods carry a copy of the license.
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE), covering everything in this repository: MIT-style terms for
+everyone except Anthropic. This makes the repository source-available rather than open source.
+Packaged mods carry a copy of the license.
 
 Brotato and its code and assets belong to Blobfish. These mods contain none of the game's code or
 assets: they hook into the game at runtime through Godot Mod Loader. This project is not affiliated

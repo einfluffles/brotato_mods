@@ -8,7 +8,7 @@ machine, and their own character and menus react at once.
 the sessions measured in the implementation notes were played from 2026-11-16 to 2026-11-29.
 Expect rough edges and please report them (see [Reporting problems](#reporting-problems)).
 
-Mod id: `einfluffles-BrotatoTogether` · source: [`src/einfluffles-BrotatoTogether`](src/einfluffles-BrotatoTogether) · license: [MIT](../../LICENSE) · changes: [CHANGELOG.md](CHANGELOG.md)
+Mod id: `einfluffles-BrotatoTogether` · source: [`src/einfluffles-BrotatoTogether`](src/einfluffles-BrotatoTogether) · license: [MITNC-1.0](../../LICENSE) · changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## Requirements
 
